@@ -209,6 +209,7 @@ fn skill_lines(out: &mut String, skills: &SkillsReport) {
             for dir in directories {
                 let label = match dir.place {
                     SkillPlace::User => "your skills",
+                    SkillPlace::Listed => "skills.directories",
                     SkillPlace::Project => "project skills",
                 };
                 let count = match dir.skills {

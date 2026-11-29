@@ -3,9 +3,11 @@
 //! and the user-global `SYSTEM.md`
 //! ([`super::instructions::apply_system_md`]) applied on top.
 //!
-//! The user's skills directory is a load-time default too
-//! ([`super::skills::apply_user_skills`]): the first skill repository,
-//! when it exists and skills are on, and so is the inventory threshold
+//! The user's skill directories are a load-time default too
+//! ([`super::skills::apply_user_skills`]): `<config dir>/skills/` and the
+//! `skills.directories` in force ([`RealmConfigStore::set_skill_directories`])
+//! are the first skill repositories, those that exist, when skills are
+//! on, and so is the inventory threshold
 //! that names them ([`super::skills::default_inventory_threshold`]).
 //!
 //! The turn limit is a load-time override too: every read carries
@@ -61,6 +63,9 @@ pub struct RealmConfigStore {
     /// it as its turn limit (`[agent] max_turns`), so a run reaches its
     /// checkpoint there ([`crate::daemon::checkpoint`]).
     turn_limit: AtomicU32,
+    /// `skills.directories`: every session built from this store lists
+    /// their skills after the user's own directory's.
+    skill_directories: parking_lot::RwLock<Vec<PathBuf>>,
 }
 
 impl RealmConfigStore {
@@ -101,7 +106,20 @@ impl RealmConfigStore {
                 u32::try_from(crate::config::registry::DEFAULT_CHECKPOINT_STEPS)
                     .unwrap_or(u32::MAX),
             ),
+            skill_directories: parking_lot::RwLock::new(Vec::new()),
         }
+    }
+
+    /// The `skills.directories` the sessions built from now on list
+    /// skills from ([`super::skills::apply_user_skills`]).
+    pub fn set_skill_directories(&self, directories: Vec<PathBuf>) {
+        *self.skill_directories.write() = directories;
+    }
+
+    /// The `skills.directories` a session built now lists skills from.
+    #[must_use]
+    pub fn skill_directories(&self) -> Vec<PathBuf> {
+        self.skill_directories.read().clone()
     }
 
     /// Guard reads with the project inputs' trust (see the module docs).
@@ -151,7 +169,8 @@ impl RealmConfigStore {
         config.apply_env_overrides()?;
         config.agent.max_turns = Some(self.turn_limit());
         super::instructions::apply_system_md(&mut config, self.global.as_ref());
-        super::skills::apply_user_skills(&mut config, self.global.as_ref()).await;
+        let listed = self.skill_directories();
+        super::skills::apply_user_skills(&mut config, self.global.as_ref(), &listed).await;
         super::skills::default_inventory_threshold(&mut config);
         Ok(config)
     }

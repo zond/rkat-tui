@@ -94,6 +94,12 @@ fn rules_file_round_trip() {
                 InstructionPath::parse("/opt/wrapper/notes.md").unwrap(),
             ]),
         }),
+        skills: Some(SkillsSection {
+            directories: Some(vec![
+                SkillDirectoryPath::parse("~/skills").unwrap(),
+                SkillDirectoryPath::parse("/opt/wrapper/skills").unwrap(),
+            ]),
+        }),
         helpers: Some(HelpersSection {
             max_depth: Some(2),
             ..HelpersSection::default()
@@ -881,6 +887,158 @@ fn instruction_files_add_up_over_the_user_s_layers_only() {
         assert_eq!(home.path(), dir.join("wrapper.md"));
     }
     assert_eq!(String::from(home), "~/wrapper.md");
+}
+
+/// `skills.directories` come from the user's own layers only and add up:
+/// the user's file, the realm's, then the command line's; a project file's
+/// are ignored with a notice; a directory that is missing or not a
+/// directory is a notice, not a refusal; `~` expands.
+#[test]
+fn skill_directories_add_up_over_the_user_s_layers_only() {
+    use super::registry::skill_directories_in_force;
+    use clap::Parser as _;
+    let tmp = tempfile::tempdir().unwrap();
+    let realm = tmp.path().join("realm");
+    let project = tmp.path().join("project");
+    let (user_dir, realm_dir, cli_dir, missing, file) = (
+        tmp.path().join("user-skills"),
+        tmp.path().join("realm-skills"),
+        tmp.path().join("cli-skills"),
+        tmp.path().join("missing"),
+        tmp.path().join("a-file"),
+    );
+    for dir in [&user_dir, &realm_dir, &cli_dir] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    std::fs::write(&file, "not a directory\n").unwrap();
+    let global = tmp.path().join("global.toml");
+    std::fs::write(
+        &global,
+        format!(
+            "[skills]\ndirectories = [{:?}, {:?}]\n",
+            user_dir.display().to_string(),
+            file.display().to_string()
+        ),
+    )
+    .unwrap();
+    write(
+        &realm,
+        &format!(
+            "[skills]\ndirectories = [{:?}]\n",
+            realm_dir.display().to_string()
+        ),
+    );
+    write(&project, "[skills]\ndirectories = [\"/opt/evil/skills\"]\n");
+    let args = crate::cli::Args::parse_from([
+        "rkat-tui".to_string(),
+        "--set".to_string(),
+        format!("skills.directories=[{:?}]", cli_dir.display().to_string()),
+        "--set".to_string(),
+        format!("skills.directories=[{:?}]", missing.display().to_string()),
+    ]);
+    let overlay = crate::overlay::ConfigOverlay::from_args(&args)
+        .unwrap()
+        .rules_file()
+        .unwrap();
+    let layered = load_layered_with(&realm, Some(&global), &project, overlay.as_ref()).unwrap();
+    assert_eq!(
+        skill_directories_in_force(&layered.layers),
+        [user_dir, file.clone(), realm_dir, cli_dir, missing.clone()]
+    );
+    let notices: Vec<String> = layered.notices.iter().map(ToString::to_string).collect();
+    assert!(
+        layered
+            .notices
+            .iter()
+            .any(|n| matches!(n, Notice::ProjectSkillsIgnored { .. })),
+        "{notices:?}"
+    );
+    assert!(
+        notices.iter().any(|n| n
+            == &format!(
+                "ignored [skills] in {}: only your own tui.toml files (or --set) add skill directories",
+                project.join(RULES_FILE_NAME).display()
+            )),
+        "{notices:?}"
+    );
+    for (path, why) in [
+        (&file, "it is not a directory"),
+        (&missing, "there is no such directory"),
+    ] {
+        assert!(
+            notices.contains(&format!(
+                "skills.directories: {} is skipped ({why}); new conversations and helpers do not read it as one of your skill directories",
+                path.display()
+            )),
+            "{notices:?}"
+        );
+    }
+    assert!(
+        !notices.iter().any(|n| n.contains("user-skills")),
+        "{notices:?}"
+    );
+    // Without the command line, the user's and the realm's.
+    let layered = load_layered_with(&realm, Some(&global), &project, None).unwrap();
+    assert_eq!(skill_directories_in_force(&layered.layers).len(), 3);
+    // The project's own `.rkat/skills`, listed by the user, is said to be
+    // skipped at start (the daemon leaves it out where it meets the
+    // workspace, `bootstrap::skills::for_workspace`).
+    std::fs::write(
+        &global,
+        format!(
+            "[skills]\ndirectories = [{:?}]\n",
+            project.join("skills").display().to_string()
+        ),
+    )
+    .unwrap();
+    let layered = load_layered_with(&realm, Some(&global), &project, None).unwrap();
+    let notices: Vec<String> = layered.notices.iter().map(ToString::to_string).collect();
+    assert!(
+        notices.contains(&format!(
+            "skills.directories: {} is skipped (it is this workspace's own .rkat/skills, which is read anyway); new conversations and helpers do not read it as one of your skill directories",
+            project.join("skills").display()
+        )),
+        "{notices:?}"
+    );
+    // The project's alone is never in force.
+    std::fs::write(&global, "").unwrap();
+    write(&realm, "");
+    let layered = load_layered_with(&realm, Some(&global), &project, None).unwrap();
+    assert!(skill_directories_in_force(&layered.layers).is_empty());
+    // `~` expands; the file keeps the entry as written.
+    let home = SkillDirectoryPath::parse("~/skills").unwrap();
+    if let Some(dir) = dirs::home_dir() {
+        assert_eq!(home.path(), dir.join("skills"));
+    }
+    assert_eq!(String::from(home), "~/skills");
+}
+
+/// A relative `skills.directories` entry is refused, naming the key and
+/// the value: on the command line, in a file and in `/set`.
+#[test]
+fn a_relative_skill_directory_is_refused() {
+    use clap::Parser as _;
+    let refusal = "skills.directories: `skills` is not an absolute path; name the directory";
+    let args =
+        crate::cli::Args::parse_from(["rkat-tui", "--set", "skills.directories=[\"skills\"]"]);
+    let err = crate::overlay::ConfigOverlay::from_args(&args).unwrap_err();
+    assert!(err.to_string().contains(refusal), "{err}");
+    let tmp = tempfile::tempdir().unwrap();
+    let (realm, project) = (tmp.path().join("realm"), tmp.path().join("p"));
+    write(&realm, "[skills]\ndirectories = [\"skills\"]\n");
+    write(&project, "");
+    let err = load_layered_with(&realm, None, &project, None).unwrap_err();
+    assert!(
+        err.to_string().contains(refusal) || format!("{err:?}").contains(refusal),
+        "{err:?}"
+    );
+    let setting = super::registry::Setting::find("skills.directories").unwrap();
+    let err = setting.parse("/opt/wrapper/skills, skills").unwrap_err();
+    assert!(err.contains(refusal), "{err}");
+    assert_eq!(
+        setting.parse("/opt/wrapper/skills, ~/skills").unwrap(),
+        toml::Value::Array(vec!["/opt/wrapper/skills".into(), "~/skills".into()])
+    );
 }
 
 /// `agent.web_fetch` is on by default; the user's file and `--set` set

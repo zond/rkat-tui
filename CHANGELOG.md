@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+### Added
+
+- `skills.directories`: more skill directories for every agent and
+  helper, read after your own `<config-dir>/skills/` and before the
+  realm config's repositories and the project's `.rkat/skills/`. Set it
+  in your `tui.toml`, the workspace's realm `tui.toml` or with
+  `--set 'skills.directories=["/opt/wrapper/skills"]'`; the lists add up,
+  entries are absolute (`~` expands), and a project's `.rkat/tui.toml`
+  may not set it. On a name two of your directories share, the first
+  one's skill is the one listed, and a project skill never stands in for
+  one of yours. A missing directory is skipped with a warning; `/context`
+  lists each directory with its count. To replace the default directory,
+  leave `<config-dir>/skills/` absent.
+
 ## [0.1.8] - 2026-11-27
 
 No change to the program: the same code as 0.1.7 under a new version

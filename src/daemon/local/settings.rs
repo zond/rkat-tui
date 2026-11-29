@@ -88,6 +88,7 @@ impl Local {
             | Hook::CheckpointSteps
             | Hook::HelperLimit
             | Hook::InstructionFiles
+            | Hook::SkillDirectories
             | Hook::WebSearch
             | Hook::WebFetch => {
                 return Ok(());
@@ -237,6 +238,36 @@ impl Local {
                     vec![format!(
                         "the conversations and fresh helpers started from now on read {}",
                         crate::text::count(count, "instruction file")
+                    )],
+                    (!warnings.is_empty()).then(|| warnings.join("\n")),
+                )
+            }
+            Hook::SkillDirectories => {
+                use crate::bootstrap::skills;
+                let project = self.parts.workspace.join(".rkat").join("skills");
+                let directories = crate::config::registry::skill_directories_in_force(
+                    &self.core.settings.layers(),
+                );
+                let warnings: Vec<String> = directories
+                    .iter()
+                    .filter_map(|path| {
+                        skills::skipped(path, &project).map(|why| {
+                            crate::config::Notice::SkillDirectorySkipped {
+                                path: path.clone(),
+                                why,
+                            }
+                            .to_string()
+                        })
+                    })
+                    .collect();
+                let directories = skills::for_workspace(directories, &project);
+                let count = directories.len();
+                self.parts.realm_config.set_skill_directories(directories);
+                (
+                    vec![format!(
+                        "the conversations and helpers started from now on list the skills of {} more skill director{} after your own",
+                        count,
+                        if count == 1 { "y" } else { "ies" }
                     )],
                     (!warnings.is_empty()).then(|| warnings.join("\n")),
                 )

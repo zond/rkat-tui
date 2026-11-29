@@ -468,6 +468,10 @@ pub async fn assemble(
         &crate::config::registry::CHECKPOINT_STEPS,
         &layered.layers,
     ));
+    realm_config.set_skill_directories(skills::for_workspace(
+        crate::config::registry::skill_directories_in_force(&layered.layers),
+        &scope.context_root.join(".rkat").join("skills"),
+    ));
     project_endpoints(realm_config.runtime(), endpoints.as_slice()).await?;
     let listed = models
         .as_ref()

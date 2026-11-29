@@ -137,6 +137,21 @@ pub enum Notice {
         path: PathBuf,
         why: String,
     },
+    /// The project-level file set `[skills]`; only the user's own layers
+    /// add skill directories.
+    ProjectSkillsIgnored {
+        /// Project rules file.
+        path: PathBuf,
+    },
+    /// A directory of `skills.directories` does not exist, is not a
+    /// directory, or is (inside, or holds) the project's own
+    /// `.rkat/skills` ([`crate::bootstrap::skills::skipped`]): it is not
+    /// read as one of the user's.
+    SkillDirectorySkipped {
+        /// The directory.
+        path: PathBuf,
+        why: String,
+    },
     /// The user's or the workspace's file sets a key the command line
     /// gives with `--replace`: the file's value is not used.
     Replaced {
@@ -235,6 +250,16 @@ impl fmt::Display for Notice {
             Self::InstructionFileSkipped { path, why } => write!(
                 f,
                 "instructions.files: {} is skipped ({why}); new conversations and helpers are built without it",
+                path.display()
+            ),
+            Self::ProjectSkillsIgnored { path } => write!(
+                f,
+                "ignored [skills] in {}: only your own tui.toml files (or --set) add skill directories",
+                path.display()
+            ),
+            Self::SkillDirectorySkipped { path, why } => write!(
+                f,
+                "skills.directories: {} is skipped ({why}); new conversations and helpers do not read it as one of your skill directories",
                 path.display()
             ),
             Self::Replaced { key, path } => write!(
@@ -386,6 +411,16 @@ pub fn load_layered_replacing(
             layered
                 .notices
                 .push(Notice::InstructionFileSkipped { path, why });
+        }
+    }
+    // So is a skill directory that is not there (one made later counts
+    // from the next session build) or is the project's own.
+    let project_skills = project_rkat_dir.join("skills");
+    for path in super::registry::skill_directories_in_force(&layered.layers) {
+        if let Some(why) = crate::bootstrap::skills::skipped(&path, &project_skills) {
+            layered
+                .notices
+                .push(Notice::SkillDirectorySkipped { path, why });
         }
     }
     Ok(layered)
@@ -690,6 +725,14 @@ impl Layered {
         // there.
         if project.instructions.is_some() {
             self.notices.push(Notice::ProjectInstructionsIgnored {
+                path: project_path.clone(),
+            });
+        }
+        // Nor the agents' skills: a cloned repository could point them at
+        // any folder (its own `.rkat/skills` is listed last and never
+        // stands in for one of the user's skills).
+        if project.skills.is_some() {
+            self.notices.push(Notice::ProjectSkillsIgnored {
                 path: project_path.clone(),
             });
         }

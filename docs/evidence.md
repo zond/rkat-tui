@@ -5402,3 +5402,59 @@ ends the episode, the retry only for a new login) and
 accepts its one access token always and offers no switch to answer
 `401`), and an expiry with a working refresh (the fixture refuses every
 refresh).
+
+## More skill directories, first wins (owner decisions, 2026-11-29)
+
+`skills.directories` (user layers only, lists add up as
+`instructions.files` do) adds filesystem repositories after the user's
+`<config dir>/skills/`. What Meerkat 0.9.19 allows, read in
+`meerkat-core` `skills/identity.rs` (`SourceIdentityRegistry::build`)
+and `meerkat-skills` `source/composite.rs`:
+
+- A remap across sources needs a lineage edge `(from, to)`; the edges are
+  a set built from every event, so one source may have
+  `rename_or_relocate` events to several targets, and that kind needs no
+  required skill list. One remap per `from` key; remaps chain
+  (`apply_remaps` follows them, a cycle fails the resolve).
+  `event_id` is not checked for uniqueness; ours are unique anyway
+  (`rkat-tui-skills:<from>-><to>`).
+- The listing skips any key whose canonical key differs, whatever the
+  source order, so remaps alone decide which copy is listed; order
+  matters only for the listing's order.
+- A repository's fingerprint is its path string: a second record for a
+  path the realm config already has, under another uuid, fails the whole
+  registry (`SourceUuidMutationWithoutLineage`, the build then degrades
+  to the embedded skills), so a directory the user has a repository for
+  is read through that record.
+- rkat-tui's factory has no `HostConfinement`, so `skill_host_boundary`
+  is the trusted host: a listed directory the confined shell can write
+  is not refused by the engine either.
+
+- A listed directory that is the project's `.rkat/skills` (as written or
+  through a link), or holds it, builds a valid registry: the project
+  source's fingerprint is the fixed `filesystem:.rkat/skills`, not a
+  path. But its skills are then listed under the listed source and win
+  over a later directory of the user's; and `FilesystemSkillSource`
+  discovers skills at any depth while `load` reads only
+  `<root>/<name>/SKILL.md`, so through a holder (`.rkat`, the workspace,
+  an ancestor) the project's copy is remapped to one that cannot load.
+  Such an entry is left out where the list meets the workspace (start,
+  `/set`, a file's change) with a notice
+  (`bootstrap::skills::tests::the_project_s_own_directory_would_rank_as_the_user_s`,
+  `the_project_s_own_directory_is_not_one_of_the_user_s`).
+
+So first-wins is complete among the user's directories and over the
+project: each later holder of a name (a later directory, the project) is
+remapped to the first. The realm config's own repositories are left as
+the engine has them (both copies listed). Source ids are uuid v5 of the
+expanded path in the user source's namespace.
+
+Tests: `bootstrap::skills::tests` (`the_first_of_the_users_directories_wins_a_name`,
+`each_directory_is_read_once_through_the_users_own_record`,
+`a_listed_directory_wins_over_the_project_without_the_users_own`,
+`no_remap_closes_a_cycle_with_the_users`,
+`the_report_names_the_listed_directories_in_order`; each over the
+engine's own resolve and listing), `config::tests::skill_directories_add_up_over_the_user_s_layers_only`,
+`config::tests::a_relative_skill_directory_is_refused`, and on the rig
+`skills::a_listed_directory_s_skill_is_listed_and_read_over_the_projects`,
+`skills::a_set_of_skill_directories_applies_from_the_next_conversation`.

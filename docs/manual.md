@@ -1302,7 +1302,8 @@ it.
 value: every lower layer's value of it is dropped, not merged: your
 `tui.toml`'s, the workspace's, and a `--set` of the same key on the same
 command line (`--replace` wins, whichever comes first). For a list
-(`endpoints.<name>.models`, `instructions.files`, the rules) that is the
+(`endpoints.<name>.models`, `instructions.files`, `skills.directories`,
+the rules) that is the
 difference: `--set` adds to the files' lists, `--replace` stands alone.
 For a scalar it is the same as `--set`. Start-up names each file value it
 drops. A key given with `--replace` stays so for the life of the daemon
@@ -1336,6 +1337,7 @@ says when a change made while the daemon runs applies.
 | `agent.web_search`: Web search through the model provider: `false` builds every conversation and helper started from then on with the engine's web search off (no provider-native search tool, no fallback `web_search` tool; a conversation built so keeps it off when resumed); `true` leaves it to the engine, which sends none under rkat-tui's approval gate today. | `true` or `false` | true | may only set `false` | from the next conversation | — |
 | `agent.web_fetch`: The `web_fetch` tool (one reviewed HTTP GET of a web page or text document, run by the daemon): `false` builds every conversation and helper started from then on, and a resumed one at its next build, without it; `true` offers it, except where `--confinement strict` denies the shell the network. No effect on web search (`agent.web_search`). | `true` or `false` | true | may only set `false` | from the next conversation | — |
 | `instructions.files`: Files whose text every new conversation and every fresh helper gets in its system prompt, each as an `# Instructions (from <path>)` section after your own AGENTS.md (each capped at 32 KiB, as AGENTS.md is); a file missing or empty is skipped with a warning at start. For a wrapper that tells the agents about the environment it starts rkat-tui in. | a list of absolute file paths, `~` expanded (`["~/notes.md"]`; `/set` also takes `a, b`); the user's, the workspace's and the command line's lists add up | none | may not set it | from the next conversation | — |
+| `skills.directories`: More skill directories, read after your own `<config-dir>/skills/` and before the realm config's repositories and the project's `.rkat/skills/`; on a name two of your directories share, the first one's skill is the one listed, and a project skill never stands in for one of yours. A directory that does not exist is skipped with a warning at start. For a wrapper that keeps its skills outside the config directory. | a list of absolute directory paths, `~` expanded (`["~/skills"]`; `/set` also takes `a, b`); the user's, the workspace's and the command line's lists add up | none | may not set it | from the next conversation | — |
 | `shell.user_timeout_secs`: How long a `!` command may run, in seconds. | a whole number from 1 | 120 | may only lower it | at the next start | — |
 | `search.budget_secs`: How long one `glob` or `grep` may run before it answers with what it found, in seconds. | a whole number from 1 | 10 | may only lower it | at the next start | — |
 | `search.max_entries`: How many files and directories one `glob` or `grep` may examine. | a whole number from 1 | 500000 | may only lower it | at the next start | — |
@@ -1929,15 +1931,51 @@ Skills come from, in this order:
    every agent and helper of every workspace. It is in the config
    directory, so the agent's shell and file tools cannot read or change
    it.
-2. **Repositories** in the realm config
+2. **The directories of `skills.directories`**, in order: your
+   `tui.toml`'s, then the workspace's realm `tui.toml`'s, then the
+   command line's (`--set`), for example
+   `rkat-tui --set 'skills.directories=["/opt/wrapper/skills"]'` or, in
+   `tui.toml`, `[skills]` `directories = ["~/skills"]`. Entries are
+   absolute paths (`~` expands; a relative one is refused); the lists of
+   the layers add up, and a project's `.rkat/tui.toml` may not set it (it
+   is ignored with a warning), so a cloned repository cannot point the
+   agent at a skills folder. A directory that does not exist, or is not a
+   directory, is skipped with a warning at start; a directory listed
+   twice, or the same as your own, is read once. An entry that is the
+   workspace's own `.rkat/skills/`, lies inside it or holds it (as
+   written, through `~` or a link) is skipped in that workspace with a
+   warning: the project's directory is read anyway, as the project's
+   (Meerkat finds skills at any depth, so a holder would list them a
+   second time, as yours). The list applies to new
+   conversations and helpers (`/set` and an edit of a `tui.toml` while
+   the daemon runs included); `skill_read` and `/context` name each by
+   its path.
+3. **Repositories** in the realm config
    (`~/.rkat/tui/workspaces/<id>/config.toml`): Meerkat's
    `[[skills.repositories]]` (a directory, a Git repository, an HTTP
-   source).
-3. **The project's** `<workspace>/.rkat/skills/`, read whenever it exists.
+   source). A repository there for a directory of 1. or 2. is that
+   directory's source, used in its place in this order.
+4. **The project's** `<workspace>/.rkat/skills/`, read whenever it exists.
    A skill is text, not code, so `/trust` does not cover it.
 
-A project skill with the same name as one of yours is not listed, and a
+On a name several of your directories (1. and 2.) share, only the first
+one's skill is listed, and a request for another one's copy gets it. A
+project skill with the same name as one of yours is not listed, and a
 request for it gets yours: a cloned repository cannot replace your skill.
+A name a realm config repository shares with another source is listed
+twice, once per source (`skill_read`'s `source` picks one).
+
+**Replacing the default directory.** There is no setting for it: your
+`<config-dir>/skills/` is skipped when it does not exist, so leave it
+absent and list your directories in `skills.directories`.
+
+**Within the agent's reach.** Your `<config-dir>/skills/` is out of the
+agent's reach; a listed directory may not be. rkat-tui does not refuse
+one the agent's shell or file tools can write (a directory inside the
+workspace, or one granted by `[confinement]`), and it grants none of
+them: skills are read through the skill sources, never as paths. But an
+agent that can write a listed directory can edit a skill it, or a later
+conversation, then loads.
 
 **Writing one.** Each skill is a directory directly under the skills
 directory, named in lowercase letters, digits and single dashes, holding
@@ -1968,8 +2006,8 @@ rkat-tui uses 32 when the realm config leaves it at the default: room for
 20 of yours and the project's.
 
 **Settings** (realm config): `[skills] enabled = false` turns all skills
-off, yours included; `inventory_threshold` sets the threshold (12 counts
-as unset).
+off, yours and `skills.directories`' included; `inventory_threshold` sets
+the threshold (12 counts as unset).
 
 **`skill_read`** returns a skill's body (at most 32 KiB; `source` picks
 between two sources sharing a name), or with no name lists every skill.
@@ -1977,8 +2015,9 @@ It reads through the skill sources, never a path, is read-only, and is
 allowed without asking in every mode, plan mode included. Meerkat's own
 `browse_skills` and `load_skill` are not offered.
 
-`/context` shows your and the project's skills directories, how many
-valid skills each holds, and whether the list names them all.
+`/context` shows your skills directory, those of `skills.directories` in
+order, and the project's, how many valid skills each holds, and whether
+the list names them all.
 
 ## Keys and commands
 

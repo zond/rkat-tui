@@ -191,10 +191,10 @@ pub enum Kind {
     Model,
     /// A list of model patterns ([`super::helper_models::ModelPattern`]).
     Patterns,
-    /// A list of absolute file paths, `~` expanded
-    /// ([`super::file::InstructionPath`]); the lists of the user's file,
-    /// the workspace's and the command line add up.
-    Paths,
+    /// A list of absolute paths, `~` expanded
+    /// ([`super::file::ListedPath`]), of files or of directories; the lists
+    /// of the user's file, the workspace's and the command line add up.
+    Paths(PathsOf),
     /// An `http` loopback redirect URI with an explicit port and a path
     /// ([`crate::client::mcp_login::LoopbackRedirect`]).
     LoopbackRedirect,
@@ -221,14 +221,26 @@ impl Kind {
             Self::Patterns => {
                 "a list of model names, each exact or a prefix ending in one `*` (`[\"claude-haiku-*\"]`; `/set` also takes `a, b*`)".to_string()
             }
-            Self::Paths => {
+            Self::Paths(PathsOf::Files) => {
                 "a list of absolute file paths, `~` expanded (`[\"~/notes.md\"]`; `/set` also takes `a, b`); the user's, the workspace's and the command line's lists add up".to_string()
+            }
+            Self::Paths(PathsOf::Directories) => {
+                "a list of absolute directory paths, `~` expanded (`[\"~/skills\"]`; `/set` also takes `a, b`); the user's, the workspace's and the command line's lists add up".to_string()
             }
             Self::LoopbackRedirect => {
                 "an `http` loopback URI with an explicit port and a path (`http://127.0.0.1:8976/callback`, `http://localhost:…`, `http://[::1]:…`)".to_string()
             }
         }
     }
+}
+
+/// What a [`Kind::Paths`] list names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathsOf {
+    /// Files ([`super::file::InstructionPath`]).
+    Files,
+    /// Directories ([`super::file::SkillDirectoryPath`]).
+    Directories,
 }
 
 /// A setting's value when no layer sets it.
@@ -347,6 +359,9 @@ pub enum Hook {
     /// The conversations and fresh helpers started from then on get the
     /// files of `instructions.files`.
     InstructionFiles,
+    /// The conversations and helpers built from then on list the skills
+    /// of `skills.directories`.
+    SkillDirectories,
     /// The conversations and helpers built from then on take
     /// `agent.web_search`.
     WebSearch,
@@ -687,7 +702,7 @@ impl Setting {
             if let Some(value) = read(level) {
                 let value = match (self.kind, resolved.value.take(), value) {
                     // A list of paths adds to the lower layers'.
-                    (Kind::Paths, Some(Value::Array(mut lower)), Value::Array(more)) => {
+                    (Kind::Paths(_), Some(Value::Array(mut lower)), Value::Array(more)) => {
                         lower.extend(more);
                         Value::Array(lower)
                     }
@@ -760,7 +775,7 @@ impl Setting {
             (Kind::Patterns, value) => {
                 super::helper_models::check_patterns(self.key, value).map(|_| value.clone())
             }
-            (Kind::Paths, Value::Array(items)) => {
+            (Kind::Paths(of), Value::Array(items)) => {
                 for item in items {
                     let Value::String(text) = item else {
                         return Err(format!(
@@ -768,7 +783,12 @@ impl Setting {
                             self.key
                         ));
                     };
-                    super::file::InstructionPath::parse(text)?;
+                    match of {
+                        PathsOf::Files => super::file::InstructionPath::parse(text).map(drop)?,
+                        PathsOf::Directories => {
+                            super::file::SkillDirectoryPath::parse(text).map(drop)?;
+                        }
+                    }
                 }
                 Ok(value.clone())
             }
@@ -808,7 +828,7 @@ impl Setting {
             Kind::Choice(_) | Kind::Model | Kind::LoopbackRedirect => {
                 Value::String(unquote(text).to_string())
             }
-            Kind::Patterns | Kind::Paths => super::helper_models::list_value(text),
+            Kind::Patterns | Kind::Paths(_) => super::helper_models::list_value(text),
         };
         self.check(&value)
     }
@@ -1019,7 +1039,7 @@ pub fn helpers_live_in_force(layers: &Layers) -> usize {
 /// prompt.
 pub const INSTRUCTION_FILES: Setting = Setting {
     key: "instructions.files",
-    kind: Kind::Paths,
+    kind: Kind::Paths(PathsOf::Files),
     default: Fallback::Unset("none"),
     project: ProjectRule::Never,
     applies: Applies::NextConversation,
@@ -1033,13 +1053,47 @@ pub const INSTRUCTION_FILES: Setting = Setting {
 /// does not read as a path is left out: the layering refused it before).
 #[must_use]
 pub fn instruction_files_in_force(layers: &Layers) -> Vec<std::path::PathBuf> {
-    let Some(Value::Array(items)) = INSTRUCTION_FILES.resolve(layers).value else {
+    paths_in_force::<super::file::InstructionFiles>(&INSTRUCTION_FILES, layers)
+}
+
+/// The extra skill directories new agent conversations and helpers list
+/// skills from ([`crate::bootstrap::skills`]), after the user's own
+/// `<config dir>/skills/` and before the realm config's repositories and
+/// the project's `.rkat/skills/`: the user's, the workspace's and the
+/// command line's lists, in that order. User layers only: a cloned
+/// repository must not point the agents at a skills folder.
+pub const SKILL_DIRECTORIES: Setting = Setting {
+    key: "skills.directories",
+    kind: Kind::Paths(PathsOf::Directories),
+    default: Fallback::Unset("none"),
+    project: ProjectRule::Never,
+    applies: Applies::NextConversation,
+    about: "More skill directories, read after your own `<config-dir>/skills/` and before the realm config's repositories and the project's `.rkat/skills/`; on a name two of your directories share, the first one's skill is the one listed, and a project skill never stands in for one of yours. A directory that does not exist is skipped with a warning at start. For a wrapper that keeps its skills outside the config directory.",
+    flags: &[],
+    command: None,
+    hook: Hook::SkillDirectories,
+};
+
+/// [`SKILL_DIRECTORIES`] in force over `layers`, expanded (an entry that
+/// does not read as a path is left out: the layering refused it before).
+#[must_use]
+pub fn skill_directories_in_force(layers: &Layers) -> Vec<std::path::PathBuf> {
+    paths_in_force::<super::file::SkillDirectories>(&SKILL_DIRECTORIES, layers)
+}
+
+/// The list of paths `setting` (a [`Kind::Paths`] of `L`) holds in force
+/// over `layers`, expanded.
+fn paths_in_force<L: super::file::PathList>(
+    setting: &Setting,
+    layers: &Layers,
+) -> Vec<std::path::PathBuf> {
+    let Some(Value::Array(items)) = setting.resolve(layers).value else {
         return Vec::new();
     };
     items
         .iter()
         .filter_map(Value::as_str)
-        .filter_map(|text| super::file::InstructionPath::parse(text).ok())
+        .filter_map(|text| super::file::ListedPath::<L>::parse(text).ok())
         .map(|entry| entry.path().to_path_buf())
         .collect()
 }
@@ -1234,6 +1288,7 @@ pub static SETTINGS: &[Setting] = &[
     WEB_SEARCH,
     WEB_FETCH,
     INSTRUCTION_FILES,
+    SKILL_DIRECTORIES,
     Setting {
         key: "shell.user_timeout_secs",
         kind: Kind::Int {

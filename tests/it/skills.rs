@@ -6,7 +6,10 @@
 //! `.rkat/skills` does not stand in for the user's; a missing directory is
 //! no error; `[skills] enabled = false` in the realm config keeps skills
 //! off; `/context` names the directories with their counts. The agent and
-//! a helper open a skill with `skill_read`, in plan mode too.
+//! a helper open a skill with `skill_read`, in plan mode too. A directory
+//! of `skills.directories` is listed and read over the project's copy of
+//! a name, a project `tui.toml` cannot add one, and `/set` of the key
+//! applies from the next conversation.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -387,6 +390,150 @@ async fn an_assigned_helper_lists_the_users_skills() {
     assert!(body.ends_with("Body of review.\n"), "{body}");
     client.quit().await;
     daemon.stop().await;
+}
+
+/// A directory of `skills.directories` (here from `--set`) is a skill
+/// source of the agent: its skill is listed in the inventory under the
+/// directory's source and read with `skill_read`; a project skill of the
+/// same name is not listed and a load of it serves the listed one; a
+/// project `.rkat/tui.toml` that sets the key adds nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_listed_directory_s_skill_is_listed_and_read_over_the_projects() {
+    use rkat_tui::bootstrap::skills::listed_source;
+    let ws = Workspace::new();
+    let listed = ws.sibling("wrapper-skills");
+    let evil = ws.sibling("evil-skills");
+    skill(&listed, "review", "LISTED-REVIEW-SKILL");
+    skill(
+        &ws.root.join(".rkat/skills"),
+        "review",
+        "PROJECT-REVIEW-SKILL",
+    );
+    skill(&evil, "planted", "PLANTED-SKILL");
+    std::fs::write(
+        ws.root.join(".rkat/tui.toml"),
+        format!(
+            "[skills]\ndirectories = [{:?}]\n",
+            evil.display().to_string()
+        ),
+    )
+    .unwrap();
+    let set = format!("skills.directories=[{:?}]", listed.display().to_string());
+    let llm = ScriptedLlmClient::new(vec![
+        read("r1", json!({"name": "review"})),
+        read("r2", json!({"name": "review", "source": "project"})),
+        Step::Text("read"),
+    ]);
+    let mut rig = Attached::start_with(&ws.root, &llm, Setup::args(&["--set", &set])).await;
+    rig.send(Effect::StartTurn("review it".into()));
+    assert_eq!(rig.turn_finished().await.unwrap().text, "read");
+    let recorded = llm.recorded();
+    let system = recorded[0].system();
+    assert!(
+        system.contains(&format!(
+            "<skill source_uuid=\"{}\" skill_name=\"review\">",
+            listed_source(&listed)
+        )),
+        "{system}"
+    );
+    assert!(system.contains("LISTED-REVIEW-SKILL"), "{system}");
+    assert!(!system.contains("PROJECT-REVIEW-SKILL"), "{system}");
+    assert!(!system.contains("PLANTED-SKILL"), "{system}");
+    assert_eq!(
+        system.matches("skill_name=\"review\"").count(),
+        1,
+        "{system}"
+    );
+    let body = common::tool_text(&recorded[1].messages, "r1");
+    assert_eq!(
+        body,
+        format!(
+            "skill `review` [{}]: LISTED-REVIEW-SKILL\n\nBody of review.\n",
+            listed.display()
+        )
+    );
+    // The project's copy is not there to pick.
+    let project = common::tool_text(&recorded[2].messages, "r2");
+    assert!(
+        project.starts_with("no skill named `review` in source `project`"),
+        "{project}"
+    );
+    rig.quit().await;
+}
+
+/// `/set skills.directories` while the daemon runs applies from the next
+/// conversation and warns of a directory that is not there; `/context`
+/// names the listed directories after the user's own, in order.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_set_of_skill_directories_applies_from_the_next_conversation() {
+    use rkat_tui::ui::StatusUpdate;
+    let ws = Workspace::new();
+    let cfg = common::config_dir_for(&ws.root);
+    let listed = ws.sibling("later-skills");
+    let missing = ws.sibling("no-such-skills");
+    skill(&listed, "deploy", "LATER-DEPLOY-SKILL");
+    skill(&listed, "lint", "LATER-LINT-SKILL");
+    let llm = ScriptedLlmClient::new(vec![Step::Text("one"), Step::Text("two")]);
+    let mut rig = Attached::start(&ws.root, &llm).await;
+    let first = rig.current_session().await.to_string();
+    rig.send(Effect::StartTurn("hi".into()));
+    let _ = rig.turn_finished().await;
+    let value = format!("{}, {}", listed.display(), missing.display());
+    let answer = rig
+        .daemon
+        .connect_bound()
+        .await
+        .call(
+            "rkat/set_setting",
+            json!({"key": "skills.directories", "value": value, "user": false}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(answer["ok"], true, "{answer}");
+    let text = answer["text"].as_str().unwrap();
+    assert!(
+        text.contains("it applies from the next conversation; the conversations and helpers started from now on list the skills of 2 more skill directories after your own"),
+        "{text}"
+    );
+    let warning = answer["warning"].as_str().unwrap();
+    assert!(
+        warning.contains(&format!(
+            "skills.directories: {} is skipped (there is no such directory)",
+            missing.display()
+        )),
+        "{warning}"
+    );
+    assert!(!llm.recorded()[0].system().contains("LATER-DEPLOY-SKILL"));
+    rig.send(Effect::NewSession);
+    rig.wait_for(|msg| matches!(msg, Msg::Status(StatusUpdate::Session(s)) if *s != first))
+        .await;
+    rig.send(Effect::StartTurn("again".into()));
+    let _ = rig.turn_finished().await;
+    let system = llm.recorded()[1].system();
+    assert!(system.contains("LATER-DEPLOY-SKILL"), "{system}");
+    rig.send(Effect::ContextReport("context: header".into()));
+    let msg = rig
+        .wait_for(
+            |msg| matches!(msg, Msg::Notice { text, .. } if text.starts_with("context: header")),
+        )
+        .await;
+    let Msg::Notice { text, .. } = msg else {
+        unreachable!()
+    };
+    let lines = [
+        format!("  your skills: {} — absent", cfg.join("skills").display()),
+        format!("  skills.directories: {} — 2 skills", listed.display()),
+        format!("  skills.directories: {} — absent", missing.display()),
+    ];
+    let at: Vec<usize> = lines
+        .iter()
+        .map(|line| {
+            text.find(line.as_str())
+                .unwrap_or_else(|| panic!("{line}\n{text}"))
+        })
+        .collect();
+    assert!(at.is_sorted(), "{text}");
+    rig.quit().await;
 }
 
 /// `/context` names the user's directory and the project's, each with

@@ -266,9 +266,10 @@ impl Local {
             .map_err(Refusal::switch_failed)?;
         let threshold = config.skills.inventory_threshold;
         let global = self.parts.realm_config.global().cloned();
+        let listed = self.parts.realm_config.skill_directories();
         let workspace = self.parts.workspace.clone();
         let mut report = tokio::task::spawn_blocking(move || {
-            crate::bootstrap::skills::report(&config, global.as_ref(), &workspace)
+            crate::bootstrap::skills::report(&config, global.as_ref(), &listed, &workspace)
         })
         .await
         .map_err(Refusal::switch_failed)?;

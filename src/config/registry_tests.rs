@@ -29,6 +29,10 @@ fn samples(setting: &Setting) -> [Value; 2] {
             Value::Array(vec![text("/opt/wrapper/notes.md")]),
             Value::Array(vec![text("/a.md"), text("/b.md")]),
         ],
+        "skills.directories" => [
+            Value::Array(vec![text("/opt/wrapper/skills")]),
+            Value::Array(vec![text("/a"), text("/b")]),
+        ],
         "agent.checkpoint_steps" => [int(40), int(250)],
         "agent.checkpoint_continues" => [int(0), int(3)],
         "shell.user_timeout_secs" => [int(30), int(300)],
@@ -118,8 +122,12 @@ fn typed_value(key: &str, layered: &Layered) -> Option<Value> {
         "agent.web_search" => to(Value::Boolean(web_search_in_force(&layered.layers))),
         "agent.web_fetch" => to(Value::Boolean(web_fetch_in_force(&layered.layers))),
         // Read where they apply, expanded (the samples are absolute).
-        "instructions.files" => {
-            let files = instruction_files_in_force(&layered.layers);
+        "instructions.files" | "skills.directories" => {
+            let files = if key == "instructions.files" {
+                instruction_files_in_force(&layered.layers)
+            } else {
+                skill_directories_in_force(&layered.layers)
+            };
             (!files.is_empty()).then(|| {
                 Value::Array(
                     files
@@ -160,7 +168,7 @@ fn oracle(
         if let Some(layer) = layer {
             // A list of paths adds to the lower layers'.
             value = Some(match (setting.kind, value, layer) {
-                (Kind::Paths, Some(Value::Array(lower)), Value::Array(more)) => {
+                (Kind::Paths(_), Some(Value::Array(lower)), Value::Array(more)) => {
                     Value::Array(lower.into_iter().chain(more.iter().cloned()).collect())
                 }
                 _ => layer.clone(),

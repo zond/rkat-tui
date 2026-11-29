@@ -176,35 +176,84 @@ pub struct InstructionsSection {
     pub files: Option<Vec<InstructionPath>>,
 }
 
-/// One `instructions.files` entry: a path as written, absolute once a
-/// leading `~` is expanded ([`crate::paths::expand_tilde_in`]).
+/// `[skills]` section of a rules file: extra skill directories every new
+/// agent conversation and every helper lists skills from
+/// (`skills.directories`; the registry says what it takes,
+/// [`crate::bootstrap::skills`] how they are read). User layers only: a
+/// project file's is ignored with a notice.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SkillsSection {
+    /// `skills.directories`: each layer's list adds to the lower ones'.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub directories: Option<Vec<SkillDirectoryPath>>,
+}
+
+/// The list setting a [`ListedPath`] is an entry of.
+pub trait PathList: Clone + fmt::Debug + Eq {
+    /// The setting's key (named in a refusal).
+    const KEY: &'static str;
+    /// What an entry names, in a refusal (`file`, `directory`).
+    const WHAT: &'static str;
+}
+
+/// [`ListedPath`]s of `instructions.files`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InstructionFiles;
+
+impl PathList for InstructionFiles {
+    const KEY: &'static str = super::registry::INSTRUCTION_FILES.key;
+    const WHAT: &'static str = "file";
+}
+
+/// [`ListedPath`]s of `skills.directories`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SkillDirectories;
+
+impl PathList for SkillDirectories {
+    const KEY: &'static str = super::registry::SKILL_DIRECTORIES.key;
+    const WHAT: &'static str = "directory";
+}
+
+/// One `instructions.files` entry.
+pub type InstructionPath = ListedPath<InstructionFiles>;
+
+/// One `skills.directories` entry.
+pub type SkillDirectoryPath = ListedPath<SkillDirectories>;
+
+/// One entry of a list of paths (`L` says which list): a path as
+/// written, absolute once a leading `~` is expanded
+/// ([`crate::paths::expand_tilde_in`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
-pub struct InstructionPath {
+pub struct ListedPath<L: PathList> {
     /// As written (what the file keeps).
     written: String,
     path: std::path::PathBuf,
+    #[serde(skip)]
+    list: std::marker::PhantomData<L>,
 }
 
-impl InstructionPath {
-    /// `text` as an `instructions.files` entry.
+impl<L: PathList> ListedPath<L> {
+    /// `text` as an entry of `L`.
     ///
     /// # Errors
     ///
     /// What is wrong with it, naming the key and the value: not absolute
     /// after `~` expands, or `~` with no home directory.
     pub fn parse(text: &str) -> Result<Self, String> {
-        let key = super::registry::INSTRUCTION_FILES.key;
+        let (key, what) = (L::KEY, L::WHAT);
         let path = crate::paths::expand_tilde_in(text, dirs::home_dir().as_deref())
             .map_err(|_| format!("{key}: `{text}` starts with `~`, but there is no home directory to expand it to"))?;
         if !path.is_absolute() {
             return Err(format!(
-                "{key}: `{text}` is not an absolute path; name the file from the root (`/…`) or from your home directory (`~/…`)"
+                "{key}: `{text}` is not an absolute path; name the {what} from the root (`/…`) or from your home directory (`~/…`)"
             ));
         }
         Ok(Self {
             written: text.to_string(),
             path,
+            list: std::marker::PhantomData,
         })
     }
 
@@ -215,7 +264,7 @@ impl InstructionPath {
     }
 }
 
-impl TryFrom<String> for InstructionPath {
+impl<L: PathList> TryFrom<String> for ListedPath<L> {
     type Error = String;
 
     fn try_from(text: String) -> Result<Self, Self::Error> {
@@ -223,8 +272,8 @@ impl TryFrom<String> for InstructionPath {
     }
 }
 
-impl From<InstructionPath> for String {
-    fn from(entry: InstructionPath) -> Self {
+impl<L: PathList> From<ListedPath<L>> for String {
+    fn from(entry: ListedPath<L>) -> Self {
         entry.written
     }
 }
@@ -559,6 +608,9 @@ pub struct RulesFile {
     /// Instruction files of the user's own (user layers only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instructions: Option<InstructionsSection>,
+    /// Skill directories of the user's own (user layers only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skills: Option<SkillsSection>,
     /// Helper (sub-agent) limits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub helpers: Option<HelpersSection>,
