@@ -453,7 +453,17 @@ pub struct ExtraGrants {
     /// The `tui.toml` grants; a command-line grant wins over an
     /// overlapping one.
     pub file: ConfinementSection,
+    /// The user's skill directories read as theirs in this workspace
+    /// (`<config dir>/skills/` and the `skills.directories` in force,
+    /// canonical): read-only, after every other grant, each one that is
+    /// not grantable left out with a notice instead of refusing the start
+    /// ([`PlannedGrants::skills_skipped`]).
+    pub skills: Vec<PathBuf>,
 }
+
+/// The origin [`ConfinementError::ExtraGrant`] names for a skill
+/// directory ([`ExtraGrants::skills`]).
+pub const SKILLS_GRANT: &str = "skills directory";
 
 impl ExtraGrants {
     /// The extra grants of the command line.
@@ -463,6 +473,7 @@ impl ExtraGrants {
             read: args.confinement_read.clone(),
             write: args.confinement_write.clone(),
             file: ConfinementSection::default(),
+            skills: Vec::new(),
         }
     }
 
@@ -472,6 +483,8 @@ impl ExtraGrants {
         self.file.extend_from(section);
     }
 
+    /// No directory named by the user (the flags and the `tui.toml`
+    /// grants; the skill directories do not count).
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.read.is_empty() && self.write.is_empty() && self.file.is_empty()
@@ -602,6 +615,13 @@ pub struct PlannedGrants {
     /// Which of the user's directories came from the command line
     /// (`--confinement-write`/`--confinement-read`), not a `tui.toml`.
     pub from_flag: Vec<PathBuf>,
+    /// The skill directories the agent may read ([`ExtraGrants::skills`]):
+    /// in the sandbox's read-only grants unless a detected grant already
+    /// covers them, and told to the approval gate.
+    pub skills: Vec<PathBuf>,
+    /// Why each skill directory that is not readable is not (the
+    /// [`ConfinementError::ExtraGrant`] text).
+    pub skills_skipped: Vec<String>,
 }
 
 /// Whether `dir` may be written as a `[confinement] extra_write` entry of
@@ -634,8 +654,11 @@ impl PlannedGrants {
     #[must_use]
     pub fn granted(&self, workspace: &Path) -> crate::approval::classifier::GrantedDirs {
         let workspace = canonical(workspace, true).unwrap_or_else(|| workspace.to_path_buf());
-        let named =
-            |path: &PathBuf| self.user_write.contains(path) || self.user_read.contains(path);
+        let named = |path: &PathBuf| {
+            self.user_write.contains(path)
+                || self.user_read.contains(path)
+                || self.skills.contains(path)
+        };
         let sorted = |mut paths: Vec<PathBuf>| {
             paths.sort();
             paths.dedup();
@@ -659,6 +682,7 @@ impl PlannedGrants {
             ),
             user_write: sorted(self.user_write.clone()),
             user_read: sorted(self.user_read.clone()),
+            skills: sorted(self.skills.clone()),
             scratch: None,
             from_flag: sorted(self.from_flag.clone()),
         }
@@ -685,22 +709,36 @@ pub fn plan_grants(
         mut files,
     } = grants(workspace, host);
     let (accepted, refused) = accept_extra(workspace, &write, &read, extra);
+    // A skill directory that is not grantable is left out; any other
+    // refusal refuses the start.
+    let (skills_skipped, refused): (Vec<_>, Vec<_>) = refused.into_iter().partition(|err| {
+        matches!(
+            err,
+            ConfinementError::ExtraGrant {
+                flag: SKILLS_GRANT,
+                ..
+            }
+        )
+    });
     if let Some(first) = refused.into_iter().next() {
         return Err(first);
     }
+    let skills_skipped: Vec<String> = skills_skipped.iter().map(ToString::to_string).collect();
     let granted = || accepted.iter().filter(|grant| grant.sandbox);
     let clashes = |dir: &PathBuf| granted().any(|grant| overlaps(dir, &grant.path));
     write.retain(|dir| !clashes(dir));
     read.retain(|dir| !clashes(dir));
     files.retain(|file| !granted().any(|grant| file.starts_with(&grant.path)));
-    let (mut user_write, mut user_read) = (Vec::new(), Vec::new());
+    let (mut user_write, mut user_read, mut skills) = (Vec::new(), Vec::new(), Vec::new());
     let from_flag = accepted
         .iter()
         .filter(|grant| grant.from_cli)
         .map(|grant| grant.path.clone())
         .collect();
     for grant in accepted {
-        let (sandbox, user) = if grant.writable {
+        let (sandbox, user) = if grant.skills {
+            (&mut read, &mut skills)
+        } else if grant.writable {
             (&mut write, &mut user_write)
         } else {
             (&mut read, &mut user_read)
@@ -717,6 +755,8 @@ pub fn plan_grants(
         user_write,
         user_read,
         from_flag,
+        skills,
+        skills_skipped,
     })
 }
 
@@ -725,6 +765,8 @@ struct Accepted {
     path: PathBuf,
     writable: bool,
     from_cli: bool,
+    /// One of [`ExtraGrants::skills`].
+    skills: bool,
     /// Whether the sandbox gets it (`false`: a detected grant already
     /// covers it; only the gate is told).
     sandbox: bool,
@@ -757,6 +799,7 @@ pub fn named_dirs(
     let (accepted, refused) = accept_extra(workspace, sandbox_write, sandbox_read, extra);
     let named = accepted
         .into_iter()
+        .filter(|grant| !grant.skills)
         .map(|grant| NamedGrant {
             path: grant.path,
             writable: grant.writable,
@@ -777,7 +820,7 @@ fn accept_extra(
 ) -> (Vec<Accepted>, Vec<ConfinementError>) {
     let mut accepted: Vec<Accepted> = Vec::new();
     let mut refused: Vec<ConfinementError> = Vec::new();
-    if extra.is_empty() {
+    if extra.is_empty() && extra.skills.is_empty() {
         return (accepted, refused);
     }
     let workspace_dir = canonical(workspace, true);
@@ -800,8 +843,10 @@ fn accept_extra(
             false,
             false,
         ),
+        (SKILLS_GRANT, &extra.skills, false, false),
     ];
     for (flag, paths, writable, from_cli) in requested {
+        let skills = flag == SKILLS_GRANT;
         for given in paths {
             let refuse = |problem| ConfinementError::ExtraGrant {
                 flag,
@@ -819,7 +864,12 @@ fn accept_extra(
                 refused.push(refuse(ExtraGrantProblem::OverlapsWorkspace(ws.clone())));
                 continue;
             }
-            if !from_cli {
+            if skills {
+                // A skill directory another grant holds is readable already.
+                if accepted.iter().any(|other| path.starts_with(&other.path)) {
+                    continue;
+                }
+            } else if !from_cli {
                 // The command line wins over the file; a file grant repeating
                 // an earlier one with no more access adds nothing.
                 let yields = accepted.iter().any(|other| {
@@ -849,6 +899,7 @@ fn accept_extra(
                 path,
                 writable,
                 from_cli,
+                skills,
                 sandbox: !covered,
             });
         }
@@ -1248,10 +1299,16 @@ pub fn plan(
 ) -> Result<ConfinementPlan, ConfinementError> {
     // The grants are planned (and the user's validated) in every mode: the
     // approval gate is told them whether the shell is confined or not.
-    let planned = plan_grants(workspace, host, extra)?;
+    let mut planned = plan_grants(workspace, host, extra)?;
     let granted = planned.granted(workspace);
+    let skipped = std::mem::take(&mut planned.skills_skipped);
     let requirement = lower_planned(mode, workspace, planned)?;
     let mut notices = vec![describe(mode).to_string()];
+    notices.extend(skipped.iter().map(|err| {
+        format!(
+            "the agent cannot read the {err}; it is not granted to the shell and the file tools, so a skill's own files there are out of the agent's reach"
+        )
+    }));
     if !config.confinement.is_empty() {
         notices.push(
             "the realm config's [confinement] does not decide the shell's confinement; rkat-tui confines it as --confinement selects"
@@ -1853,6 +1910,90 @@ mod tests {
         );
         let unknown = unenforceable_help(HostUsernsStatus::NoKnownBlocker, &refusal, None);
         assert!(unknown.contains(&refusal.to_string()), "{unknown}");
+    }
+
+    /// The user's skill directories are read-only grants of the sandbox
+    /// and the gate's `skills`, never writable; one that is not grantable
+    /// (here inside the workspace, or overlapping a named grant) is left
+    /// out with a notice instead of refusing the start; one a named grant
+    /// already holds adds nothing.
+    #[test]
+    fn skill_directories_are_read_only_and_never_refuse_the_start() {
+        let f = fixture();
+        let root = f.ws.parent().unwrap().to_path_buf();
+        let (skills, named, held) = (
+            root.join("skills"),
+            root.join("named"),
+            root.join("named/s"),
+        );
+        std::fs::create_dir_all(&skills).unwrap();
+        std::fs::create_dir_all(&held).unwrap();
+        let inside = f.ws.join("my-skills");
+        std::fs::create_dir_all(&inside).unwrap();
+        let outer = root.join("outer");
+        std::fs::create_dir_all(outer.join("ro")).unwrap();
+        let extra = ExtraGrants {
+            read: vec![outer.join("ro")],
+            file: ConfinementSection {
+                extra_write: vec![named],
+                ..ConfinementSection::default()
+            },
+            skills: vec![skills.clone(), inside.clone(), held, outer],
+            ..ExtraGrants::default()
+        };
+        let planned = plan_grants(&f.ws, &f.host, &extra).unwrap();
+        assert!(planned.read.contains(&skills), "{:?}", planned.read);
+        assert!(!planned.write.contains(&skills));
+        assert_eq!(planned.skills, std::slice::from_ref(&skills));
+        assert!(planned.user_read.iter().all(|dir| *dir != skills));
+        assert_eq!(
+            planned.skills_skipped.len(),
+            2,
+            "{:?}",
+            planned.skills_skipped
+        );
+        assert!(
+            planned.skills_skipped[0].starts_with(&format!(
+                "{SKILLS_GRANT} {}: overlaps the workspace grant",
+                inside.display()
+            )),
+            "{:?}",
+            planned.skills_skipped
+        );
+        assert!(
+            planned.skills_skipped[1].contains("overlaps the extra grant"),
+            "{:?}",
+            planned.skills_skipped
+        );
+        let granted = planned.granted(&f.ws);
+        assert_eq!(granted.skills, std::slice::from_ref(&skills));
+        assert!(!granted.baseline_read.contains(&skills));
+        assert_eq!(
+            granted.user_dir_of(&skills.join("scripts/a.sh")),
+            Some(skills.as_path())
+        );
+        assert_eq!(
+            granted.user_write_dir_of(&skills.join("scripts/a.sh")),
+            None
+        );
+        // The plan's notice names each one left out.
+        let plan = plan(
+            ConfinementArg::Off,
+            &f.ws,
+            &Config::default(),
+            &f.host,
+            &extra,
+        )
+        .unwrap();
+        assert!(
+            plan.notices.iter().any(|n| n.starts_with(&format!(
+                "the agent cannot read the {SKILLS_GRANT} {}",
+                inside.display()
+            ))),
+            "{:?}",
+            plan.notices
+        );
+        assert_eq!(plan.granted.skills, [skills]);
     }
 
     #[test]

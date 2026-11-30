@@ -456,6 +456,7 @@ impl Places {
                 .map(|p| PathBuf::from(self.fill(p)))
                 .collect(),
             user_read: Vec::new(),
+            skills: Vec::new(),
             scratch: Some(self.scratch.clone()),
             from_flag: Vec::new(),
         }

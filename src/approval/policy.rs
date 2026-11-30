@@ -1238,6 +1238,54 @@ mod tests {
         );
     }
 
+    /// A skill directory of the user's is read like a directory the user
+    /// named for reading (tier 1, a search too), and written like any
+    /// directory outside the project (the classifier, never an edit).
+    #[test]
+    fn a_skill_directory_is_readable_and_not_writable() {
+        let (_dir, root) = project();
+        let base = tempfile::tempdir().unwrap();
+        let skills = std::fs::canonicalize(base.path()).unwrap().join("skills");
+        std::fs::create_dir_all(skills.join("pdf/scripts")).unwrap();
+        std::fs::write(skills.join("pdf/scripts/fill.py"), "print()\n").unwrap();
+        let granted = crate::approval::classifier::GrantedDirs {
+            skills: vec![skills.clone()],
+            ..Default::default()
+        };
+        let ctx = PolicyContext {
+            root: &root,
+            trust_project_builds: false,
+            posix_shell: true,
+            granted: &granted,
+        };
+        let decide = |name: &str, args: &Value| {
+            classify_tier(&parse(name, &raw(args)), &RuleSet::default(), &ctx).tier
+        };
+        let file = skills.join("pdf/scripts/fill.py").display().to_string();
+        assert_eq!(
+            decide("read_file", &json!({"path": file})),
+            Tier::AlwaysAllow
+        );
+        assert_eq!(
+            decide(
+                "grep",
+                &json!({"pattern": "print", "path": skills.display().to_string()})
+            ),
+            Tier::AlwaysAllow
+        );
+        assert_eq!(
+            decide("write_file", &json!({"path": file, "content": "x"})),
+            Tier::Classifier
+        );
+        assert_eq!(
+            decide(
+                "edit_file",
+                &json!({"path": file, "old_string": "print", "new_string": "x"})
+            ),
+            Tier::Classifier
+        );
+    }
+
     /// The file tools' built-in verdicts, pinned for every kind of target
     /// alone and mixed in both orders, since the precedence is the point:
     /// any sealed target first, then the first path that does not resolve,

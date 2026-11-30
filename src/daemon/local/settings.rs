@@ -250,14 +250,24 @@ impl Local {
                 );
                 let warnings: Vec<String> = directories
                     .iter()
-                    .filter_map(|path| {
-                        skills::skipped(path, &project).map(|why| {
+                    .filter_map(|path| match skills::skipped(path, &project) {
+                        Some(why) => Some(
                             crate::config::Notice::SkillDirectorySkipped {
                                 path: path.clone(),
                                 why,
                             }
-                            .to_string()
-                        })
+                            .to_string(),
+                        ),
+                        None => {
+                            let left = skills::left_out(path);
+                            (!left.is_empty()).then(|| {
+                                crate::config::Notice::SkillsLeftOut {
+                                    path: path.clone(),
+                                    skills: left,
+                                }
+                                .to_string()
+                            })
+                        }
                     })
                     .collect();
                 let directories = skills::for_workspace(directories, &project);
@@ -265,7 +275,7 @@ impl Local {
                 self.parts.realm_config.set_skill_directories(directories);
                 (
                     vec![format!(
-                        "the conversations and helpers started from now on list the skills of {} more skill director{} after your own",
+                        "the conversations and helpers started from now on list the skills of {} more skill director{} after your own; the agent's read access to them is fixed when the daemon starts, so a directory added now is readable by the agent from the daemon's next start",
                         count,
                         if count == 1 { "y" } else { "ies" }
                     )],

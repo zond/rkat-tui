@@ -1928,9 +1928,9 @@ it. The system prompt lists every skill's name and description under
 Skills come from, in this order:
 
 1. **Yours**: `~/.rkat/tui/skills/` (`<config-dir>/skills/`), listed for
-   every agent and helper of every workspace. It is in the config
-   directory, so the agent's shell and file tools cannot read or change
-   it.
+   every agent and helper of every workspace. The agent may read it (see
+   "Within the agent's reach") but not change it; the rest of the config
+   directory stays out of its reach.
 2. **The directories of `skills.directories`**, in order: your
    `tui.toml`'s, then the workspace's realm `tui.toml`'s, then the
    command line's (`--set`), for example
@@ -1944,9 +1944,8 @@ Skills come from, in this order:
    twice, or the same as your own, is read once. An entry that is the
    workspace's own `.rkat/skills/`, lies inside it or holds it (as
    written, through `~` or a link) is skipped in that workspace with a
-   warning: the project's directory is read anyway, as the project's
-   (Meerkat finds skills at any depth, so a holder would list them a
-   second time, as yours). The list applies to new
+   warning: the project's directory is read anyway, as the project's.
+   The list applies to new
    conversations and helpers (`/set` and an edit of a `tui.toml` while
    the daemon runs included); `skill_read` and `/context` name each by
    its path.
@@ -1969,13 +1968,48 @@ twice, once per source (`skill_read`'s `source` picks one).
 `<config-dir>/skills/` is skipped when it does not exist, so leave it
 absent and list your directories in `skills.directories`.
 
-**Within the agent's reach.** Your `<config-dir>/skills/` is out of the
-agent's reach; a listed directory may not be. rkat-tui does not refuse
-one the agent's shell or file tools can write (a directory inside the
-workspace, or one granted by `[confinement]`), and it grants none of
-them: skills are read through the skill sources, never as paths. But an
-agent that can write a listed directory can edit a skill it, or a later
+**Within the agent's reach.** The agent may read each of your skill
+directories, `<config-dir>/skills/` and those of `skills.directories`,
+so a skill's own `scripts/` and `references/` are there for it: the file
+tools read and search in them without asking, as in the project, and the
+confined shell sees them read-only, so it can run a skill's script (an
+ordinary command, under the usual approval). Neither can write them: a
+file tool's write there is outside the project and goes through the
+usual approval. The grant is made when the daemon starts, so a directory
+`/set` adds is listed from the next conversation but readable only from
+the next start (`/set`'s answer says so). A directory is not granted,
+with a start-up notice, when it cannot be: one inside the workspace (the
+shell can write it anyway), one that overlaps another grant, or one that
+holds or lies in what rkat-tui keeps from the agent (a workspace's
+realm, your `tui.toml`, the credentials, the daemon's endpoint file).
+rkat-tui does not refuse a directory the agent can write (one inside the
+workspace, or one granted by `[confinement] extra_write`), but an agent
+that can write a listed directory can edit a skill it, or a later
 conversation, then loads.
+
+**Claude skills.** A skill written for Claude (Anthropic's Agent Skills
+format), such as those in `~/.claude/skills`, works in any of your
+directories: list it with `skills.directories = ["~/.claude/skills"]`.
+rkat-tui reads each of your directories through a converted copy in the
+workspace's realm, made again at every session build. A skill whose
+frontmatter Meerkat accepts is copied as written. In any other, `name`
+may be missing or differ (the directory's name is the skill's), the
+description may span lines (it becomes one line, with `when_to_use`
+appended), and a description that is missing is taken from the body's
+first line of text. Every other key (`allowed-tools`, `model`,
+`context`, `argument-hint`, `disable-model-invocation`, `license`, ...)
+has no effect: it is written into the skill's text, ahead of its body,
+as the author's settings for another harness, which the agent follows as
+far as its own tools allow. `$ARGUMENTS`, `$1` and `` !`command` `` lines
+are not expanded; the skill's text tells the agent what they meant (the
+arguments are what you asked for; a command it may run itself, under the
+usual approval). `context: fork` and invoking a skill as a slash command
+are not supported. `skill_read` returns only `SKILL.md`; the skill's
+other files are read with the file tools, from the directory its text
+names. A skill whose directory name is not a skill name (lowercase
+letters, digits and single dashes), whose `SKILL.md` has no frontmatter
+or YAML that does not parse, or that has no description at all is left
+out, with a start-up notice (and `/set`'s answer) naming it and why.
 
 **Writing one.** Each skill is a directory directly under the skills
 directory, named in lowercase letters, digits and single dashes, holding
@@ -1993,9 +2027,13 @@ Read the whole diff first. Check error handling and tests before style.
 `name` (exactly the directory's name) and `description` (one line) are
 required; `version`, `metadata` (a map of strings) and
 `requires_capabilities` are optional, and any other key must be
-namespaced (`myteam.owner`). A skill whose frontmatter does not parse or
-whose name differs from its directory is left out, and the daemon's log
-names it. A skill nested deeper is found but cannot be loaded.
+namespaced (`myteam.owner`); in your own directories a skill that breaks
+these rules is converted instead (see "Claude skills"). In the project's
+`.rkat/skills/`, which Meerkat reads as it is, a skill whose frontmatter
+does not parse or whose name differs from its directory is left out, and
+the daemon's log names it; a skill nested deeper is found but cannot be
+loaded. In your own directories a skill nested deeper than one level is
+not a skill.
 
 **Cost.** Every listed skill costs every model request about 120 bytes
 plus its name and description, so keep descriptions to one line. Above

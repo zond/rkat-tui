@@ -205,9 +205,15 @@ async fn the_agent_reads_the_users_skill() {
         recorded[0].tools
     );
     let body = common::tool_text(&recorded[1].messages, "r1");
+    // The body, then the line naming the skill's own directory, which the
+    // agent may read.
+    let own = std::fs::canonicalize(cfg.join("skills/review")).unwrap();
     assert_eq!(
         body,
-        "skill `review` [user]: USER-REVIEW-SKILL\n\nBody of review.\n"
+        format!(
+            "skill `review` [user]: USER-REVIEW-SKILL\n\nBody of review.\n\n(This skill's own files are in `{}`, which you can read: a path the skill gives relative to its directory, such as `scripts/` or `references/`, is under it, and you may run its scripts through your shell, under the usual approval.)\n",
+            own.display()
+        )
     );
     let listed = common::tool_text(&recorded[2].messages, "r2");
     // The tool lists exactly what the inventory names (the embedded
@@ -244,12 +250,17 @@ async fn the_agent_reads_the_users_skill() {
     let capped = common::tool_text(&recorded[4].messages, "r4");
     assert!(capped.len() < MAX_SKILL_BYTES + 200, "{}", capped.len());
     assert!(
-        capped.ends_with(&format!(
-            "[truncated: the skill's body is {} bytes; the first {MAX_SKILL_BYTES} are shown]",
-            MAX_SKILL_BYTES * 2
-        )),
+        capped.contains("\n[truncated: the skill's body is ")
+            && capped.ends_with(&format!("; the first {MAX_SKILL_BYTES} are shown]")),
         "{}",
         &capped[capped.len() - 100..]
+    );
+    // A body past the cap has the directory's line ahead of it: the cut
+    // keeps it.
+    assert!(
+        capped.contains("(This skill's own files are in `"),
+        "{}",
+        &capped[..400]
     );
     assert_eq!(rig.escalations(), 0);
     rig.quit().await;
@@ -270,7 +281,10 @@ async fn plan_mode_allows_a_skill_read() {
     rig.send(Effect::StartTurn("plan the review".into()));
     assert_eq!(rig.turn_finished().await.unwrap().text, "planned");
     let body = common::tool_text(&llm.recorded()[1].messages, "r1");
-    assert!(body.ends_with("Body of review.\n"), "{body}");
+    assert!(
+        body.contains("Body of review.\n\n(This skill's own files are in `"),
+        "{body}"
+    );
     assert_eq!(rig.escalations(), 0);
     rig.quit().await;
 }
@@ -387,7 +401,10 @@ async fn an_assigned_helper_lists_the_users_skills() {
         })
         .map(|r| common::tool_text(&r.messages, "h1"))
         .expect("the helper's request after its read");
-    assert!(body.ends_with("Body of review.\n"), "{body}");
+    assert!(
+        body.contains("Body of review.\n\n(This skill's own files are in `"),
+        "{body}"
+    );
     client.quit().await;
     daemon.stop().await;
 }
@@ -445,12 +462,13 @@ async fn a_listed_directory_s_skill_is_listed_and_read_over_the_projects() {
         "{system}"
     );
     let body = common::tool_text(&recorded[1].messages, "r1");
-    assert_eq!(
-        body,
-        format!(
-            "skill `review` [{}]: LISTED-REVIEW-SKILL\n\nBody of review.\n",
-            listed.display()
-        )
+    assert!(
+        body.starts_with(&format!(
+            "skill `review` [{}]: LISTED-REVIEW-SKILL\n\nBody of review.\n\n(This skill's own files are in `{}`, which you can read",
+            listed.display(),
+            std::fs::canonicalize(listed.join("review")).unwrap().display()
+        )),
+        "{body}"
     );
     // The project's copy is not there to pick.
     let project = common::tool_text(&recorded[2].messages, "r2");
@@ -458,6 +476,63 @@ async fn a_listed_directory_s_skill_is_listed_and_read_over_the_projects() {
         project.starts_with("no skill named `review` in source `project`"),
         "{project}"
     );
+    rig.quit().await;
+}
+
+/// A skill written for Claude in a listed directory (a key the engine does
+/// not know, no `name`, a multi-line description) is listed under the
+/// directory's source and read with `skill_read`, the author's settings
+/// ahead of its body; its bundled script is read with `read_file` without
+/// asking, the directory being in the agent's read-only reach.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_claude_skill_of_a_listed_directory_is_listed_and_read() {
+    use rkat_tui::bootstrap::skills::listed_source;
+    let ws = Workspace::new();
+    let listed = ws.sibling("claude-skills");
+    let dir = listed.join("pdf-tools");
+    std::fs::create_dir_all(dir.join("scripts")).unwrap();
+    std::fs::write(
+        dir.join("SKILL.md"),
+        "---\ndescription: |\n  Fill PDF\n  forms.\nallowed-tools: Read, Bash(python:*)\n---\n\nRun `scripts/fill.py`.\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("scripts/fill.py"), "print('FILL-SCRIPT')\n").unwrap();
+    let script = std::fs::canonicalize(dir.join("scripts/fill.py")).unwrap();
+    let set = format!("skills.directories=[{:?}]", listed.display().to_string());
+    let llm = ScriptedLlmClient::new(vec![
+        read("r1", json!({"name": "pdf-tools"})),
+        Step::Tool {
+            id: "f1",
+            name: "read_file",
+            args: json!({"path": script.display().to_string()}),
+        },
+        Step::Text("read"),
+    ]);
+    let mut rig = Attached::start_with(&ws.root, &llm, Setup::args(&["--set", &set])).await;
+    rig.send(Effect::StartTurn("fill the form".into()));
+    assert_eq!(rig.turn_finished().await.unwrap().text, "read");
+    let recorded = llm.recorded();
+    let system = recorded[0].system();
+    assert!(
+        system.contains(&format!(
+            "<skill source_uuid=\"{}\" skill_name=\"pdf-tools\">",
+            listed_source(&listed)
+        )),
+        "{system}"
+    );
+    assert!(system.contains("Fill PDF forms."), "{system}");
+    let body = common::tool_text(&recorded[1].messages, "r1");
+    for part in [
+        "## Settings of this skill for another harness",
+        "- `allowed-tools`: Read, Bash(python:*)",
+        "Run `scripts/fill.py`.",
+        "which you can read",
+    ] {
+        assert!(body.contains(part), "{part}\n{body}");
+    }
+    let file = common::tool_text(&recorded[2].messages, "f1");
+    assert!(file.contains("FILL-SCRIPT"), "{file}");
+    assert_eq!(rig.escalations(), 0);
     rig.quit().await;
 }
 

@@ -36,9 +36,22 @@
 //! are not remapped: a name one of them shares with another source is
 //! listed twice, as the engine does.
 //!
-//! The directory is read with the engine's own filesystem source, on a
+//! The engine reads each of the user's directories through a converted
+//! copy ([`mirror`]): a skill written for Claude, whose frontmatter the
+//! engine's parser refuses, is listed too. The repository's source id and
+//! name stay the original directory's; its path is the copy's,
+//! `<realm>/skills-mirror/<source uuid>/`, rebuilt at every read of the
+//! realm config (each session build, `skill_read`, `/context`). A
+//! directory the user has a realm config repository for is read by the
+//! engine as it is, without a copy.
+//!
+//! The copies are listed with the engine's own filesystem source, on a
 //! blocking thread, so the names and the counts `/context` shows are the
 //! ones a session build lists.
+//!
+//! The agent may read the user's directories ([`reach`]): the confinement
+//! plan grants each read-only (`super::confinement::ExtraGrants::skills`),
+//! so a skill's own scripts and references are in its reach.
 //!
 //! The inventory (`<available_skills>`) lists names and descriptions only
 //! while there are at most `[skills] inventory_threshold` skills, 12 by
@@ -61,6 +74,10 @@ use meerkat_core::skills_config::{SkillRepoTransport, SkillRepositoryConfig};
 use serde::{Deserialize, Serialize};
 
 use super::GlobalDirs;
+
+pub mod mirror;
+
+pub use mirror::{LeftOut, MIRROR_DIR, Mirror, left_out, left_out_text};
 
 /// The inventory threshold a realm config that leaves it at the engine's
 /// default gets: the engine's 12 embedded skills and 20 of the user's and
@@ -169,11 +186,11 @@ fn resolved(path: &Path) -> PathBuf {
 /// user's directories in the workspace whose skills directory is
 /// `project_skills` (`<workspace>/.rkat/skills`), or `None`: it is that
 /// directory, inside it or holds it, as written or where it leads. The
-/// engine finds skills at any depth below a filesystem repository, so each
-/// of these would list the project's skills a second time under the
+/// first two would list the project's skills a second time under the
 /// user's source, where they would win over the user's later directories
 /// and the project's own copy (`docs/evidence.md`, "More skill
-/// directories, first wins").
+/// directories, first wins"); a holder holds the workspace's files, which
+/// the agent can write, so it is not read as the user's either.
 #[must_use]
 pub fn project_overlap(dir: &Path, project_skills: &Path) -> Option<&'static str> {
     let related = |dir: &Path, project: &Path| {
@@ -183,7 +200,7 @@ pub fn project_overlap(dir: &Path, project_skills: &Path) -> Option<&'static str
             Some("it is inside this workspace's own .rkat/skills, which is read anyway")
         } else if project.starts_with(dir) {
             Some(
-                "it holds this workspace's own .rkat/skills, whose skills it would list a second time",
+                "it holds this workspace's own .rkat/skills, which is read anyway, as the project's",
             )
         } else {
             None
@@ -233,6 +250,47 @@ pub fn unusable(dir: &Path) -> Option<String> {
         }
         Err(err) => Some(format!("it cannot be read: {err}")),
     }
+}
+
+/// The user's skill directories the agent may be granted to read: the
+/// user's own (`global`'s) and `listed` (the `skills.directories` read as
+/// the user's in this workspace), each that exists, canonical, once; and a
+/// start-up notice for each one left out because it holds or lies inside
+/// one of `kept` (what rkat-tui keeps from the agent: the realm, the
+/// settings, the credentials, the endpoint directories).
+#[must_use]
+pub fn reach(
+    global: Option<&GlobalDirs>,
+    listed: &[PathBuf],
+    kept: &[PathBuf],
+) -> (Vec<PathBuf>, Vec<String>) {
+    let kept: Vec<PathBuf> = kept
+        .iter()
+        .map(|p| super::scope::canonical_prefix(p))
+        .collect();
+    let mut readable: Vec<PathBuf> = Vec::new();
+    let mut notices = Vec::new();
+    for Candidate { path, .. } in candidates(global, listed) {
+        let Ok(dir) = std::fs::canonicalize(&path) else {
+            continue;
+        };
+        if !dir.is_dir() || readable.contains(&dir) {
+            continue;
+        }
+        if let Some(held) = kept
+            .iter()
+            .find(|held| held.starts_with(&dir) || dir.starts_with(held))
+        {
+            notices.push(format!(
+                "the agent cannot read the skills directory {}: it reaches {}, which rkat-tui keeps from the agent; a skill's own files there are out of its reach",
+                path.display(),
+                held.display()
+            ));
+            continue;
+        }
+        readable.push(dir);
+    }
+    (readable, notices)
 }
 
 /// The valid skills of the directory `dir`, by name, as the engine's
@@ -314,19 +372,35 @@ struct Plan {
     places: Vec<Place>,
 }
 
-fn plan(repositories: &[SkillRepositoryConfig], candidates: Vec<Candidate>) -> Plan {
+/// One mirror pass at a time in this process: two session builds at once
+/// would otherwise remove each other's fresh copies.
+static MIRRORING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn plan(
+    repositories: &[SkillRepositoryConfig],
+    candidates: Vec<Candidate>,
+    mirror: &Mirror,
+) -> Plan {
+    let _one = MIRRORING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let readable = mirror.readable();
     let mut plan = Plan {
         repositories: Vec::new(),
         places: Vec::new(),
     };
+    let mut mirrored: Vec<PathBuf> = Vec::new();
     for Candidate { path, own } in candidates {
         if !path.is_dir() {
             continue;
         }
-        let source = if let Some(theirs) = repositories.iter().find(|repo| reads(repo, &path)) {
+        let (source, read) = if let Some(theirs) =
+            repositories.iter().find(|repo| reads(repo, &path))
+        {
             // The user's own record for the directory: a second one would
-            // be a second source of the same fingerprint.
-            theirs.source_uuid.clone()
+            // be a second source of the same fingerprint. The engine reads
+            // it as it is.
+            (theirs.source_uuid.clone(), path.clone())
         } else {
             let source = if own {
                 user_source()
@@ -343,23 +417,30 @@ fn plan(repositories: &[SkillRepositoryConfig], candidates: Vec<Candidate>) -> P
             } else {
                 path.display().to_string()
             };
+            let copy = mirror.dir_of(&source);
+            let left = mirror::sync(&path, mirror.root(), &copy, &readable);
+            if !left.is_empty() {
+                tracing::debug!(directory = %path.display(), left = left.len(), "skills left out of the copy");
+            }
+            mirrored.push(copy.clone());
             plan.repositories.push(SkillRepositoryConfig {
                 name,
                 source_uuid: source.clone(),
                 transport: SkillRepoTransport::Filesystem {
-                    path: path.to_string_lossy().into_owned(),
+                    path: copy.to_string_lossy().into_owned(),
                 },
             });
-            source
+            (source, copy)
         };
         if plan.places.iter().any(|place| place.source == source) {
             continue;
         }
         plan.places.push(Place {
             source,
-            names: listed(&path),
+            names: listed(&read),
         });
     }
+    mirror::prune(mirror.root(), &mirrored);
     plan
 }
 
@@ -383,12 +464,14 @@ fn reaches(remaps: &[SkillKeyRemap], key: &SkillKey, target: &SkillKey) -> bool 
 /// repositories (`<config dir>/skills/`, then `listed`, the
 /// `skills.directories` in force), and on a name several of them or the
 /// project hold, the first directory's copy precedence (see the module
-/// docs). Nothing when `[skills] enabled` is off; a directory that does
-/// not exist is left out.
+/// docs), each read through its converted copy in `mirror` ([`mirror`]).
+/// Nothing when `[skills] enabled` is off; a directory that does not exist
+/// is left out.
 pub async fn apply_user_skills(
     config: &mut Config,
     global: Option<&GlobalDirs>,
     listed: &[PathBuf],
+    mirror: &Mirror,
 ) {
     if !config.skills.enabled {
         return;
@@ -398,7 +481,9 @@ pub async fn apply_user_skills(
         return;
     }
     let repositories = config.skills.repositories.clone();
-    let Ok(plan) = tokio::task::spawn_blocking(move || plan(&repositories, candidates)).await
+    let mirror = mirror.clone();
+    let Ok(plan) =
+        tokio::task::spawn_blocking(move || plan(&repositories, candidates, &mirror)).await
     else {
         return;
     };
@@ -511,13 +596,16 @@ pub struct Inventory {
 
 /// The skills directories `config` (as the realm config store serves it)
 /// builds with, `listed` the `skills.directories` in force, for the
-/// workspace `context_root`. Blocking.
+/// workspace `context_root`; each of the user's directories is counted in
+/// its copy in `mirror` (the config's read made it), or as it is when the
+/// user has a repository for it. Blocking.
 #[must_use]
 pub fn report(
     config: &Config,
     global: Option<&GlobalDirs>,
     listed_dirs: &[PathBuf],
     context_root: &Path,
+    mirror: &Mirror,
 ) -> SkillsReport {
     if !config.skills.enabled {
         return SkillsReport::Off;
@@ -525,14 +613,31 @@ pub fn report(
     let count = |dir: &Path| dir.is_dir().then(|| listed(dir).len());
     let mut directories: Vec<SkillDirectory> = candidates(global, listed_dirs)
         .into_iter()
-        .map(|Candidate { path, own }| SkillDirectory {
-            place: if own {
-                SkillPlace::User
+        .map(|Candidate { path, own }| {
+            let theirs = config
+                .skills
+                .repositories
+                .iter()
+                .any(|repo| reads(repo, &path));
+            let skills = if theirs || !path.is_dir() {
+                count(&path)
             } else {
-                SkillPlace::Listed
-            },
-            skills: count(&path),
-            path,
+                let source = if own {
+                    user_source()
+                } else {
+                    listed_source(&path)
+                };
+                Some(count(&mirror.dir_of(&source)).unwrap_or(0))
+            };
+            SkillDirectory {
+                place: if own {
+                    SkillPlace::User
+                } else {
+                    SkillPlace::Listed
+                },
+                skills,
+                path,
+            }
         })
         .collect();
     let project = context_root.join(".rkat").join("skills");
@@ -566,6 +671,49 @@ mod tests {
 
     fn global(root: &Path) -> GlobalDirs {
         GlobalDirs::resolve_with(Some(root), None, None).unwrap()
+    }
+
+    /// The tests' mirror: beside the config directory, else beside the
+    /// first listed directory.
+    fn mirror_of(global: Option<&GlobalDirs>, listed: &[PathBuf]) -> Mirror {
+        let base = global
+            .map(|global| global.config.clone())
+            .or_else(|| {
+                listed
+                    .first()
+                    .and_then(|dir| dir.parent())
+                    .map(Path::to_path_buf)
+            })
+            .unwrap();
+        Mirror::new(base.join("mirror-for-tests"))
+    }
+
+    /// [`super::apply_user_skills`] with the tests' mirror.
+    async fn apply_user_skills(
+        config: &mut Config,
+        global: Option<&GlobalDirs>,
+        listed: &[PathBuf],
+    ) {
+        super::apply_user_skills(config, global, listed, &mirror_of(global, listed)).await;
+    }
+
+    /// [`super::report`] after a read of the realm config (which makes the
+    /// copies), with the tests' mirror.
+    fn report(
+        config: &Config,
+        global: Option<&GlobalDirs>,
+        listed: &[PathBuf],
+        context_root: &Path,
+    ) -> SkillsReport {
+        let mirror = mirror_of(global, listed);
+        if config.skills.enabled {
+            plan(
+                &config.skills.repositories,
+                candidates(global, listed),
+                &mirror,
+            );
+        }
+        super::report(config, global, listed, context_root, &mirror)
     }
 
     #[tokio::test]
@@ -692,14 +840,10 @@ mod tests {
         );
         skill(&global.skills_dir(), "review");
         skill(&global.skills_dir(), "deploy");
-        // A SKILL.md whose name is not its directory's is not a skill.
+        // A SKILL.md with no frontmatter is not a skill.
         let bad = global.skills_dir().join("other");
         std::fs::create_dir_all(&bad).unwrap();
-        std::fs::write(
-            bad.join("SKILL.md"),
-            "---\nname: else\ndescription: d\n---\n",
-        )
-        .unwrap();
+        std::fs::write(bad.join("SKILL.md"), "just text\n").unwrap();
         skill(&workspace.join(".rkat/skills"), "review");
         let SkillsReport::On { directories, .. } = report(&config, Some(&global), &[], &workspace)
         else {
@@ -993,8 +1137,9 @@ mod tests {
     /// own `.rkat/skills` (as written or through a link) or holds it, were
     /// it read as one of the user's: the registry builds, but the
     /// project's skills are listed under the user's source, outranking a
-    /// later directory of the user's (`b`'s `deploy`); through a holder
-    /// they are found below it and cannot be loaded from it.
+    /// later directory of the user's (`b`'s `deploy`). Through a holder
+    /// nothing of the project's is listed (the copy reads one level), so
+    /// `b`'s copy wins.
     #[tokio::test]
     async fn the_project_s_own_directory_would_rank_as_the_user_s() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1010,14 +1155,16 @@ mod tests {
             let mut config = Config::default();
             apply_user_skills(&mut config, Some(&global), &[listed.clone(), b.clone()]).await;
             config.skills.build_source_identity_registry().unwrap();
-            assert_eq!(
-                listing(&config, &project).await,
-                [(
+            let expected = if listed == project.join(".rkat") {
+                (b.display().to_string(), "deploy".into(), "B-DEPLOY".into())
+            } else {
+                (
                     listed.display().to_string(),
                     "deploy".into(),
-                    "P-DEPLOY".into()
-                )]
-            );
+                    "P-DEPLOY".into(),
+                )
+            };
+            assert_eq!(listing(&config, &project).await, [expected]);
             let source = meerkat_skills::resolve_repositories_with_roots_trusting(
                 &config.skills,
                 Some(&project),
@@ -1032,12 +1179,7 @@ mod tests {
                 SourceUuid::project_local(),
                 SkillName::parse("deploy").unwrap(),
             );
-            let loaded = source.load(&key).await;
-            assert_eq!(
-                loaded.is_ok(),
-                listed != project.join(".rkat"),
-                "{listed:?}"
-            );
+            assert!(source.load(&key).await.is_ok(), "{listed:?}");
         }
     }
 
@@ -1072,11 +1214,11 @@ mod tests {
             ),
             (
                 project.join(".rkat"),
-                "it holds this workspace's own .rkat/skills, whose skills it would list a second time",
+                "it holds this workspace's own .rkat/skills, which is read anyway, as the project's",
             ),
             (
                 tmp.path().to_path_buf(),
-                "it holds this workspace's own .rkat/skills, whose skills it would list a second time",
+                "it holds this workspace's own .rkat/skills, which is read anyway, as the project's",
             ),
         ];
         for (dir, why) in &cases {
@@ -1118,6 +1260,208 @@ mod tests {
                 .map(|d| d.place)
                 .collect::<Vec<_>>(),
             [SkillPlace::Project]
+        );
+    }
+
+    /// The engine's composite source over `config` for the project
+    /// `context`.
+    async fn engine_source(
+        config: &Config,
+        context: &Path,
+    ) -> meerkat_skills::CompositeSkillSource {
+        meerkat_skills::resolve_repositories_with_roots_trusting(
+            &config.skills,
+            Some(context),
+            None,
+            None,
+            &meerkat_skills::SkillHostBoundary::trusted_host(),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+    }
+
+    fn write_skill(dir: &Path, name: &str, text: &str) {
+        std::fs::create_dir_all(dir.join(name)).unwrap();
+        std::fs::write(dir.join(name).join("SKILL.md"), text).unwrap();
+    }
+
+    const CLAUDE_SKILL: &str = "---\nname: PDF Tools\ndescription: >-\n  Fill\n  PDFs.\nallowed-tools: Read, Grep\nlicense: Apache-2.0\n---\nRun `scripts/fill.py`.\n";
+
+    /// A skill written for Claude in a listed directory and in the user's
+    /// own is listed and loaded by the engine through its copy, under the
+    /// original directory's source and name; an engine skill keeps its key
+    /// (`<listed_source(original)>/<name>`) and its body; one that cannot
+    /// convert is not listed and is named by [`left_out`].
+    #[tokio::test]
+    async fn claude_skills_of_the_users_directories_load_through_the_engine() {
+        let tmp = tempfile::tempdir().unwrap();
+        let global = global(&tmp.path().join("cfg"));
+        let a = tmp.path().join("a");
+        let project = tmp.path().join("w");
+        described(&a, "review", "A-REVIEW");
+        write_skill(&a, "pdf-tools", CLAUDE_SKILL);
+        write_skill(&a, "Bad_Name", "---\ndescription: d\n---\nbody\n");
+        write_skill(
+            &global.skills_dir(),
+            "notes",
+            "---\nlicense: MIT\ndescription: Notes.\n---\nN\n",
+        );
+        let mut config = Config::default();
+        apply_user_skills(&mut config, Some(&global), std::slice::from_ref(&a)).await;
+        let a_name = a.display().to_string();
+        assert_eq!(
+            listing(&config, &project).await,
+            [
+                (a_name.clone(), "pdf-tools".into(), "Fill PDFs.".into()),
+                (a_name.clone(), "review".into(), "A-REVIEW".into()),
+                (USER_SOURCE_NAME.into(), "notes".into(), "Notes.".into()),
+            ]
+        );
+        let mirror = mirror_of(Some(&global), std::slice::from_ref(&a));
+        let SkillRepoTransport::Filesystem { path } = &config.skills.repositories[1].transport
+        else {
+            panic!("a filesystem repository");
+        };
+        assert_eq!(Path::new(path), mirror.dir_of(&listed_source(&a)));
+        let source = engine_source(&config, &project).await;
+        let load = |source_uuid: SourceUuid, name: &str| {
+            SkillKey::new(source_uuid, SkillName::parse(name).unwrap())
+        };
+        let review = source
+            .load(&load(listed_source(&a), "review"))
+            .await
+            .unwrap();
+        assert!(
+            review.body.starts_with("body of A-REVIEW\n"),
+            "{}",
+            review.body
+        );
+        let pdf = source
+            .load(&load(listed_source(&a), "pdf-tools"))
+            .await
+            .unwrap();
+        assert!(pdf.body.contains(mirror::SETTINGS_HEADING), "{}", pdf.body);
+        assert!(
+            pdf.body.contains("- `allowed-tools`: Read, Grep"),
+            "{}",
+            pdf.body
+        );
+        let notes = source.load(&load(user_source(), "notes")).await.unwrap();
+        assert!(notes.body.contains("- `license`: MIT"), "{}", notes.body);
+        let left = left_out(&a);
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].name, "Bad_Name");
+    }
+
+    /// An edit of an original counts from the next read of the config, a
+    /// removed skill or directory goes, and the counts `/context` shows
+    /// are the copies'.
+    #[tokio::test]
+    async fn an_edited_or_removed_original_counts_at_the_next_build() {
+        let tmp = tempfile::tempdir().unwrap();
+        let global = global(&tmp.path().join("cfg"));
+        let a = tmp.path().join("a");
+        let project = tmp.path().join("w");
+        described(&a, "review", "FIRST");
+        write_skill(&a, "pdf-tools", CLAUDE_SKILL);
+        let build = || {
+            let (global, a, project) = (&global, &a, &project);
+            async move {
+                let mut config = Config::default();
+                apply_user_skills(&mut config, Some(global), std::slice::from_ref(a)).await;
+                listing(&config, project).await
+            }
+        };
+        assert_eq!(build().await.len(), 2);
+        let SkillsReport::On { directories, .. } = report(
+            &Config::default(),
+            Some(&global),
+            std::slice::from_ref(&a),
+            &project,
+        ) else {
+            panic!("skills are on");
+        };
+        assert_eq!(directories[1].skills, Some(2));
+        described(&a, "review", "EDITED");
+        std::fs::remove_dir_all(a.join("pdf-tools")).unwrap();
+        assert_eq!(
+            build().await,
+            [(a.display().to_string(), "review".into(), "EDITED".into())]
+        );
+        let mirror = mirror_of(Some(&global), std::slice::from_ref(&a));
+        assert!(!mirror.dir_of(&listed_source(&a)).join("pdf-tools").exists());
+        std::fs::remove_dir_all(&a).unwrap();
+        assert!(build().await.is_empty());
+        assert!(!mirror.dir_of(&listed_source(&a)).exists());
+    }
+
+    /// A skill directory that is a link is followed, as the engine's own
+    /// filesystem source follows it; its closing line names where it
+    /// leads, readable only when that lies in a readable skill directory.
+    #[tokio::test]
+    async fn a_linked_skill_is_followed_and_judged_where_it_leads() {
+        let tmp = tempfile::tempdir().unwrap();
+        let global = global(&tmp.path().join("cfg"));
+        let a = tmp.path().join("a");
+        let elsewhere = tmp.path().join("elsewhere");
+        let project = tmp.path().join("w");
+        described(&a, "review", "A-REVIEW");
+        described(&elsewhere, "target", "LINKED");
+        std::os::unix::fs::symlink(elsewhere.join("target"), a.join("linked")).unwrap();
+        let listed = std::slice::from_ref(&a);
+        let mirror = mirror_of(Some(&global), listed);
+        mirror.set_readable(vec![std::fs::canonicalize(&a).unwrap()]);
+        let mut config = Config::default();
+        super::apply_user_skills(&mut config, Some(&global), listed, &mirror).await;
+        let names: Vec<String> = listing(&config, &project)
+            .await
+            .into_iter()
+            .map(|(_, name, _)| name)
+            .collect();
+        assert_eq!(names, ["linked", "review"]);
+        let source = engine_source(&config, &project).await;
+        let body = |name: &str| {
+            let key = SkillKey::new(listed_source(&a), SkillName::parse(name).unwrap());
+            let source = &source;
+            async move { source.load(&key).await.unwrap().body }
+        };
+        let linked = body("linked").await;
+        let target = std::fs::canonicalize(elsewhere.join("target")).unwrap();
+        assert!(
+            linked.contains(&format!("`{}`: a path", target.display()))
+                && linked.contains("not within your reach"),
+            "{linked}"
+        );
+        assert!(body("review").await.contains("which you can read"));
+    }
+
+    /// The directories the agent may read: each existing one of the
+    /// user's, canonical, once; one that holds or lies in what rkat-tui
+    /// keeps from the agent is left out with a notice.
+    #[test]
+    fn the_reach_leaves_out_a_directory_that_reaches_kept_state() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(tmp.path()).unwrap();
+        let global = global(&base.join("cfg"));
+        std::fs::create_dir_all(global.skills_dir()).unwrap();
+        let (a, holder) = (base.join("a"), base.join("cfg"));
+        std::fs::create_dir_all(&a).unwrap();
+        let realm = base.join("cfg/workspaces/r1");
+        std::fs::create_dir_all(&realm).unwrap();
+        let (readable, notices) = reach(
+            Some(&global),
+            &[a.clone(), base.join("missing"), a.join("."), holder.clone()],
+            &[realm, base.join("cfg/tui.toml")],
+        );
+        assert_eq!(readable, [global.skills_dir(), a]);
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert!(
+            notices[0].contains(&format!(
+                "the agent cannot read the skills directory {}: it reaches",
+                holder.display()
+            )),
+            "{notices:?}"
         );
     }
 }

@@ -7,7 +7,8 @@
 //! ([`super::skills::apply_user_skills`]): `<config dir>/skills/` and the
 //! `skills.directories` in force ([`RealmConfigStore::set_skill_directories`])
 //! are the first skill repositories, those that exist, when skills are
-//! on, and so is the inventory threshold
+//! on, each read through its converted copy under `<realm>/skills-mirror`
+//! (made at each read, [`super::skills::Mirror`]), and so is the inventory threshold
 //! that names them ([`super::skills::default_inventory_threshold`]).
 //!
 //! The turn limit is a load-time override too: every read carries
@@ -66,6 +67,10 @@ pub struct RealmConfigStore {
     /// `skills.directories`: every session built from this store lists
     /// their skills after the user's own directory's.
     skill_directories: parking_lot::RwLock<Vec<PathBuf>>,
+    /// The converted copies of the user's skills
+    /// (`<realm>/skills-mirror`, [`super::skills::MIRROR_DIR`]), and the
+    /// skill directories the agent may read (fixed at start).
+    mirror: super::skills::Mirror,
 }
 
 impl RealmConfigStore {
@@ -99,6 +104,9 @@ impl RealmConfigStore {
         Self {
             document,
             runtime,
+            mirror: super::skills::Mirror::new(
+                state_path.with_file_name(super::skills::MIRROR_DIR),
+            ),
             state_path,
             global,
             inputs: None,
@@ -120,6 +128,19 @@ impl RealmConfigStore {
     #[must_use]
     pub fn skill_directories(&self) -> Vec<PathBuf> {
         self.skill_directories.read().clone()
+    }
+
+    /// The skill directories the agent may read (the confinement plan's,
+    /// [`crate::bootstrap::confinement::PlannedGrants::skills`]), which the
+    /// mirrored skills' closing lines name as readable.
+    pub fn set_skill_reach(&self, readable: Vec<PathBuf>) {
+        self.mirror.set_readable(readable);
+    }
+
+    /// Where the user's skills are converted to and what the agent reads.
+    #[must_use]
+    pub fn skills_mirror(&self) -> &super::skills::Mirror {
+        &self.mirror
     }
 
     /// Guard reads with the project inputs' trust (see the module docs).
@@ -170,7 +191,8 @@ impl RealmConfigStore {
         config.agent.max_turns = Some(self.turn_limit());
         super::instructions::apply_system_md(&mut config, self.global.as_ref());
         let listed = self.skill_directories();
-        super::skills::apply_user_skills(&mut config, self.global.as_ref(), &listed).await;
+        super::skills::apply_user_skills(&mut config, self.global.as_ref(), &listed, &self.mirror)
+            .await;
         super::skills::default_inventory_threshold(&mut config);
         Ok(config)
     }

@@ -156,6 +156,11 @@ pub struct GrantedDirs {
     /// Named by the user for reading: `--confinement-read` and
     /// `[confinement] extra_read`.
     pub user_read: Vec<PathBuf>,
+    /// The user's skill directories the agent may read (fixed at start,
+    /// `crate::bootstrap::confinement::ExtraGrants::skills`): a read or
+    /// search there is tier 1 as in `user_read`; a write is outside the
+    /// project.
+    pub skills: Vec<PathBuf>,
     /// The session's private scratch directory
     /// ([`super::scratch::ScratchDirs`]), when it has one: a file tool's
     /// write there is an in-project edit and a read tier 1, a shell
@@ -174,6 +179,7 @@ static NO_GRANTS: GrantedDirs = GrantedDirs {
     baseline_read: Vec::new(),
     user_write: Vec::new(),
     user_read: Vec::new(),
+    skills: Vec::new(),
     scratch: None,
     from_flag: Vec::new(),
 };
@@ -206,13 +212,15 @@ impl GrantedDirs {
             .is_some_and(|dir| abs.starts_with(dir))
     }
 
-    /// The directory the user named (for writing or reading) that holds
-    /// the canonical path `abs`, if one does.
+    /// The directory the user named (for writing or reading), or one of
+    /// the user's skill directories, that holds the canonical path `abs`,
+    /// if one does.
     #[must_use]
     pub fn user_dir_of(&self, abs: &Path) -> Option<&Path> {
         self.user_write_dir_of(abs).or_else(|| {
             self.user_read
                 .iter()
+                .chain(&self.skills)
                 .find(|dir| abs.starts_with(dir))
                 .map(PathBuf::as_path)
         })

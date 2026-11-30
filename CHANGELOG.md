@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.9] - 2026-11-30
+
 ### Added
 
 - `skills.directories`: more skill directories for every agent and
@@ -12,9 +14,26 @@
   entries are absolute (`~` expands), and a project's `.rkat/tui.toml`
   may not set it. On a name two of your directories share, the first
   one's skill is the one listed, and a project skill never stands in for
-  one of yours. A missing directory is skipped with a warning; `/context`
+  one of yours. A missing directory is skipped with a warning, and so is
+  an entry that is the workspace's own `.rkat/skills/`, lies inside it or
+  holds it (the project's skills would count as yours); `/context`
   lists each directory with its count. To replace the default directory,
   leave `<config-dir>/skills/` absent.
+- Skills written for Claude work in your skill directories
+  (`<config-dir>/skills/` and `skills.directories`, for example
+  `["~/.claude/skills"]`): a missing or different `name`, a multi-line
+  description and `when_to_use` are accepted, and keys Meerkat does not
+  know (`allowed-tools`, `model`, `context`, `license`, ...) have no effect
+  but are written into the skill's text as the author's settings, which
+  the agent follows as far as it can. A skill that cannot be read so (no
+  frontmatter, YAML that does not parse, no description, a directory
+  name that is not a skill name) is left out with a start-up notice.
+- The agent may read your skill directories, so a skill's bundled
+  scripts and references are in its reach: its file tools read them
+  without asking and its confined shell sees them read-only. The shell
+  cannot write them, and a file tool's write there goes through approval
+  like any write outside the project. The grant is made when the daemon
+  starts.
 
 ## [0.1.8] - 2026-11-27
 

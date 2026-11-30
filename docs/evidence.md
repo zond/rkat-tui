@@ -5458,3 +5458,56 @@ engine's own resolve and listing), `config::tests::skill_directories_add_up_over
 `config::tests::a_relative_skill_directory_is_refused`, and on the rig
 `skills::a_listed_directory_s_skill_is_listed_and_read_over_the_projects`,
 `skills::a_set_of_skill_directories_applies_from_the_next_conversation`.
+
+## Claude skills through a converted mirror, and the skill directories' reach (owner decisions, 2026-11-30)
+
+What Meerkat 0.9.19's parser refuses (`meerkat-skills` `parser.rs`
+`parse_skill_md`): the frontmatter struct has `name` and `description`
+required and `metadata`, `requires_capabilities`, `version` optional;
+every other key lands in a `#[serde(flatten)]` map that
+`parse_extensions` parses as `SkillExtensionKey` (namespaced,
+`team.key`) and refuses otherwise; a structured value needs its
+`<namespace>.version`; `validate_frontmatter` refuses a `name` other
+than the directory's. A Claude skill (`allowed-tools`, `license`,
+`model`, no `name`) is therefore left out. rkat-tui can only hand the
+engine repository configs (`SkillRepoTransport`: filesystem, Git, HTTP,
+stdio), not a source of its own, so each of the user's directories is
+read through a copy: `<realm>/skills-mirror/<source uuid>/<name>/SKILL.md`,
+synced at every read of the realm config, the repository's source id and
+name still the original's (keys unchanged). Each copy is checked with the
+engine's own public `meerkat_skills::parser::parse_skill_md` before it is
+written; a frontmatter the engine takes as written is kept as written,
+otherwise the keys it cannot keep go into a settings section ahead of
+the body. YAML is read with `serde-saphyr` 2.0.0, the engine's own
+version and options (a direct dependency on a crate already in the
+graph).
+
+Links: the engine's `FilesystemSkillSource` follows links (`read_dir`,
+`is_dir`, `read_to_string`) and judges one only through
+`with_untrusted_targets`, which `resolve_repositories_with_roots_trusting`
+sets only from a `SkillHostBoundary` with untrusted paths, which the
+factory makes only from a `HostConfinement` (`factory.rs`
+`skill_host_boundary`); rkat-tui's factory has none (above), so the
+check never applied to these directories and the mirror follows links
+as the engine did.
+
+Reach: the directories are read-only grants of the confinement plan
+(`ExtraGrants::skills`, after every other grant; one that is not
+grantable is a start notice, never a refused start) and the gate's
+`GrantedDirs::skills` (a read or search tier 1 as in `user_read`, a write
+outside the project). They are kept apart from `user_read` because
+`replace_lasting` recomputes the named directories from the files and
+the flags at each settings change. A directory that holds or lies in the
+realm, the settings file, the secret roots, the credentials or the
+endpoint directories is left out before the plan (`skills::reach`), so
+the start's exposure checks still hold. `<config dir>/skills/` is
+granted alone: its parent stays out of reach.
+
+Tests: `bootstrap::skills::mirror::tests` (each conversion case, the
+bounds, `sync`), `bootstrap::skills::tests::claude_skills_of_the_users_directories_load_through_the_engine`,
+`an_edited_or_removed_original_counts_at_the_next_build`,
+`a_linked_skill_is_followed_and_judged_where_it_leads`,
+`the_reach_leaves_out_a_directory_that_reaches_kept_state`,
+`bootstrap::confinement::tests::skill_directories_are_read_only_and_never_refuse_the_start`,
+`approval::policy::tests::a_skill_directory_is_readable_and_not_writable`,
+and on the rig `skills::a_claude_skill_of_a_listed_directory_is_listed_and_read`.

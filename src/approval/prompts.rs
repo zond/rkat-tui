@@ -629,12 +629,14 @@ fn render_granted(out: &mut String, granted: &super::classifier::GrantedDirs) {
         &granted.user_write,
         &granted.baseline_write,
     );
-    section(
-        out,
-        GRANTED_READ_NOTE,
-        &granted.user_read,
-        &granted.baseline_read,
-    );
+    // The user's skill directories are theirs to read, as the named ones.
+    let read: Vec<PathBuf> = granted
+        .user_read
+        .iter()
+        .chain(&granted.skills)
+        .cloned()
+        .collect();
+    section(out, GRANTED_READ_NOTE, &read, &granted.baseline_read);
 }
 
 /// What the environment says of the session itself: its scratch

@@ -62,11 +62,9 @@ pub(crate) mod answers {
     pub(crate) use super::write::CREATED;
 }
 pub use scan::{DEFAULT_SEARCH_BUDGET_SECS, DEFAULT_SEARCH_MAX_ENTRIES};
-#[cfg(any(test, feature = "test-support"))]
-pub use skill::MAX_SKILL_BYTES;
 pub use skill::{
-    SKILL_READ, SKILL_TOOLS_SOURCE, SkillHost, SkillToolDispatcher, listed as listed_skills,
-    with_runtime as with_skill_runtime,
+    MAX_SKILL_BYTES, SKILL_READ, SKILL_TOOLS_SOURCE, SkillHost, SkillToolDispatcher,
+    listed as listed_skills, with_runtime as with_skill_runtime,
 };
 pub use watch::{UNWATCH, WATCH_PATHS, WATCH_TOOLS_SOURCE, WatchHost, WatchToolDispatcher};
 pub use web_fetch::{WEB_FETCH, WEB_TOOLS_SOURCE, WebFetchDispatcher, WebFetchSwitch};

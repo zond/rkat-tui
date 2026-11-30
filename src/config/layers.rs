@@ -152,6 +152,13 @@ pub enum Notice {
         path: PathBuf,
         why: String,
     },
+    /// Skills of one of the user's skill directories are not listed
+    /// ([`crate::bootstrap::skills::left_out`]).
+    SkillsLeftOut {
+        /// The directory.
+        path: PathBuf,
+        skills: Vec<crate::bootstrap::skills::LeftOut>,
+    },
     /// The user's or the workspace's file sets a key the command line
     /// gives with `--replace`: the file's value is not used.
     Replaced {
@@ -261,6 +268,11 @@ impl fmt::Display for Notice {
                 f,
                 "skills.directories: {} is skipped ({why}); new conversations and helpers do not read it as one of your skill directories",
                 path.display()
+            ),
+            Self::SkillsLeftOut { path, skills } => write!(
+                f,
+                "skills: {}",
+                crate::bootstrap::skills::left_out_text(path, skills)
             ),
             Self::Replaced { key, path } => write!(
                 f,
@@ -415,12 +427,28 @@ pub fn load_layered_replacing(
     }
     // So is a skill directory that is not there (one made later counts
     // from the next session build) or is the project's own.
+    // A skill of one of the user's directories that is left out is said
+    // here too (the daemon's log names each).
     let project_skills = project_rkat_dir.join("skills");
+    let own = global_rules_file
+        .and_then(Path::parent)
+        .map(|config| config.join(crate::bootstrap::skills::USER_SKILLS_DIR));
+    for path in own.into_iter().filter(|own| own.is_dir()) {
+        let skills = crate::bootstrap::skills::left_out(&path);
+        if !skills.is_empty() {
+            layered.notices.push(Notice::SkillsLeftOut { path, skills });
+        }
+    }
     for path in super::registry::skill_directories_in_force(&layered.layers) {
         if let Some(why) = crate::bootstrap::skills::skipped(&path, &project_skills) {
             layered
                 .notices
                 .push(Notice::SkillDirectorySkipped { path, why });
+            continue;
+        }
+        let skills = crate::bootstrap::skills::left_out(&path);
+        if !skills.is_empty() {
+            layered.notices.push(Notice::SkillsLeftOut { path, skills });
         }
     }
     Ok(layered)

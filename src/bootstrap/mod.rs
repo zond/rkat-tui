@@ -491,17 +491,44 @@ pub async fn assemble(
     let context_window = model_window(&effective, &endpoints, &choice, listed);
 
     let host_paths = options.host_paths.clone().unwrap_or_else(HostPaths::detect);
-    let confinement = confinement::plan(
+    let realm_root = realm_paths_in(&scope.realms_root, &scope.realm_id).root;
+    let settings_file = scope.global.rules_file();
+    let token_store = credential_store(&options);
+    let credential_root = token_store
+        .as_ref()
+        .and_then(meerkat::TokenStoreBackend::credential_root);
+    // The user's skill directories, read-only: each one that would reach
+    // what the checks below keep from the shell is left out with a notice.
+    let mut extra = extra_grants(args, &layered);
+    let (readable, skill_notices) = {
+        let mut kept: Vec<PathBuf> = vec![realm_root.clone(), settings_file.clone()];
+        kept.extend(scope.project_root.secret_roots().iter().cloned());
+        kept.extend(credential_root.clone());
+        kept.extend(crate::daemon::endpoint::search_dirs());
+        kept.extend(
+            scope
+                .user_config_root
+                .as_ref()
+                .map(|root| root.join(".rkat")),
+        );
+        skills::reach(
+            Some(&scope.global),
+            &realm_config.skill_directories(),
+            &kept,
+        )
+    };
+    extra.skills = readable;
+    let mut confinement = confinement::plan(
         args.effective_confinement(),
         scope.project_root.as_path(),
         &config,
         &host_paths,
-        &extra_grants(args, &layered),
+        &extra,
     )?;
+    confinement.notices.extend(skill_notices);
+    realm_config.set_skill_reach(confinement.granted.skills.clone());
 
-    let realm_root = realm_paths_in(&scope.realms_root, &scope.realm_id).root;
     check_realm_private(&confinement, &realm_root)?;
-    let settings_file = scope.global.rules_file();
     if let Some(grant) = realm_home::exposing_grant(&confinement, &settings_file) {
         return Err(TuiError::SettingsExposed {
             file: settings_file,
@@ -509,11 +536,7 @@ pub async fn assemble(
         });
     }
     // The provider tokens and the MCP logins: never in the shell's reach.
-    let token_store = credential_store(&options);
-    if let Some(root) = token_store
-        .as_ref()
-        .and_then(meerkat::TokenStoreBackend::credential_root)
-    {
+    if let Some(root) = credential_root {
         check_credentials_private(&confinement, &root)?;
     }
     let (manifest, persistence, realm_lease) = open_realm(&scope, lease_surface).await?;

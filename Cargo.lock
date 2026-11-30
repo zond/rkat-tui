@@ -3822,7 +3822,7 @@ dependencies = [
 
 [[package]]
 name = "rkat-tui"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "async-trait",
  "chrono",
@@ -3862,6 +3862,7 @@ dependencies = [
  "rkat-tui",
  "schemars",
  "serde",
+ "serde-saphyr",
  "serde_json",
  "sha2",
  "similar",
