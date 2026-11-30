@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.11] - 2026-11-30
+
 ### Added
 
 - Call a skill as a slash command, as in Claude Code: `/name arguments`,
