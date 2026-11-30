@@ -104,11 +104,7 @@ The README is the front page; the full user manual is `docs/manual.md`.
 
 - Every behaviour change ships with a test next to the thing it changes
   (`docs/testing.md` says which kind goes where) and a line under
-  `## [Unreleased]` in `CHANGELOG.md` when it is user-visible. A
-  changelog entry is a bold headline of a few words, then at most two
-  short sentences, then short sub-bullets for what a user must know
-  (how to set it, limits, who may not); the rest belongs in the manual.
-  The entries become the GitHub release's text.
+  `## [Unreleased]` in `CHANGELOG.md` when it is user-visible.
 - `docs/evidence.md` is the engineering record: a change that took a probe,
   a dead route or a design decision gets a short entry there (what was tried,
   what the engine does, the test names that pin it).

@@ -6,65 +6,66 @@
 
 ### Added
 
-- **Skills as slash commands.** `/name arguments` calls a skill the
-  agent lists, as in Claude Code.
-  - The agent is told to open the skill and follow it, with your
-    arguments verbatim.
-  - The `/` menu lists the skills after the commands, with their
-    description and `argument-hint`.
-  - A built-in command of the same name always wins.
-- **Who may start a Claude skill.** Three frontmatter keys now work in
-  your skill directories:
-  - `disable-model-invocation: true`: hidden from the agent; you call
-    it as `/name`.
-  - `user-invocable: false`: no slash call and no menu entry.
-  - `context: fork`: the agent runs it in a forked helper and reports
-    the result.
-- **A project's `.claude/skills`.** `skills.claude_project = true` reads
-  it as project skills.
-  - Off by default; set it in your own `tui.toml` or with `--set`.
-  - Read only while you trust the directory as it is: `/trust` lists
-    its skills, `--trust-project` trusts it for one run.
-  - Your own directories and the project's `.rkat/skills` win a shared
-    name.
+- Call a skill as a slash command, as in Claude Code: `/name arguments`,
+  where `name` is no built-in command and is a skill the agent lists,
+  sends one message that names the skill, tells the agent to open it
+  with `skill_read` and follow it, and gives your arguments verbatim;
+  the transcript shows what you typed, and during a turn it is queued
+  as any message. A built-in command always wins. The `/` menu lists
+  the skills after the commands, with their description and
+  `argument-hint`; `/help` says how to call one.
+- In a Claude skill of your directories, `disable-model-invocation:
+  true` keeps it out of the agent's list (you call it as `/name`),
+  `user-invocable: false` keeps it from slash calls and the menu, and
+  `context: fork` has the agent carry it out in a forked helper
+  (`assign`) and report the helper's result.
+- `skills.claude_project` (off by default, your own `tui.toml` or
+  `--set` only): a project's `.claude/skills` is read as project skills,
+  converted as your Claude skills are, while you trust it as it is
+  (`/trust` lists its skills; `--trust-project` for one run). Your
+  directories and the project's `.rkat/skills` win a name it shares.
 
 ## [0.1.10] - 2026-11-30
 
 ### Fixed
 
-- **An idle daemon no longer uses a whole CPU core.** A background loop
-  of the engine never slept; the daemon no longer starts it. Every
+- An idle daemon no longer uses a whole CPU core. A background loop of
+  the engine (Meerkat 0.9.19's WorkGraph Flow reconciler, which rkat-tui
+  has no use for) never slept; the daemon no longer starts it. Every
   release from 0.1.7 on was affected.
 
 ## [0.1.9] - 2026-11-30
 
 ### Added
 
-- **More skill directories: `skills.directories`.** A list of absolute
-  paths (`~` expands), for every agent and helper.
-  - Set it in your `tui.toml`, the workspace's, or with
-    `--set 'skills.directories=["/opt/wrapper/skills"]'`. The lists add
-    up; a project's `.rkat/tui.toml` may not set it.
-  - Order: your `<config-dir>/skills/`, then this list, then the
-    project's `.rkat/skills/`. The first holder of a name wins.
-  - A missing directory, or one that overlaps the project's
-    `.rkat/skills/`, is skipped with a warning.
-  - `/context` lists each directory with its count.
-- **Skills written for Claude work there.** For example
-  `skills.directories = ["~/.claude/skills"]`.
-  - A missing or different `name`, a multi-line description and
-    `when_to_use` are accepted.
-  - Keys the engine does not know (`allowed-tools`, `model`, ...) are
-    not enforced. They are written into the skill's text, and the agent
-    follows them as far as it can.
-  - A skill that cannot be read is left out with a start-up notice.
-- **The agent can read your skill directories**, so a skill's bundled
-  scripts and references are in reach.
-  - File tools read them without asking; the confined shell sees them
-    read-only.
-  - A write there goes through approval, like any write outside the
-    project.
-  - The grant is made when the daemon starts.
+- `skills.directories`: more skill directories for every agent and
+  helper, read after your own `<config-dir>/skills/` and before the
+  realm config's repositories and the project's `.rkat/skills/`. Set it
+  in your `tui.toml`, the workspace's realm `tui.toml` or with
+  `--set 'skills.directories=["/opt/wrapper/skills"]'`; the lists add up,
+  entries are absolute (`~` expands), and a project's `.rkat/tui.toml`
+  may not set it. On a name two of your directories share, the first
+  one's skill is the one listed, and a project skill never stands in for
+  one of yours. A missing directory is skipped with a warning, and so is
+  an entry that is the workspace's own `.rkat/skills/`, lies inside it or
+  holds it (the project's skills would count as yours); `/context`
+  lists each directory with its count. To replace the default directory,
+  leave `<config-dir>/skills/` absent.
+- Skills written for Claude work in your skill directories
+  (`<config-dir>/skills/` and `skills.directories`, for example
+  `["~/.claude/skills"]`): a missing or different `name`, a multi-line
+  description and `when_to_use` are accepted, and keys Meerkat does not
+  know (`allowed-tools`, `model`, `context`, `license`, ...) have no effect
+  but are written into the skill's text as the author's settings, which
+  the agent follows as far as it can. A skill that cannot be read so (no
+  frontmatter, YAML that does not parse, no description, a directory
+  name that is not a skill name) is left out with a start-up notice.
+- The agent may read your skill directories, so a skill's bundled
+  scripts and references are in its reach: its file tools read them
+  without asking and its confined shell sees them read-only. The shell
+  cannot write them, and a file tool's write there goes through approval
+  like any write outside the project. The grant is made when the daemon
+  starts.
 
 ## [0.1.8] - 2026-11-27
 
@@ -75,172 +76,210 @@ number, for a packager that needed a new release.
 
 ### Added
 
-- **OAuth login for remote MCP servers:** `/mcp login <server>`.
-  - For a server whose entry asks for it
-    (`oauth_account_selection = "unverified"` or `"discover"`, or
-    `oauth_account`).
-  - rkat-tui opens no browser. A dialog shows the address; a loopback
-    listener takes the redirect. Over ssh, paste the address the
-    browser ends on.
-  - The server's tools reach the agents at their next turn, with no
-    restart. One login serves the server in every workspace.
-  - `/mcp` lists the servers and their login state; `/mcp logout
-    <server>` removes a login.
-  - A server that needs a login, or a new one after its login expired,
-    is named in a notice, and the agent's failing call says what to
-    run.
-  - A server from the project's `mcp.toml` asks you to confirm its URL
-    first. No login over `--attach-insecure`.
-- **`mcp.oauth_redirect_uri`.** Fixes the login's loopback redirect
-  (`http://localhost:8976/callback`), for an authorization server that
-  accepts only a registered one. User files and `--set` only.
+- OAuth login for remote MCP servers. A server marked for it in its
+  entry (`oauth_account_selection = "unverified"` or `"discover"`, or
+  `oauth_account`) is logged into with `/mcp login <server>`: rkat-tui
+  opens no browser; a dialog shows the address as a link and as text,
+  its loopback listener takes the browser's redirect on this machine,
+  and the address the browser shows can be pasted when it runs
+  elsewhere (over ssh). The server's tools reach the agents at their
+  next turn, with no restart, and one login serves the same server in
+  every workspace. `/mcp` lists the servers with their source and login
+  state; `/mcp logout <server>` removes a login. A start-up notice names
+  a server that needs a login, and so does a session that finds one
+  asking for authorization. A login that expires beyond refresh or is
+  revoked while the daemon runs is told again: the agent's failing call
+  says to run `/mcp login <server>`, the clients get the notice once per
+  episode, `/mcp` says "needs re-login", and a new login restores the
+  tools with no restart. A server of the project's `mcp.toml` asks
+  for a `y` to its URL first; none logs in over `--attach-insecure`.
+- `mcp.oauth_redirect_uri`: predefine the login's whole loopback redirect
+  (`http://localhost:8976/callback`; host, port and path), for an
+  authorization server that accepts only a registered one. User files
+  and `--set` only.
 
 ### Changed
 
-- **Credential store protected.** The daemon refuses to start when the
-  shell's confinement would reach the engine's credential store
-  (`~/.config/meerkat/credentials`).
-- **Engine: Meerkat 0.9.19** (from 0.9.18), each crate pinned to exactly
-  that release. Nothing of rkat-tui's changes with it.
-- **A compaction's cost is the real one.** The summary call is counted
-  as the provider reported it, not estimated at the full input price.
-  `/cost` lists the summaries on lines of their own.
-- **Cheaper compaction on Anthropic.** The summary request goes with
-  prompt caching off; its cache write was billed for nothing.
+- The daemon refuses to start when the shell's confinement would reach
+  the engine's credential store (`~/.config/meerkat/credentials`), as it
+  refuses the workspace's state.
+- The engine is Meerkat 0.9.19 (from 0.9.18), each engine crate pinned to
+  exactly that release as upstream asks. Nothing of rkat-tui's changes
+  with it. Requests to a self-hosted server now state the closed choices
+  of the engine's own tools (a task's status and priority) as typed
+  choices.
+- A compaction's summary call is counted as its provider reported it
+  (input, cache read, cache write, output), no longer from the engine's
+  estimate of the history at the full input price; `/cost` lists the
+  summaries' share on lines of their own, and marks a summary it could
+  only estimate `(estimated)`. The daemon's log has one line of counts
+  per compaction ("compaction summary call").
+- On Anthropic the compaction summary request goes with prompt caching
+  off: it cannot read the agent's cache (no tools, a rewritten history),
+  so the automatic cache write was billed for nothing.
 
 ### Fixed
 
-- **Cached input tokens were counted twice** on OpenAI,
-  OpenAI-compatible endpoints (LiteLLM) and Gemini: in the cost, the
-  context gauge and the classifier's review numbers. Every call is now
-  priced and gauged once.
-- **The status bar's live token count** left out an Anthropic call's
-  cached input. It now counts every input token.
+- Cached input tokens were counted twice on OpenAI, OpenAI-compatible
+  endpoints (LiteLLM) and Gemini, whose reported input already holds
+  them: once at the input price and again at the cache price, in the
+  cost, the context gauge and the classifier's review numbers. Every
+  provider's call is now priced and gauged once. The status bar's live
+  token count also counted an Anthropic call's cached input as nothing;
+  it now counts every input token, as the session's totals do.
 
 ## [0.1.6] - 2026-11-27
 
 ### Changed
 
-- **Stored state is supported from 0.1.0 on.** The guard opens the
-  files a 0.1.0 build wrote, no longer 0.0.1's.
+- Stored state is supported from 0.1.0 on: the guard opens the files a
+  0.1.0 build wrote (`tests/fixtures/state-0.1.0/`), no longer 0.0.1's.
 
 ### Removed
 
-- **Handling of pre-0.1.0 `delegate` helpers.** A stored row of one is
+- The handling of `delegate` helpers a realm of a build before 0.1.0
+  holds (run on, retired, their answer told to their agent) and the
+  held-note separator only such builds wrote: a stored row of one is
   read and left alone.
 
 ### Fixed
 
-- **Attach messages stay on screen.** The first render of the
-  conversation used to replace them: the offer of a new workspace, the
-  line about the daemon, "switched to agent …", "reattached …" and the
-  warning that the daemon runs another build.
+- What rkat-tui says as it attaches stays on screen: the first render of
+  the conversation used to replace the offer of a new workspace (the
+  state of moved workspaces and `/rehome`), the line about the daemon,
+  "working with agent …", "switched to agent …", "reattached …" after a
+  daemon restart, and the warning that the daemon runs another build.
+  They are now shown after the render.
 
 ## [0.1.5] - 2026-11-26
 
 ### Changed
 
-- **No tracked file is over 1 MB or named like a shell history**, which
-  a mirror of the repository refuses. Older entries of the engineering
-  record moved to `docs/evidence/part-<n>.md`. CI checks both.
+- No tracked file is over 1 MB or named like a shell history, which a
+  mirror of the repository refuses: the engineering record's older
+  entries moved from `docs/evidence.md` to `docs/evidence/part-<n>.md`,
+  and the stored-state copy of the prompt history has another file name
+  in the repository. CI checks both.
 
 ## [0.1.4] - 2026-11-26
 
 ### Added
 
-- **`endpoints.<name>.models`: the only models an endpoint may run.**
-  - It replaces the endpoint's live list in the `/model` picker and in
-    completion.
-  - Every model call is held to it: the start-up model, `/model`,
-    helpers, the classifier, `/btw`.
-  - A conversation saved on a model no longer listed opens, but runs
-    only after `/model` picks a listed one.
-  - `[]` refuses the start. A project file cannot set it.
-
-  A launcher:
+- `endpoints.<name>.models`: the only model ids an endpoint may run. It
+  replaces the endpoint's live list in the `/model` picker, completion
+  and a bare id's lookup, and every model call is held to it: the
+  start-up model (outside the list the start stops; none named, the
+  list's first), `/model`, helpers (`assign`, `mob_spawn_member`,
+  `helpers.model`, councils), the classifier (`--classifier-model`,
+  `/auto model`), `/btw`, and a conversation saved on a model the list
+  no longer allows (it opens; its runs are refused until `/model` picks
+  a listed one). Each agent's and helper's model request is checked once
+  more before it leaves the daemon. `[]` refuses the start; a project
+  file cannot set it; a built-in endpoint's table may set only it. A
+  launcher:
 
       rkat-tui --endpoint-def gateway=openai=https://llm.example.net,key_env=GATEWAY_KEY \
                --replace 'endpoints.gateway.models=["model-a", "model-b"]'
 
-- **`--replace <dotted.key>=<value>`.** Sets a key to exactly that
-  value.
-  - For a list, it drops what your files and `--set` give (where `--set`
-    adds). For a scalar it is `--set`.
-  - The key stays so while that daemon lives: `/set` of it is refused,
-    and a file edit of it is not taken.
-- **A warning when flags cannot apply.** A run that attaches to a daemon
-  already running says that its `--replace`, `--set` and
-  `--endpoint-def` do not apply there.
+- `--replace <dotted.key>=<value>` (forwarded to the daemon as `--set`
+  is): sets a key to exactly that value, dropping the user's and the
+  workspace's files' value of it and a `--set` of the same key (for a
+  list that is the difference from `--set`, which adds; for a scalar it
+  is `--set`). The key stays so while the daemon that run starts lives:
+  `/set` of it is refused naming `--replace`, and a file edit of it is
+  not taken (the clients are told). `--replace 'endpoints={…}'` leaves
+  exactly the configured endpoints it names; beside an `--endpoint-def`
+  it would drop, it is refused.
+- A run that attaches to the workspace's daemon already running warns
+  that its `--replace`, `--set` and `--endpoint-def` do not apply there.
 
 ## [0.1.3] - 2026-11-26
 
 ### Changed
 
-- **Two test values a secret scanner flagged are now plainly fake**, and
-  CI scans the tree and each new commit with gitleaks.
+- Two test values that a secret scanner reads as credentials (the dead
+  token in the stored-state copy of the endpoint file, the key in one
+  permission-corpus URL) are now plainly fake, and CI scans the tree and
+  each new commit with gitleaks.
 
 ## [0.1.2] - 2026-11-26
 
 ### Added
 
-- **`web_fetch`: the agents read a web page without the shell.**
-  - One HTTP GET of an `http(s)` URL; your proxy settings apply. HTML
-    comes back as Markdown.
-  - Limits: 30 s, 5 MiB read, 100000 characters returned. A redirect to
-    another host is reported, not followed.
-  - Every call is reviewed: the classifier in auto mode, a question in
-    manual mode, denied in plan mode.
-  - A rule names it by URL:
-    `allow = [{ tool = "web_fetch", arg = "https://docs.rs/*" }]`.
-  - Not offered where `--confinement strict` denies the network.
-- **`agent.web_fetch`** (default `true`). `false` builds new
-  conversations and helpers without `web_fetch`.
-- **`agent.web_search`** (default `true`). `false` builds new
-  conversations and helpers with the engine's web search off. A resumed
-  conversation keeps what it was built with.
-- For both settings, a project's `.rkat/tui.toml` may only set `false`.
-- **`--mcp-server '<fields>'`.** Adds an MCP server for the run, stdio
-  or HTTP, with the fields of an `mcp.toml` `[[servers]]` entry:
-
-      rkat-tui --mcp-server 'name="search", command="/opt/wrapper/tool", args=["mcp","search"]'
-
-  - Repeatable. It is yours, so there is no trust question.
-  - It wins over a server of the same name from a file, with a notice.
-  - A `${VAR}` in it is refused; a secret belongs in the daemon's
-    environment.
+- `agent.web_search` (default `true`): `false` builds every conversation
+  and helper started from then on with the engine's web search off, so
+  no request carries a provider-native search tool and the engine's
+  fallback `web_search` tool is not offered. A wrapper switches it off
+  with `--set agent.web_search=false`; a project's `.rkat/tui.toml` may
+  only set `false`. A conversation built with `false` keeps it when
+  resumed. Today's builds already send no provider-native tool (the
+  engine leaves them out under rkat-tui's approval gate); the setting
+  makes that your recorded choice.
+- `web_fetch`: the agents and helpers read a web page or a text document
+  without the shell. One HTTP GET of an `http://` or `https://` URL
+  through rkat-tui's HTTP client (your proxy settings apply); HTML comes
+  back as Markdown, other text as it is, binary types are refused for
+  the shell to download. A redirect within the same host is followed (at
+  most 5), one to another host is reported and not followed; 30 s, 5 MiB
+  read and 100000 characters returned at most; the body is marked as
+  untrusted web content. Every call is reviewed (auto mode's classifier,
+  a question in manual mode, denied in plan mode), and a rule names it
+  by URL: `allow = [{ tool = "web_fetch", arg = "https://docs.rs/*" }]`.
+  It is not offered where `--confinement strict` denies the shell the
+  network.
+- `agent.web_fetch` (default `true`): `false` builds every conversation
+  and helper started from then on without `web_fetch`
+  (`--set agent.web_fetch=false`); a project's `.rkat/tui.toml` may only
+  set `false`. It has no effect on web search, nor `agent.web_search` on
+  it.
+- `--mcp-server '<fields>'` adds an MCP server for the run, stdio or HTTP,
+  given as the body of one TOML inline table with the fields of an
+  `mcp.toml` `[[servers]]` entry:
+  `rkat-tui --mcp-server 'name="search", command="/opt/wrapper/tool", args=["mcp","search"]'`.
+  Repeatable; it is yours, so no trust question, and it wins over a
+  server of the same name from an `mcp.toml` or the realm config (with a
+  start-up notice). It reaches the daemon when the run starts it; a
+  stdio server inherits the daemon's environment, where a secret
+  belongs. A value that does not read stops the start naming which flag
+  and why, never what it holds; a `${VAR}` in it is refused.
 
 ### Fixed
 
-- **A unit test of the file watch** failed on a build machine with no
-  inotify instance left. It stops there now instead of failing.
+- The unit test of the workspace's file watch failed on a build machine
+  with no inotify instance or file descriptor left; it stops there now
+  instead of failing.
 
 ## [0.1.1] - 2026-11-25
 
 ### Added
 
-- **`instructions.files`: more instruction files.** A list of absolute
-  paths (`~` expands) whose text every new conversation and fresh helper
-  gets in its system prompt, after your own `AGENTS.md`.
-  - For a wrapper:
-    `rkat-tui --set 'instructions.files=["/opt/wrapper/agent-notes.md"]'`.
-  - Your `tui.toml`'s, the workspace's and the command line's lists add
-    up. A project's `.rkat/tui.toml` may not set it.
-  - A missing or empty file is skipped with a warning.
-  - A change applies from the next conversation. `/context` lists the
-    files.
+- `instructions.files`, a list of absolute file paths (`~` expands) whose
+  text every new conversation and every fresh helper gets in its system
+  prompt, each as an `# Instructions (from <path>)` section after your
+  own `AGENTS.md`, under the same caps. A wrapper that starts rkat-tui in
+  an outer sandbox can tell the agents about it without touching your
+  `AGENTS.md`: `rkat-tui --set 'instructions.files=["/opt/wrapper/agent-notes.md"]'`.
+  Your `tui.toml`'s, the workspace's and the command line's lists add up;
+  a project's `.rkat/tui.toml` may not set it (ignored with a notice); a
+  relative path is refused; a missing or empty file is skipped with a
+  warning at start. A change while the daemon runs applies from the next
+  conversation and helper. `/context` lists the files.
 
 ### Fixed
 
-- **Five unit tests assumed an ordinary host** (`/bin/sleep`,
-  `/usr/lib`, a root-owned `/`) and failed in a packager's isolated
-  build environment.
+- Five unit tests assumed an ordinary host (`/bin/sleep`, `/bin/false`,
+  `/usr/lib`, a root directory owned by root) and failed in a packager's
+  isolated build environment; they no longer do.
 
 ## [0.1.0] - 2026-11-25
 
 ### Changed
 
-- **Logs no longer grow for ever.** A log in the workspace's realm that
-  is over 10 MiB when opened is moved to `<name>.1` and started afresh.
+- The logs in a workspace's realm (`logs/rkat-tui.log`,
+  `logs/rkat-tui-mob.log`, `logs/rkat-tui-mob.stderr.log`) no longer
+  grow for ever: a log over 10 MiB when it is opened (a start of the
+  TUI or of the daemon) is moved to `<name>.1`, replacing an older one,
+  and started afresh.
 
 ## [0.0.24] - 2026-11-25
 
