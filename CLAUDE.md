@@ -252,6 +252,10 @@ repository). Open upstream issues this code waits on:
 - #2433 also asks (comment of 2026-11-27) for an event when an MCP
   server starts or stops awaiting authorization; the 2 s look
   (`src/daemon/mcp_auth.rs` `McpAuth::follow`) goes then.
+- #2651 (filed 2026-11-30): the WorkGraph Flow reconciler
+  never sleeps once a mob's machine state has changed (one core busy in
+  an idle host). `src/daemon/engine.rs` does not start it; nothing of
+  ours needs it back (`docs/evidence.md`, "An idle daemon at 100% CPU").
 - Not filed yet (waits for measured numbers from one real compaction):
   the compaction summary request sent with the agent's tools and cached
   prefix, or with caching off, and the summary call's usage on

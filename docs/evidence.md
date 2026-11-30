@@ -5511,3 +5511,32 @@ bounds, `sync`), `bootstrap::skills::tests::claude_skills_of_the_users_directori
 `bootstrap::confinement::tests::skill_directories_are_read_only_and_never_refuse_the_start`,
 `approval::policy::tests::a_skill_directory_is_readable_and_not_writable`,
 and on the rig `skills::a_claude_skill_of_a_listed_directory_is_listed_and_read`.
+
+## An idle daemon at 100% CPU (probe, 2026-11-30)
+
+An idle `rkat-tui-mob` used a whole core, in every release since 0.1.7
+(the move to Meerkat 0.9.19).
+
+- Probe: a 0.1.9 daemon in a scratch home and workspace, no client, no
+  run: 2718 clock ticks of CPU in 20 s (about 135%), one `tokio-rt-worker`
+  at 100%. `inotifywait` on the realm showed about 800 open and close
+  cycles a second of `workgraph.sqlite3` and its sidecars; `perf` put the
+  time in `MobMcpState::run_workgraph_flow_reconciler`,
+  `execution_bindings_for_recovery` and SQLite's open path.
+- Cause, in the engine: each pass of the reconciler waits on
+  `MobHandle::machine_state_changes()`, a fresh clone of the handle's own
+  watch receiver. That receiver is only ever read with `borrow()`, so it
+  never marks a state as seen; once the mob's state has changed once,
+  every clone's `changed()` is ready at once and the loop never reaches
+  its 30 s tick. Upstream `main` had the same code that day.
+- What rkat-tui does: `daemon::engine` no longer calls
+  `start_workgraph_flow_reconciler`. The reconciler recovers flow bindings
+  made through the `meerkat_workgraph_flow_*` tools, which exist only on
+  the engine's public MCP surface; this daemon does not serve it and no
+  `rkat/*` method or agent tool launches such a flow, so there is nothing
+  for it to recover. With the call gone the same probe measured 4 ticks in
+  20 s.
+- Test: `daemon::an_idle_daemon_uses_next_to_no_cpu` (the process's own
+  CPU time over 3 s of an idle rig daemon; it fails with the call back).
+- If rkat-tui ever offers WorkGraph flows, the reconciler has to come
+  back, with the engine's fix.

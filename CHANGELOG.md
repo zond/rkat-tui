@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+## [0.1.10] - 2026-11-30
+
+### Fixed
+
+- An idle daemon no longer uses a whole CPU core. A background loop of
+  the engine (Meerkat 0.9.19's WorkGraph Flow reconciler, which rkat-tui
+  has no use for) never slept; the daemon no longer starts it. Every
+  release from 0.1.7 on was affected.
+
 ## [0.1.9] - 2026-11-30
 
 ### Added

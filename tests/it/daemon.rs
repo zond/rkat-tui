@@ -903,3 +903,37 @@ async fn set_model_switches_in_place_and_waits_for_the_run() {
     assert_eq!(models, vec!["claude-sonnet-4-6", "claude-opus-4-8"]);
     daemon.stop().await;
 }
+
+/// The CPU time this process has used so far, in clock ticks (user and
+/// system; `/proc/self/stat`, fields 14 and 15).
+#[cfg(target_os = "linux")]
+fn cpu_ticks() -> u64 {
+    let stat = std::fs::read_to_string("/proc/self/stat").unwrap();
+    // The command name (field 2) may hold spaces: count from its closing
+    // parenthesis.
+    let rest = &stat[stat.rfind(')').unwrap() + 2..];
+    let fields: Vec<&str> = rest.split(' ').collect();
+    fields[11].parse::<u64>().unwrap() + fields[12].parse::<u64>().unwrap()
+}
+
+/// A daemon nobody talks to uses next to no CPU. Meerkat 0.9.19's
+/// WorkGraph Flow reconciler never sleeps once the mob's machine state has
+/// changed (a whole core in an idle daemon), so the daemon does not start
+/// it (`daemon::engine`); nextest gives each test its own process, so the
+/// process's CPU time is the daemon's.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_idle_daemon_uses_next_to_no_cpu() {
+    let ws = Workspace::new();
+    let llm = ScriptedLlmClient::new(vec![]);
+    let daemon = Running::start(&ws.root, &llm).await;
+    // Let the start-up work end.
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    let before = cpu_ticks();
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    let used = cpu_ticks() - before;
+    // A tick is 10 ms: 3 s of one busy core are about 300. An idle daemon
+    // stays far below a quarter of that.
+    assert!(used < 75, "the idle daemon used {used} ticks of CPU in 3 s");
+    daemon.stop().await;
+}
