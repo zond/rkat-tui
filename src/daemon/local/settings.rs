@@ -89,6 +89,7 @@ impl Local {
             | Hook::HelperLimit
             | Hook::InstructionFiles
             | Hook::SkillDirectories
+            | Hook::ClaudeProject
             | Hook::WebSearch
             | Hook::WebFetch => {
                 return Ok(());
@@ -242,46 +243,30 @@ impl Local {
                     (!warnings.is_empty()).then(|| warnings.join("\n")),
                 )
             }
-            Hook::SkillDirectories => {
-                use crate::bootstrap::skills;
-                let project = self.parts.workspace.join(".rkat").join("skills");
-                let directories = crate::config::registry::skill_directories_in_force(
-                    &self.core.settings.layers(),
-                );
-                let warnings: Vec<String> = directories
-                    .iter()
-                    .filter_map(|path| match skills::skipped(path, &project) {
-                        Some(why) => Some(
-                            crate::config::Notice::SkillDirectorySkipped {
-                                path: path.clone(),
-                                why,
-                            }
-                            .to_string(),
-                        ),
-                        None => {
-                            let left = skills::left_out(path);
-                            (!left.is_empty()).then(|| {
-                                crate::config::Notice::SkillsLeftOut {
-                                    path: path.clone(),
-                                    skills: left,
-                                }
-                                .to_string()
-                            })
-                        }
-                    })
+            Hook::ClaudeProject => {
+                let on =
+                    crate::config::registry::claude_project_in_force(&self.core.settings.layers());
+                self.parts.project.set_claude_skills(on);
+                // Which listed directories are the user's depends on it.
+                let (_, warning) = self.apply_skill_directories();
+                let line = if on {
+                    format!(
+                        "the conversations and helpers started from now on read the project's {} as project skills while you trust it as it is",
+                        self.parts.project.claude_skills_dir().display()
+                    )
+                } else {
+                    "the conversations and helpers started from now on do not read the project's .claude/skills".to_string()
+                };
+                let warnings: Vec<String> = warning
+                    .into_iter()
+                    .chain(self.parts.project.claude_skills_notice())
                     .collect();
-                let directories = skills::for_workspace(directories, &project);
-                let count = directories.len();
-                self.parts.realm_config.set_skill_directories(directories);
                 (
-                    vec![format!(
-                        "the conversations and helpers started from now on list the skills of {} more skill director{} after your own; the agent's read access to them is fixed when the daemon starts, so a directory added now is readable by the agent from the daemon's next start",
-                        count,
-                        if count == 1 { "y" } else { "ies" }
-                    )],
+                    vec![line],
                     (!warnings.is_empty()).then(|| warnings.join("\n")),
                 )
             }
+            Hook::SkillDirectories => self.apply_skill_directories(),
             Hook::WebSearch => {
                 let on = crate::config::registry::web_search_in_force(&self.core.settings.layers());
                 self.core.web_search.set(on);
@@ -312,6 +297,57 @@ impl Local {
                 (Vec::new(), None)
             }
         }
+    }
+
+    /// `skills.directories` (or `skills.claude_project`, which decides
+    /// whether the workspace's `.claude/skills` is the project's) in force
+    /// now: the directories the session builds from now on read as the
+    /// user's; the confirmation's line and the warnings.
+    fn apply_skill_directories(&self) -> (Vec<String>, Option<String>) {
+        use crate::bootstrap::skills;
+        let project = self.parts.workspace.join(".rkat").join("skills");
+        let claude = self
+            .parts
+            .project
+            .claude_skills_on()
+            .then(|| self.parts.project.claude_skills_dir());
+        let directories =
+            crate::config::registry::skill_directories_in_force(&self.core.settings.layers());
+        let warnings: Vec<String> = directories
+            .iter()
+            .filter_map(
+                |path| match skills::skipped(path, &project, claude.as_deref()) {
+                    Some(why) => Some(
+                        crate::config::Notice::SkillDirectorySkipped {
+                            path: path.clone(),
+                            why,
+                        }
+                        .to_string(),
+                    ),
+                    None => {
+                        let left = skills::left_out(path);
+                        (!left.is_empty()).then(|| {
+                            crate::config::Notice::SkillsLeftOut {
+                                path: path.clone(),
+                                skills: left,
+                            }
+                            .to_string()
+                        })
+                    }
+                },
+            )
+            .collect();
+        let directories = skills::for_workspace(directories, &project, claude.as_deref());
+        let count = directories.len();
+        self.parts.realm_config.set_skill_directories(directories);
+        (
+            vec![format!(
+                "the conversations and helpers started from now on list the skills of {} more skill director{} after your own; the agent's read access to them is fixed when the daemon starts, so a directory added now is readable by the agent from the daemon's next start",
+                count,
+                if count == 1 { "y" } else { "ies" }
+            )],
+            (!warnings.is_empty()).then(|| warnings.join("\n")),
+        )
     }
 
     /// `helpers.model`, `allow_models` or `deny_models` moved: the helpers

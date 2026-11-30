@@ -24,6 +24,13 @@
 //!   than the directory's, and an optional key the engine refuses are
 //!   written ahead of the body as a short section of the author's
 //!   settings ([`SETTINGS_HEADING`]), which the agent follows by reasoning;
+//! - three keys act ([`Invocation`]): `disable-model-invocation: true`
+//!   puts the copy under [`USER_ONLY_DIR`], which no repository reads, so
+//!   the engine's inventory never lists it (`skill_read` opens it by name
+//!   for a slash call); `user-invocable: false` keeps it from slash calls;
+//!   `context: fork` puts the instruction to carry it out in a forked
+//!   `assign` helper ahead of everything else ([`FORK_HEADING`]); none of
+//!   them is repeated as a setting;
 //! - the body follows unchanged, then a closing line naming the skill's own
 //!   directory (whether the agent may read it: the confinement plan's
 //!   skill grants), and a note on `$ARGUMENTS` placeholders and `` !`cmd` ``
@@ -70,8 +77,71 @@ pub const SETTINGS_HEADING: &str = "## Settings of this skill for another harnes
 /// What the settings section says first.
 const SETTINGS_INTRO: &str = "The skill's author wrote these settings for another harness. rkat-tui does not enforce them; follow them as far as your own tools allow.";
 
-/// The note on argument placeholders.
-const ARGUMENTS_NOTE: &str = "Where the skill says `$ARGUMENTS`, `$0`, `$1` and the like, the other harness put in the arguments the user gave when calling the skill: take them to be what the user asked for in this conversation.";
+/// The note on argument placeholders: a slash call (`/name args`) puts the
+/// arguments in its message (`crate::ui::skill_call`).
+const ARGUMENTS_NOTE: &str = "Where the skill says `$ARGUMENTS`, `$0`, `$1` and the like, the other harness put in the arguments the user gave when calling the skill: when the user called it as a slash command, they are the arguments its message gives (`$ARGUMENTS` all of them, `$1` the first word, and so on); when you chose the skill yourself, take them to be what the user asked for in this conversation.";
+
+/// The fork section's heading (`context: fork`).
+pub const FORK_HEADING: &str = "## This skill runs in a forked helper";
+
+/// The directory, inside the mirror, of the copies of skills only the
+/// user may start (`disable-model-invocation: true`): no repository reads
+/// it, so the engine's inventory never lists them; `skill_read` opens them
+/// by name ([`Mirror::mirrored`]).
+pub const USER_ONLY_DIR: &str = "user-only";
+
+/// Who may start a skill, as its author said for Claude
+/// (`disable-model-invocation`, `user-invocable`), and the hint on its
+/// arguments (`argument-hint`) a slash call's completion shows.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Invocation {
+    /// The agent may choose it (`disable-model-invocation` is not `true`):
+    /// it is in the engine's inventory.
+    pub model: bool,
+    /// The user may call it as `/name` (`user-invocable` is not `false`).
+    pub user: bool,
+    /// `argument-hint`, on one line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub argument_hint: Option<String>,
+}
+
+impl Default for Invocation {
+    fn default() -> Self {
+        Self {
+            model: true,
+            user: true,
+            argument_hint: None,
+        }
+    }
+}
+
+/// One skill as the mirror wrote it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Converted {
+    /// The copy's `SKILL.md`.
+    pub text: String,
+    pub invocation: Invocation,
+}
+
+/// A mirrored skill that won its name (the first of the user's
+/// directories holding it, or the project's `.claude/skills` when nothing
+/// ranked above it holds it), as the last read of the realm config made
+/// it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mirrored {
+    /// Its key: the original directory's source and the skill's name.
+    pub key: SkillKey,
+    /// Its source's name (the repository's).
+    pub source_name: String,
+    /// Its description, as the engine reads the copy.
+    pub description: String,
+    pub invocation: Invocation,
+    /// The copy's `SKILL.md` (for one only the user may start, under
+    /// [`USER_ONLY_DIR`]).
+    pub copy: PathBuf,
+    /// The project's (`<workspace>/.claude/skills`), not the user's.
+    pub project: bool,
+}
 
 /// The note on dynamic command lines.
 const COMMANDS_NOTE: &str = "Where the skill writes a command as !`command`, the other harness ran it and put its output in its place: run it yourself through your shell (under the usual approval) and read its output where the skill needs it.";
@@ -82,6 +152,11 @@ const COMMANDS_NOTE: &str = "Where the skill writes a command as !`command`, the
 pub struct Mirror {
     root: PathBuf,
     readable: Arc<parking_lot::RwLock<Vec<PathBuf>>>,
+    /// The mirrored skills that won their names, in rank order, as the
+    /// last pass made them.
+    mirrored: Arc<parking_lot::RwLock<Vec<Mirrored>>>,
+    /// The project's `.claude/skills`, when the last pass read it.
+    project: Arc<parking_lot::RwLock<Option<PathBuf>>>,
 }
 
 impl Mirror {
@@ -92,7 +167,38 @@ impl Mirror {
         Self {
             root,
             readable: Arc::default(),
+            mirrored: Arc::default(),
+            project: Arc::default(),
         }
+    }
+
+    /// The mirrored skills that won their names, in rank order (the
+    /// user's directories in order, then the project's `.claude/skills`),
+    /// as the last read of the realm config made them.
+    #[must_use]
+    pub fn mirrored(&self) -> Vec<Mirrored> {
+        self.mirrored.read().clone()
+    }
+
+    /// What the last pass made ([`Self::mirrored`]), and the project's
+    /// `.claude/skills` when it read it.
+    pub(super) fn set_mirrored(&self, mirrored: Vec<Mirrored>, project: Option<PathBuf>) {
+        *self.mirrored.write() = mirrored;
+        *self.project.write() = project;
+    }
+
+    /// The project's `.claude/skills` when the last pass read it
+    /// (`skills.claude_project` on, the project trusted).
+    #[must_use]
+    pub fn project_read(&self) -> Option<PathBuf> {
+        self.project.read().clone()
+    }
+
+    /// Where the skills of the source `source` only the user may start are
+    /// converted to (read by no repository).
+    #[must_use]
+    pub fn user_only_dir_of(&self, source: &SourceUuid) -> PathBuf {
+        self.root.join(USER_ONLY_DIR).join(source.to_string())
     }
 
     /// The mirror's directory.
@@ -188,6 +294,23 @@ struct Version {
 #[derive(Deserialize)]
 struct Metadata {
     metadata: IndexMap<String, String>,
+}
+
+#[derive(Deserialize)]
+struct DisableModel {
+    #[serde(rename = "disable-model-invocation")]
+    value: bool,
+}
+
+#[derive(Deserialize)]
+struct UserInvocable {
+    #[serde(rename = "user-invocable")]
+    value: bool,
+}
+
+#[derive(Deserialize)]
+struct ContextKey {
+    context: String,
 }
 
 #[derive(Deserialize)]
@@ -330,6 +453,23 @@ fn assemble(frontmatter: &str, section: &str, body: &str, tail: &str) -> String 
     out
 }
 
+/// The description of the copy `text` of the skill `name`, as the engine
+/// reads it (empty when it does not parse: every copy is checked before
+/// it is written).
+pub(super) fn description(name: &str, text: &str) -> String {
+    let Ok(skill_name) = SkillName::parse(name) else {
+        return String::new();
+    };
+    meerkat_skills::parser::parse_skill_md(
+        SkillKey::new(SourceUuid::builtin(), skill_name),
+        SkillScope::User,
+        text,
+        Some(name),
+    )
+    .map(|doc| doc.descriptor.description)
+    .unwrap_or_default()
+}
+
 /// One frontmatter entry, `key: value` (the key and the value quoted).
 fn entry(key: &str, value: &str) -> String {
     format!("{}: {value}\n", json(&key))
@@ -347,7 +487,7 @@ pub fn convert(
     skill_dir: &Path,
     content: &str,
     readable: bool,
-) -> Result<String, String> {
+) -> Result<Converted, String> {
     let skill_name = SkillName::parse(name).map_err(|_| {
         "its directory's name is not a skill name (lowercase letters, digits and single dashes)"
             .to_string()
@@ -364,7 +504,10 @@ pub fn convert(
     if accepted(&skill_name, content).is_ok() {
         let out = assemble(raw_frontmatter, "", body, &tail);
         return accepted(&skill_name, &out)
-            .map(|()| out)
+            .map(|()| Converted {
+                text: out,
+                invocation: Invocation::default(),
+            })
             .map_err(|err| format!("the engine refuses its copy: {err}"));
     }
     if raw_frontmatter
@@ -469,6 +612,25 @@ pub fn convert(
             used.push(key);
         }
     }
+    // What rkat-tui acts on: who may start it, and a fork.
+    let mut invocation = Invocation::default();
+    if let Some(off) = typed::<DisableModel>(raw_frontmatter) {
+        invocation.model = !off.value;
+        used.push("disable-model-invocation");
+    }
+    if let Some(user) = typed::<UserInvocable>(raw_frontmatter) {
+        invocation.user = user.value;
+        used.push("user-invocable");
+    }
+    invocation.argument_hint = values
+        .as_ref()
+        .and_then(|values| values.get("argument-hint"))
+        .map(plain)
+        .filter(|hint| !hint.is_empty());
+    let fork = typed::<ContextKey>(raw_frontmatter).is_some_and(|c| c.context.trim() == "fork");
+    if fork {
+        used.push("context");
+    }
     // What is not kept: the author's settings, ahead of the body.
     let mut settings: Vec<String> = Vec::new();
     if let Some(author) = author_name.filter(|author| author != name) {
@@ -495,49 +657,112 @@ pub fn convert(
         shown += line.len();
         settings.push(line);
     }
-    let section = if settings.is_empty() {
-        String::new()
+    let mut section = if fork {
+        fork_section(name)
     } else {
-        format!(
+        String::new()
+    };
+    if !settings.is_empty() {
+        if !section.is_empty() {
+            section.push('\n');
+        }
+        section.push_str(&format!(
             "{SETTINGS_HEADING}\n\n{SETTINGS_INTRO}\n\n{}\n",
             settings.join("\n")
-        )
-    };
+        ));
+    }
     let out = assemble(&frontmatter, &section, body, &tail);
     accepted(&skill_name, &out)
-        .map(|()| out)
+        .map(|()| Converted {
+            text: out,
+            invocation,
+        })
         .map_err(|err| format!("the engine refuses its copy: {err}"))
 }
 
-/// Whether the agent may read `skill_dir`: where it leads lies in one of
-/// `readable`.
-fn is_readable(skill_dir: &Path, readable: &[PathBuf]) -> bool {
-    std::fs::canonicalize(skill_dir)
-        .is_ok_and(|dir| readable.iter().any(|granted| dir.starts_with(granted)))
+/// What a skill of `context: fork` (named `name`) says ahead of its body:
+/// carry it out in a forked helper through `assign` (its real parameters:
+/// `name`, `task`, `context`), and report the helper's result; the helper
+/// itself, and an agent that cannot `assign`, carry it out.
+fn fork_section(name: &str) -> String {
+    format!(
+        "{FORK_HEADING}\n\nThe skill's author asked for it to run in a forked subagent, apart from this conversation. Unless you are the helper started to carry it out, do not carry it out here: call `assign` with `context` \"fork\" (the helper goes on from a copy of this conversation, so it has the request and its arguments), a `name` of your choice, and as `task` that it is the helper started to carry out the skill `{name}` (it opens it with skill_read) for that request and answers with the result. You are told the helper's answer when it finishes: give the user that result. If you are that helper, or you have no `assign` tool or its call is refused, carry the skill out yourself as the rest of this text says.\n"
+    )
 }
 
-/// Where `skill_dir` leads (as it is when it cannot be resolved).
-fn shown_dir(skill_dir: &Path) -> PathBuf {
-    std::fs::canonicalize(skill_dir).unwrap_or_else(|_| skill_dir.to_path_buf())
+/// Whether a skill directory that leads to `dir` (canonical) lies in one
+/// of `readable`.
+pub fn within(readable: &[PathBuf]) -> impl Fn(&Path) -> bool + '_ {
+    move |dir: &Path| readable.iter().any(|granted| dir.starts_with(granted))
 }
 
-/// Each skill directly under `dir`, converted (`readable`: the skill
-/// directories the agent may read).
-fn converted(dir: &Path, readable: &[PathBuf]) -> Vec<(String, Result<String, String>)> {
+/// One skill directory of a skills directory, its `SKILL.md` read once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadSkill {
+    /// The directory's name.
+    pub name: String,
+    /// Where the directory leads (as it is when it cannot be resolved).
+    pub dir: PathBuf,
+    /// Whether the agent may read it.
+    pub readable: bool,
+    /// Its `SKILL.md`, or why it could not be read.
+    pub content: Result<String, String>,
+}
+
+/// Each skill directly under `dir` (following links), its `SKILL.md`
+/// read; `readable` says of where a skill's directory leads whether the
+/// agent may read it.
+#[must_use]
+pub fn read_skills(dir: &Path, readable: &dyn Fn(&Path) -> bool) -> Vec<ReadSkill> {
     skill_dirs(dir)
         .into_iter()
         .map(|(name, path)| {
-            let result = std::fs::read_to_string(path.join(SKILL_FILE))
-                .map_err(|err| format!("its SKILL.md cannot be read: {err}"))
-                .and_then(|content| {
-                    convert(
-                        &name,
-                        &shown_dir(&path),
-                        &content,
-                        is_readable(&path, readable),
-                    )
-                });
-            (name, result)
+            let canonical = std::fs::canonicalize(&path).ok();
+            ReadSkill {
+                readable: canonical.as_deref().is_some_and(readable),
+                dir: canonical.unwrap_or(path.clone()),
+                content: std::fs::read_to_string(path.join(SKILL_FILE))
+                    .map_err(|err| format!("its SKILL.md cannot be read: {err}")),
+                name,
+            }
+        })
+        .collect()
+}
+
+/// The SHA-256 of what `skills` read, in lower-case hex: each skill's
+/// name and its `SKILL.md` (or that it could not be read), in name order.
+/// What `/trust` records for the project's `.claude/skills`.
+#[must_use]
+pub fn digest(skills: &[ReadSkill]) -> String {
+    let mut bytes: Vec<u8> = Vec::new();
+    for skill in skills {
+        let (mark, content) = match &skill.content {
+            Ok(content) => ("ok", content.as_str()),
+            Err(_) => ("unreadable", ""),
+        };
+        for part in [
+            skill.name.as_str(),
+            mark,
+            &content.len().to_string(),
+            content,
+        ] {
+            bytes.extend_from_slice(part.as_bytes());
+            bytes.push(0);
+        }
+    }
+    crate::hex::sha256(&bytes)
+}
+
+/// Each of `skills`, converted.
+fn converted(skills: &[ReadSkill]) -> Vec<(String, Result<Converted, String>)> {
+    skills
+        .iter()
+        .map(|skill| {
+            let result = skill
+                .content
+                .clone()
+                .and_then(|content| convert(&skill.name, &skill.dir, &content, skill.readable));
+            (skill.name.clone(), result)
         })
         .collect()
 }
@@ -545,7 +770,7 @@ fn converted(dir: &Path, readable: &[PathBuf]) -> Vec<(String, Result<String, St
 /// The skills of `dir` that are left out, each named in the log.
 #[must_use]
 pub fn left_out(dir: &Path) -> Vec<LeftOut> {
-    converted(dir, &[])
+    converted(&read_skills(dir, &|_| false))
         .into_iter()
         .filter_map(|(name, result)| result.err().map(|why| LeftOut { name, why }))
         .inspect(|skill| {
@@ -630,36 +855,59 @@ fn remove_others(dir: &Path, keep: &[String]) {
     }
 }
 
-/// Mirror the skills of `dir` into `target` (a directory of the mirror
-/// `root`): each converted skill written where its copy differs, every
-/// other entry of `target` removed. The skills left out are returned.
-pub(super) fn sync(dir: &Path, root: &Path, target: &Path, readable: &[PathBuf]) -> Vec<LeftOut> {
-    let mut kept: Vec<String> = Vec::new();
-    let mut left: Vec<LeftOut> = Vec::new();
-    for (name, result) in converted(dir, readable) {
-        match result {
-            Ok(text) => {
-                write_if_changed(root, &target.join(&name).join(SKILL_FILE), &text);
-                kept.push(name);
-            }
-            Err(why) => left.push(LeftOut { name, why }),
-        }
-    }
-    for name in &kept {
-        remove_others(&target.join(name), &[SKILL_FILE.to_string()]);
-    }
-    remove_others(target, &kept);
-    left
+/// What one directory's pass of the mirror made.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Synced {
+    /// Each skill converted, by name, with where its copy is.
+    pub kept: Vec<(String, Converted, PathBuf)>,
+    /// The skills left out.
+    pub left: Vec<LeftOut>,
 }
 
-/// Remove each source directory of the mirror `root` not in `keep`.
+/// Mirror `skills` (one directory's, [`read_skills`]) into `target`, those
+/// only the user may start into `user_target` (both directories of the
+/// mirror `root`): each converted skill written where its copy differs,
+/// every other entry of either removed.
+pub(super) fn sync(skills: &[ReadSkill], root: &Path, target: &Path, user_target: &Path) -> Synced {
+    let mut synced = Synced::default();
+    let (mut shown, mut user_only): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
+    for (name, result) in converted(skills) {
+        match result {
+            Ok(converted) => {
+                let (dir, names) = if converted.invocation.model {
+                    (target, &mut shown)
+                } else {
+                    (user_target, &mut user_only)
+                };
+                let copy = dir.join(&name).join(SKILL_FILE);
+                write_if_changed(root, &copy, &converted.text);
+                names.push(name.clone());
+                synced.kept.push((name, converted, copy));
+            }
+            Err(why) => synced.left.push(LeftOut { name, why }),
+        }
+    }
+    for (dir, names) in [(target, &shown), (user_target, &user_only)] {
+        for name in names {
+            remove_others(&dir.join(name), &[SKILL_FILE.to_string()]);
+        }
+        remove_others(dir, names);
+    }
+    synced
+}
+
+/// Remove each source directory of the mirror `root` (and of its
+/// [`USER_ONLY_DIR`]) not in `keep`.
 pub(super) fn prune(root: &Path, keep: &[PathBuf]) {
     let names: Vec<String> = keep
         .iter()
         .filter_map(|dir| dir.file_name())
         .map(|name| name.to_string_lossy().into_owned())
         .collect();
-    remove_others(root, &names);
+    remove_others(&root.join(USER_ONLY_DIR), &names);
+    let mut top = names;
+    top.push(USER_ONLY_DIR.to_string());
+    remove_others(root, &top);
 }
 
 #[cfg(test)]
@@ -693,8 +941,16 @@ mod tests {
     #[test]
     fn a_claude_skill_converts_to_one_the_engine_takes() {
         let content = "---\nname: PDF Tools\ndescription: >-\n  Fill and merge PDFs.\n  Use for forms.\nallowed-tools: Read, Bash(python:*)\nlicense: Apache-2.0\nargument-hint: \"[file]\"\ndisable-model-invocation: true\nmodel: some-model\ncontext: fork\nwhen_to_use: When the user hands over a PDF.\nmetadata:\n  author: someone\nversion: \"1.2\"\n---\n# PDF tools\n\nRun `scripts/fill.py $ARGUMENTS`.\n\n!`ls forms`\n";
-        let text = convert("pdf-tools", &dir(), content, true).unwrap();
-        let doc = parsed("pdf-tools", &text);
+        let converted = convert("pdf-tools", &dir(), content, true).unwrap();
+        assert_eq!(
+            converted.invocation,
+            Invocation {
+                model: false,
+                user: true,
+                argument_hint: Some("[file]".into()),
+            }
+        );
+        let doc = parsed("pdf-tools", &converted.text);
         assert_eq!(doc.descriptor.name, "pdf-tools");
         assert_eq!(
             doc.descriptor.description,
@@ -703,34 +959,110 @@ mod tests {
         assert_eq!(doc.descriptor.metadata["author"], "someone");
         assert_eq!(doc.descriptor.metadata["version"], "1.2");
         let body = doc.body;
-        assert!(body.starts_with(SETTINGS_HEADING), "{body}");
+        assert!(body.starts_with(FORK_HEADING), "{body}");
         for part in [
             SETTINGS_INTRO,
             "The author named this skill `PDF Tools`; it is `pdf-tools` here, after its directory.",
             "- `allowed-tools`: Read, Bash(python:*)",
             "- `license`: Apache-2.0",
             "- `argument-hint`: [file]",
-            "- `disable-model-invocation`: true",
             "- `model`: some-model",
-            "- `context`: fork",
             ARGUMENTS_NOTE,
             COMMANDS_NOTE,
             "# PDF tools\n\nRun `scripts/fill.py $ARGUMENTS`.\n\n!`ls forms`",
         ] {
             assert!(body.contains(part), "{part}\n{body}");
         }
-        // Folded into the description, kept or named once: not a setting.
-        for key in ["`when_to_use`", "`metadata`", "`version`", "`description`"] {
+        // Folded into the description, kept, named once or acted on: not a
+        // setting.
+        for key in [
+            "`when_to_use`",
+            "`metadata`",
+            "`version`",
+            "`description`",
+            "`context`",
+            "`disable-model-invocation`",
+        ] {
             assert!(!body.contains(&format!("- {key}")), "{key}\n{body}");
         }
+        assert!(body.find(FORK_HEADING) < body.find(SETTINGS_HEADING));
         let closing = closing_line(&dir(), true);
         assert!(body.trim_end().ends_with(&closing), "{body}");
         assert!(closing.contains("which you can read"));
         assert!(body.find(SETTINGS_HEADING) < body.find("# PDF tools"));
         assert!(body.find("# PDF tools") < body.find(ARGUMENTS_NOTE));
         // The same skill out of the agent's reach says so.
-        let text = convert("pdf-tools", &dir(), content, false).unwrap();
+        let text = convert("pdf-tools", &dir(), content, false).unwrap().text;
         assert!(text.contains("is not within your reach here"), "{text}");
+    }
+
+    /// `context: fork` becomes the instruction to carry the skill out in a
+    /// forked helper through `assign`, in the words of its real
+    /// parameters, ahead of the body; the helper itself, and an agent
+    /// that cannot `assign`, carry it out. Another `context` value stays a
+    /// setting.
+    #[test]
+    fn a_fork_skill_tells_the_agent_to_assign_a_forked_helper() {
+        let content = "---\ndescription: Review a branch.\ncontext: fork\nagent: Explore\n---\nReview $ARGUMENTS.\n";
+        let doc = parsed(
+            "review",
+            &convert("review", Path::new("/s/review"), content, false)
+                .unwrap()
+                .text,
+        );
+        let body = &doc.body;
+        assert!(body.starts_with(FORK_HEADING), "{body}");
+        let fork = &body[..body.find(SETTINGS_HEADING).unwrap()];
+        for part in [
+            "call `assign` with `context` \"fork\"",
+            "a `name` of your choice, and as `task`",
+            "the helper started to carry out the skill `review` (it opens it with skill_read)",
+            "give the user that result",
+            "If you are that helper, or you have no `assign` tool or its call is refused, carry the skill out yourself",
+        ] {
+            assert!(fork.contains(part), "{part}\n{fork}");
+        }
+        // The real `assign` takes the call the text describes.
+        let call: crate::tools::AssignArgs = serde_json::from_value(
+            serde_json::json!({"name": "reviewer", "task": "t", "context": "fork"}),
+        )
+        .unwrap();
+        assert_eq!(call.context, crate::tools::HelperStart::Fork);
+        assert!(body.contains("- `agent`: Explore"), "{body}");
+        assert!(!body.contains("- `context`"), "{body}");
+        let other = "---\ndescription: d\ncontext: inline\n---\nBody.\n";
+        let text = convert("other", Path::new("/s/other"), other, false)
+            .unwrap()
+            .text;
+        assert!(!text.contains(FORK_HEADING), "{text}");
+        assert!(text.contains("- `context`: inline"), "{text}");
+    }
+
+    /// `disable-model-invocation: true` keeps the skill to the user (and
+    /// out of the engine's repository, [`sync`]); `user-invocable: false`
+    /// keeps it to the agent; neither is repeated as a setting; a value
+    /// that is not a boolean stays a setting and changes nothing.
+    #[test]
+    fn who_may_start_a_skill_is_read_from_its_frontmatter() {
+        let of = |frontmatter: &str| {
+            let content = format!("---\ndescription: d\n{frontmatter}---\nBody.\n");
+            convert("s", Path::new("/s/s"), &content, false).unwrap()
+        };
+        let user_only = of("disable-model-invocation: true\n");
+        assert!(!user_only.invocation.model && user_only.invocation.user);
+        assert!(!user_only.text.contains("disable-model-invocation"));
+        let agent_only = of("user-invocable: false\n");
+        assert!(agent_only.invocation.model && !agent_only.invocation.user);
+        assert!(!agent_only.text.contains("user-invocable"));
+        let loose = of("user-invocable: \"no\"\n");
+        assert_eq!(loose.invocation, Invocation::default());
+        assert!(
+            loose.text.contains("- `user-invocable`: no"),
+            "{}",
+            loose.text
+        );
+        let plain = of("");
+        assert_eq!(plain.invocation, Invocation::default());
     }
 
     /// No name and no description: the directory names it and the body's
@@ -747,7 +1079,8 @@ mod tests {
                 content,
                 false,
             )
-            .unwrap(),
+            .unwrap()
+            .text,
         );
         assert_eq!(doc.descriptor.name, "notes");
         assert_eq!(doc.descriptor.description, "First line of text.");
@@ -761,7 +1094,9 @@ mod tests {
     fn an_engine_skill_is_copied_as_written() {
         let content =
             "---\nname: review\ndescription: |\n  two\n  lines\nmyteam.owner: me\n---\nBody.\n";
-        let text = convert("review", Path::new("/s/review"), content, true).unwrap();
+        let text = convert("review", Path::new("/s/review"), content, true)
+            .unwrap()
+            .text;
         assert!(
             text.starts_with("---\nname: review\ndescription: |\n  two\n  lines\nmyteam.owner: me\n---\n\nBody.\n\n(This skill's own files are in `/s/review`"),
             "{text}"
@@ -778,7 +1113,9 @@ mod tests {
         let content = "---\nname: lint\ndescription: Lint it.\nlicense: MIT\nrequires_capabilities: [\"Not A Capability!\"]\nmetadata:\n  nested:\n    deep: value\nteam.owner: me\nteam.rules: [a, b]\n---\nBody.\n";
         let doc = parsed(
             "lint",
-            &convert("lint", Path::new("/s/lint"), content, false).unwrap(),
+            &convert("lint", Path::new("/s/lint"), content, false)
+                .unwrap()
+                .text,
         );
         assert!(doc.descriptor.capability_requirements.is_empty());
         assert!(doc.descriptor.metadata.is_empty());
@@ -855,7 +1192,9 @@ mod tests {
         content.push_str(&"line of the body\n".repeat(3_000));
         let doc = parsed(
             "big",
-            &convert("big", Path::new("/s/big"), &content, true).unwrap(),
+            &convert("big", Path::new("/s/big"), &content, true)
+                .unwrap()
+                .text,
         );
         let body = &doc.body;
         let section_end = body.find("line of the body").unwrap();
@@ -884,32 +1223,77 @@ mod tests {
             std::fs::create_dir_all(source.join(name)).unwrap();
             std::fs::write(source.join(name).join(SKILL_FILE), text).unwrap();
         };
+        let user_target = root.join(USER_ONLY_DIR).join("src");
+        let pass = || {
+            sync(
+                &read_skills(&source, &|_| false),
+                &root,
+                &target,
+                &user_target,
+            )
+        };
         write("one", "---\ndescription: first\n---\nbody\n");
         write("two", "---\ndescription: second\n---\nbody\n");
+        write(
+            "mine",
+            "---\ndescription: mine\ndisable-model-invocation: true\n---\nbody\n",
+        );
         write("Bad_Name", "---\ndescription: d\n---\nbody\n");
-        let left = sync(&source, &root, &target, &[]);
-        assert_eq!(left.len(), 1);
-        assert_eq!(left[0].name, "Bad_Name");
+        let synced = pass();
+        assert_eq!(synced.left.len(), 1);
+        assert_eq!(synced.left[0].name, "Bad_Name");
+        assert_eq!(synced.kept.len(), 3);
         let copy = target.join("one").join(SKILL_FILE);
         assert!(std::fs::read_to_string(&copy).unwrap().contains("first"));
+        // Only the user may start `mine`: its copy is where no repository
+        // reads.
+        assert!(!target.join("mine").exists());
+        assert!(user_target.join("mine").join(SKILL_FILE).is_file());
         let modified = std::fs::metadata(&copy).unwrap().modified().unwrap();
         std::fs::write(target.join("one").join("stray"), "x").unwrap();
         // Unchanged: not rewritten; a stray file goes.
-        sync(&source, &root, &target, &[]);
+        pass();
         assert_eq!(
             std::fs::metadata(&copy).unwrap().modified().unwrap(),
             modified
         );
         assert!(!target.join("one").join("stray").exists());
-        // Edited and removed.
+        // Edited and removed; `mine` may be started by the agent now.
         write("one", "---\ndescription: edited\n---\nbody\n");
+        write("mine", "---\ndescription: mine\n---\nbody\n");
         std::fs::remove_dir_all(source.join("two")).unwrap();
-        sync(&source, &root, &target, &[]);
+        pass();
         assert!(std::fs::read_to_string(&copy).unwrap().contains("edited"));
         assert!(!target.join("two").exists());
+        assert!(target.join("mine").exists());
+        assert!(!user_target.join("mine").exists());
         // A source no longer mirrored is pruned.
         prune(&root, &[]);
         assert!(!target.exists());
+        assert!(!user_target.exists());
+    }
+
+    /// The digest changes with a skill's text, a skill added or removed,
+    /// and is the same for the same reads.
+    #[test]
+    fn the_digest_follows_every_skill_text() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("skills");
+        let write = |name: &str, text: &str| {
+            std::fs::create_dir_all(dir.join(name)).unwrap();
+            std::fs::write(dir.join(name).join(SKILL_FILE), text).unwrap();
+        };
+        write("one", "---\ndescription: a\n---\nbody\n");
+        let read = || digest(&read_skills(&dir, &|_| false));
+        let first = read();
+        assert_eq!(read(), first);
+        write("one", "---\ndescription: b\n---\nbody\n");
+        let edited = read();
+        assert_ne!(edited, first);
+        write("two", "---\ndescription: b\n---\nbody\n");
+        assert_ne!(read(), edited);
+        std::fs::remove_dir_all(dir.join("two")).unwrap();
+        assert_eq!(read(), edited);
     }
 
     /// The left-out line names at most three, bounded.

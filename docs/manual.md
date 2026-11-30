@@ -1338,6 +1338,7 @@ says when a change made while the daemon runs applies.
 | `agent.web_fetch`: The `web_fetch` tool (one reviewed HTTP GET of a web page or text document, run by the daemon): `false` builds every conversation and helper started from then on, and a resumed one at its next build, without it; `true` offers it, except where `--confinement strict` denies the shell the network. No effect on web search (`agent.web_search`). | `true` or `false` | true | may only set `false` | from the next conversation | — |
 | `instructions.files`: Files whose text every new conversation and every fresh helper gets in its system prompt, each as an `# Instructions (from <path>)` section after your own AGENTS.md (each capped at 32 KiB, as AGENTS.md is); a file missing or empty is skipped with a warning at start. For a wrapper that tells the agents about the environment it starts rkat-tui in. | a list of absolute file paths, `~` expanded (`["~/notes.md"]`; `/set` also takes `a, b`); the user's, the workspace's and the command line's lists add up | none | may not set it | from the next conversation | — |
 | `skills.directories`: More skill directories, read after your own `<config-dir>/skills/` and before the realm config's repositories and the project's `.rkat/skills/`; on a name two of your directories share, the first one's skill is the one listed, and a project skill never stands in for one of yours. A directory that does not exist is skipped with a warning at start. For a wrapper that keeps its skills outside the config directory. | a list of absolute directory paths, `~` expanded (`["~/skills"]`; `/set` also takes `a, b`); the user's, the workspace's and the command line's lists add up | none | may not set it | from the next conversation | — |
+| `skills.claude_project`: Read a project's `.claude/skills` (skills written for Claude Code) as project skills, converted as your Claude skills are, beside its `.rkat/skills`: each of your skill directories, and `.rkat/skills`, win a name it shares. Only while you trust the directory as it is (`/trust` shows its skills; `--trust-project` for one run); a skill changed since is not read until you trust it again. | `true` or `false` | false | may not set it | from the next conversation | — |
 | `shell.user_timeout_secs`: How long a `!` command may run, in seconds. | a whole number from 1 | 120 | may only lower it | at the next start | — |
 | `search.budget_secs`: How long one `glob` or `grep` may run before it answers with what it found, in seconds. | a whole number from 1 | 10 | may only lower it | at the next start | — |
 | `search.max_entries`: How many files and directories one `glob` or `grep` may examine. | a whole number from 1 | 500000 | may only lower it | at the next start | — |
@@ -1956,6 +1957,20 @@ Skills come from, in this order:
    directory's source, used in its place in this order.
 4. **The project's** `<workspace>/.rkat/skills/`, read whenever it exists.
    A skill is text, not code, so `/trust` does not cover it.
+5. **The project's `.claude/skills/`**, only with `skills.claude_project =
+   true` in your own `tui.toml` (or `--set`; a project's `.rkat/tui.toml`
+   cannot set it) and only while you trust it as it is: `/trust` lists
+   its skills by name with the other project inputs and records their
+   digest (`--trust-project`: for one run), and a skill added or changed
+   since is not read until you trust it again; in an untrusted workspace
+   a start notice says so. Its skills are converted as your Claude
+   skills are (below) and listed as `project-claude`. On a name it
+   shares, each of your directories wins over it, and so does the
+   project's `.rkat/skills/`. While the setting is on, an entry of
+   `skills.directories` that is that directory, lies inside it or holds
+   it is not read as yours (it stays the project's). The agent can write
+   it, as it can `.rkat/skills/`: a skill it edits there is untrusted
+   until you trust it again.
 
 On a name several of your directories (1. and 2.) share, only the first
 one's skill is listed, and a request for another one's copy gets it. A
@@ -1996,15 +2011,23 @@ frontmatter Meerkat accepts is copied as written. In any other, `name`
 may be missing or differ (the directory's name is the skill's), the
 description may span lines (it becomes one line, with `when_to_use`
 appended), and a description that is missing is taken from the body's
-first line of text. Every other key (`allowed-tools`, `model`,
-`context`, `argument-hint`, `disable-model-invocation`, `license`, ...)
+first line of text. Three keys act: `disable-model-invocation: true`
+keeps the skill out of the agent's list (its copy lies where no skill
+source reads it, so the agent never chooses it; you call it as
+`/name`, and `skill_read` then opens it by its name); `user-invocable:
+false` keeps it from your slash calls and the `/` menu; `context: fork`
+puts an instruction ahead of the body: the agent starts a forked helper
+with `assign` (`context` "fork") to carry the skill out and gives you
+its result, and a helper that cannot start one carries it out itself
+(`agent: <type>` has no equivalent and stays a setting). Every other key
+(`allowed-tools`, `model`, `agent`, `argument-hint`, `license`, ...)
 has no effect: it is written into the skill's text, ahead of its body,
 as the author's settings for another harness, which the agent follows as
-far as its own tools allow. `$ARGUMENTS`, `$1` and `` !`command` `` lines
-are not expanded; the skill's text tells the agent what they meant (the
-arguments are what you asked for; a command it may run itself, under the
-usual approval). `context: fork` and invoking a skill as a slash command
-are not supported. `skill_read` returns only `SKILL.md`; the skill's
+far as its own tools allow (`argument-hint` is also shown in the `/`
+menu). `$ARGUMENTS`, `$1` and `` !`command` `` lines are not expanded;
+the skill's text tells the agent what they meant (the arguments are
+those of your slash call, or what you asked for; a command it may run
+itself, under the usual approval). `skill_read` returns only `SKILL.md`; the skill's
 other files are read with the file tools, from the directory its text
 names. A skill whose directory name is not a skill name (lowercase
 letters, digits and single dashes), whose `SKILL.md` has no frontmatter
@@ -2054,8 +2077,25 @@ allowed without asking in every mode, plan mode included. Meerkat's own
 `browse_skills` and `load_skill` are not offered.
 
 `/context` shows your skills directory, those of `skills.directories` in
-order, and the project's, how many valid skills each holds, and whether
-the list names them all.
+order, and the project's (its `.claude/skills` too while it is read),
+how many valid skills each holds, and whether the list names them all.
+
+**Calling a skill.** `/name arguments` calls the skill `name` with those
+arguments, as in Claude Code: when `name` is no built-in command and
+the agent lists a skill of it (any source: yours, `skills.directories`,
+the realm config's repositories, the project's, Meerkat's own), the line
+is sent as one message that says it is a skill call, names the skill
+(and its source when two share the name; the one that wins it, yours
+first), tells the agent to open it with `skill_read` and follow it, and
+gives your arguments verbatim. The transcript shows what you typed.
+Typed while the agent works, it is queued and delivered at the next
+step as any message. A built-in command always wins: a skill named like
+one (`help`, `model`, …) is called by asking the agent for it. A skill
+whose author set `user-invocable: false` is refused with a notice; a
+`/name` that is neither a command nor a skill is an unknown command, as
+before. The skills are looked up when the line is sent, so one added a
+moment ago counts. The `/` menu lists the skills after the commands,
+marked `skill:` with their description and `argument-hint`.
 
 ## Keys and commands
 
@@ -2073,6 +2113,8 @@ command that sets something (or after its subcommand) writes your own
 `tui.toml` (every workspace) instead of the workspace's; anywhere else
 it is part of the text. A command that takes no argument (`/help`,
 `/quit`, `/clear`, …) refuses one. `//` at the start of a prompt sends a literal `/`.
+`/<skill name> [arguments]` calls a skill the agent lists ([Calling a
+skill](#skills)); `/help` says so in one line.
 
 | Command | What it does |
 |---|---|

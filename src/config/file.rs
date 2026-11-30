@@ -187,6 +187,10 @@ pub struct SkillsSection {
     /// `skills.directories`: each layer's list adds to the lower ones'.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub directories: Option<Vec<SkillDirectoryPath>>,
+    /// `skills.claude_project`: read a trusted project's `.claude/skills`
+    /// as project skills.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_project: Option<bool>,
 }
 
 /// The list setting a [`ListedPath`] is an entry of.

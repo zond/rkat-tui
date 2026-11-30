@@ -63,6 +63,10 @@ pub fn blocks_from_messages(messages: &[Message]) -> Vec<Block> {
             _ => {}
         }
     }
+    // A skill call shows what was typed, as live.
+    for block in &mut blocks {
+        super::typed_form(block);
+    }
     blocks
 }
 

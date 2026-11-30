@@ -72,7 +72,7 @@ official tables name, then niche features.
 | 55 | `/export` | `/export [file]` | `/export [file]` | same |
 | 56 | `/diff` | `/diff`: review working-tree changes | none | missing |
 | 57 | `/review`, `/security-review` | bundled skills | none | missing |
-| 58 | Custom commands / skills | `.claude/commands/*.md`, `.claude/skills/*/SKILL.md` as `/name` | skills in `~/.rkat/tui/skills/` and the project's `.rkat/skills/`, read by the agent with `skill_read` ([Skills](manual.md#skills)) | partial (no user slash commands) |
+| 58 | Custom commands / skills | `.claude/commands/*.md`, `.claude/skills/*/SKILL.md` as `/name` | skills in `~/.rkat/tui/skills/`, `skills.directories` (Claude's format converted) and the project's `.rkat/skills/` (its `.claude/skills/` with `skills.claude_project`, trusted), read by the agent with `skill_read`; `/name args` calls one, listed in the `/` menu; `disable-model-invocation`, `user-invocable` and `context: fork` act ([Skills](manual.md#skills)) | partial (no `.claude/commands/`; `!`-commands and `$ARGUMENTS` are not expanded, the agent is told what they meant) |
 | 59 | `/add-dir`, `/cd` | `/add-dir <path>` | `--confinement-read`/`--confinement-write` or `[confinement]` in `tui.toml` ([More directories](manual.md#more-directories)) | partial (no command) |
 | 60 | `/branch`, `/fork`, `/rename` | branch or fork the conversation; name the session | none for you; the agent can fork itself into a helper with `assign` | missing |
 | 61 | `/btw` side question | `/btw [q]` | `/btw <question>`: a side answer the agent never sees, also while it works ([A side question](manual.md#a-side-question-btw)) | same |

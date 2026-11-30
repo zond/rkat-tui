@@ -776,6 +776,27 @@ impl Runner {
         });
     }
 
+    /// The skills a slash call can name (`rkat/skills`), for the UI's `/`
+    /// menu or a skill call ([`Msg::Skills`]; unattached, why not).
+    pub(super) fn list_skills(&self, generation: u64) {
+        let link = self.conn.link().map(|link| Arc::clone(&link.connection));
+        let ui_tx = self.ui_tx.clone();
+        let unattached = self.unattached();
+        tokio::spawn(async move {
+            let skills = match link {
+                Some(connection) => bounded(
+                    CALL_TIMEOUT,
+                    remote::call::<protocol::method::Skills>(&connection, &protocol::Empty {}),
+                )
+                .await
+                .map(|list| list.skills)
+                .map_err(|err| err.to_string()),
+                None => Err(unattached),
+            };
+            let _ = ui_tx.send(Msg::Skills { generation, skills });
+        });
+    }
+
     /// A compaction of the conversation completed: read the summary it left
     /// from the conversation's committed messages (`rkat/transcript`; the
     /// engine's event carries only the figures, and publishes it once the

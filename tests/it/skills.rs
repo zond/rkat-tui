@@ -658,3 +658,142 @@ async fn context_names_the_skills_directories() {
     );
     rig.quit().await;
 }
+
+/// The skills a slash call can name, as the client asks for them.
+async fn callable(rig: &mut Attached) -> Vec<rkat_tui::bootstrap::skills::CallableSkill> {
+    rig.send(Effect::ListSkills { generation: 7 });
+    match rig
+        .wait_for(|msg| matches!(msg, Msg::Skills { generation: 7, .. }))
+        .await
+    {
+        Msg::Skills { skills, .. } => skills.unwrap(),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A slash call of a listed Claude-style skill only the user may start
+/// (`disable-model-invocation: true`): the client's listing names it with
+/// its hint, the agent's inventory does not, and the call's message
+/// reaches the model as the user's, naming the skill and carrying the
+/// arguments verbatim; `skill_read` opens it from its copy.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_slash_call_of_a_listed_claude_skill_reaches_the_model() {
+    use rkat_tui::ui::skill_call::{Resolved, resolve};
+    let ws = Workspace::new();
+    let listed = ws.sibling("claude-skills");
+    let dir = listed.join("release-notes");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("SKILL.md"),
+        "---\ndescription: Write the release notes.\ndisable-model-invocation: true\nargument-hint: <version>\n---\n\nWrite the notes for $ARGUMENTS.\n",
+    )
+    .unwrap();
+    let set = format!("skills.directories=[{:?}]", listed.display().to_string());
+    let llm = ScriptedLlmClient::new(vec![
+        read("r1", json!({"name": "release-notes"})),
+        Step::Text("written"),
+    ]);
+    let mut rig = Attached::start_with(&ws.root, &llm, Setup::args(&["--set", &set])).await;
+    let skills = callable(&mut rig).await;
+    let notes = skills
+        .iter()
+        .find(|skill| skill.name == "release-notes")
+        .unwrap();
+    assert_eq!(notes.source, listed.display().to_string());
+    assert!(!notes.invocation.model && notes.invocation.user);
+    assert_eq!(notes.invocation.argument_hint.as_deref(), Some("<version>"));
+    let Resolved::Call(message) = resolve(&skills, "release-notes", "2.1 and 2.1.1") else {
+        panic!("a skill call");
+    };
+    rig.send(Effect::StartTurn(message.clone()));
+    assert_eq!(rig.turn_finished().await.unwrap().text, "written");
+    let recorded = llm.recorded();
+    let user = recorded[0].user();
+    assert!(user.contains(&message), "{user}");
+    assert!(
+        user.contains("The user called the skill `release-notes` as a slash command"),
+        "{user}"
+    );
+    assert!(user.contains("---\n2.1 and 2.1.1\n---"), "{user}");
+    assert!(!recorded[0].system().contains("release-notes"));
+    let body = common::tool_text(&recorded[1].messages, "r1");
+    assert!(body.contains("Write the notes for $ARGUMENTS."), "{body}");
+    assert!(
+        body.contains(
+            "when the user called it as a slash command, they are the arguments its message gives"
+        ),
+        "{body}"
+    );
+    rig.quit().await;
+}
+
+/// `skills.claude_project` on: a trusted workspace (`--trust-project`)
+/// lists and reads a Claude-style skill of its `.claude/skills` as a
+/// project skill; the same workspace untrusted does not list it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_trusted_projects_claude_skills_are_listed_and_read() {
+    use rkat_tui::bootstrap::skills::{CLAUDE_PROJECT_SOURCE_NAME, claude_project_source};
+    let ws = Workspace::new();
+    let dir = ws.root.join(".claude/skills/changelog");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("SKILL.md"),
+        "---\ndescription: Keep the changelog.\nallowed-tools: Read\n---\n\nAdd a CLAUDE-PROJECT-LINE.\n",
+    )
+    .unwrap();
+    let on = "skills.claude_project=true";
+    // The daemon's workspace as its scope resolves it.
+    let context_root = rkat_tui::bootstrap::resolve_scope(&common::args_for(&ws.root))
+        .unwrap()
+        .context_root;
+    let entry = format!(
+        "<skill source_uuid=\"{}\" skill_name=\"changelog\">",
+        claude_project_source(&context_root)
+    );
+    let llm = ScriptedLlmClient::new(vec![
+        read("r1", json!({"name": "changelog"})),
+        Step::Text("read"),
+    ]);
+    let mut rig = Attached::start_with(
+        &ws.root,
+        &llm,
+        Setup::args(&["--set", on, "--trust-project"]),
+    )
+    .await;
+    rig.send(Effect::StartTurn("the changelog".into()));
+    assert_eq!(rig.turn_finished().await.unwrap().text, "read");
+    let recorded = llm.recorded();
+    assert!(
+        recorded[0].system().contains(&entry),
+        "{}",
+        recorded[0].system()
+    );
+    let body = common::tool_text(&recorded[1].messages, "r1");
+    assert!(
+        body.starts_with(&format!(
+            "skill `changelog` [{CLAUDE_PROJECT_SOURCE_NAME}]: Keep the changelog."
+        )),
+        "{body}"
+    );
+    assert!(body.contains("CLAUDE-PROJECT-LINE"), "{body}");
+    assert!(body.contains("- `allowed-tools`: Read"), "{body}");
+    rig.quit().await;
+
+    // The same workspace untrusted: a fresh one with the same files (the
+    // first one's conversation, resumed, would keep its prompt).
+    let untrusted = Workspace::new();
+    common::copy_tree(&ws.root.join(".claude"), &untrusted.root.join(".claude"));
+    let llm = ScriptedLlmClient::new(vec![Step::Text("ok")]);
+    let mut rig = Attached::start_with(&untrusted.root, &llm, Setup::args(&["--set", on])).await;
+    rig.send(Effect::StartTurn("hi".into()));
+    let _ = rig.turn_finished().await;
+    let system = llm.recorded()[0].system();
+    assert!(!system.contains("changelog"), "{system}");
+    assert!(
+        rig.notices()
+            .contains("skills.claude_project reads it only while you trust it"),
+        "{}",
+        rig.notices()
+    );
+    rig.quit().await;
+}

@@ -121,6 +121,7 @@ fn typed_value(key: &str, layered: &Layered) -> Option<Value> {
         }
         "agent.web_search" => to(Value::Boolean(web_search_in_force(&layered.layers))),
         "agent.web_fetch" => to(Value::Boolean(web_fetch_in_force(&layered.layers))),
+        "skills.claude_project" => to(Value::Boolean(claude_project_in_force(&layered.layers))),
         // Read where they apply, expanded (the samples are absolute).
         "instructions.files" | "skills.directories" => {
             let files = if key == "instructions.files" {

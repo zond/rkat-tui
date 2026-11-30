@@ -59,6 +59,13 @@ pub trait SkillHost: Send + Sync {
     /// A message for the model (the config could not be read, the runtime
     /// not built).
     async fn runtime(&self) -> Result<Option<Arc<SkillRuntime>>, String>;
+
+    /// The skills only the user may start (`disable-model-invocation`)
+    /// that won their names, as the last [`Self::runtime`] made them: not
+    /// in the runtime, opened by name only (`crate::bootstrap::skills::mirror`).
+    fn user_only(&self) -> Vec<crate::bootstrap::skills::mirror::Mirrored> {
+        Vec::new()
+    }
 }
 
 /// Run `work` over `host`'s runtime on a blocking thread: the engine's
@@ -192,8 +199,46 @@ fn capped(body: &str) -> String {
     )
 }
 
-/// One call: the listing, or the skill `name` (of `source`).
-async fn read(runtime: Option<Arc<SkillRuntime>>, args: ReadArgs) -> Result<String, String> {
+/// The skill only the user may start named `name` (of `source`), from
+/// its copy: what a slash call opens.
+fn user_only_skill(
+    user_only: &[crate::bootstrap::skills::mirror::Mirrored],
+    name: &str,
+    source: Option<&str>,
+) -> Option<Result<String, String>> {
+    let skill = user_only.iter().find(|skill| {
+        skill.key.skill_name.as_str() == name
+            && source.is_none_or(|source| {
+                skill.source_name == source || skill.key.source_uuid.to_string() == source
+            })
+    })?;
+    let text = std::fs::read_to_string(&skill.copy)
+        .map_err(|err| format!("skill `{name}` could not be read: {err}"));
+    Some(text.and_then(|text| {
+        let document = meerkat_skills::parser::parse_skill_md(
+            skill.key.clone(),
+            meerkat_core::skills::SkillScope::User,
+            &text,
+            Some(name),
+        )
+        .map_err(|err| format!("skill `{name}` could not be read: {err}"))?;
+        Ok(format!(
+            "skill `{name}` [{}]: {}\n\n{}",
+            skill.source_name,
+            skill.description.trim(),
+            capped(document.body.trim_start())
+        ))
+    }))
+}
+
+/// One call: the listing, or the skill `name` (of `source`); a skill only
+/// the user may start (`user_only`) is opened by its name when no skill
+/// of the inventory answers it, and never listed.
+async fn read(
+    runtime: Option<Arc<SkillRuntime>>,
+    user_only: &[crate::bootstrap::skills::mirror::Mirrored],
+    args: ReadArgs,
+) -> Result<String, String> {
     let Some(runtime) = runtime else {
         return Err("skills are off ([skills] enabled = false in the realm config)".to_string());
     };
@@ -207,6 +252,11 @@ async fn read(runtime: Option<Arc<SkillRuntime>>, args: ReadArgs) -> Result<Stri
         .collect();
     if let Some(source) = &args.source {
         found.retain(|s| source_of(s) == *source || s.key.source_uuid.to_string() == *source);
+    }
+    if found.is_empty()
+        && let Some(read) = user_only_skill(user_only, &name, args.source.as_deref())
+    {
+        return read;
     }
     let skill = match found.as_slice() {
         [one] => *one,
@@ -311,7 +361,13 @@ impl AgentToolDispatcher for SkillToolDispatcher {
                     "{err}; a valid call looks like {READ_EXAMPLE} (or {{}} to list the skills)"
                 ),
             })?;
-        let outcome = with_runtime(&self.host, move |runtime| read(runtime, args)).await;
+        let host = Arc::clone(&self.host);
+        let outcome = with_runtime(&self.host, move |runtime| async move {
+            // After the runtime's read, which made them.
+            let user_only = host.user_only();
+            read(runtime, &user_only, args).await
+        })
+        .await;
         let id = call.id.to_string();
         let result = match outcome {
             Ok(text) => ToolResult::new(id, text, false),
@@ -414,6 +470,73 @@ mod tests {
         let (text, error) = call(&d, json!({"name": "deploy", "source": "user"})).await;
         assert!(error);
         assert!(text.contains("in source `user`"), "{text}");
+    }
+
+    /// [`Host`] with skills only the user may start.
+    struct WithUserOnly {
+        host: Host,
+        user_only: Vec<crate::bootstrap::skills::mirror::Mirrored>,
+    }
+
+    #[async_trait]
+    impl SkillHost for WithUserOnly {
+        async fn runtime(&self) -> Result<Option<Arc<SkillRuntime>>, String> {
+            self.host.runtime().await
+        }
+
+        fn user_only(&self) -> Vec<crate::bootstrap::skills::mirror::Mirrored> {
+            self.user_only.clone()
+        }
+    }
+
+    /// A skill only the user may start is opened by its name (a slash
+    /// call names it), never listed; a skill of the inventory of the same
+    /// name answers the name alone, `source` picks the user-only one.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_user_only_skill_opens_by_name_and_is_never_listed() {
+        use crate::bootstrap::skills::mirror::{Invocation, Mirrored};
+        use meerkat_core::skills::{SkillKey, SkillName, SourceUuid};
+        let tmp = tempfile::tempdir().unwrap();
+        let copies = tmp.path().join("user-only");
+        skill(&copies, "deploy", "Ship it.", "Run the release.\n");
+        skill(&copies, "lint", "Mine.", "My lint.\n");
+        skill(
+            &tmp.path().join(".rkat/skills"),
+            "lint",
+            "Project lint.",
+            "Project body.\n",
+        );
+        let mirrored = |name: &str, description: &str| Mirrored {
+            key: SkillKey::new(SourceUuid::builtin(), SkillName::parse(name).unwrap()),
+            source_name: "user".into(),
+            description: description.into(),
+            invocation: Invocation {
+                model: false,
+                user: true,
+                argument_hint: None,
+            },
+            copy: copies.join(name).join("SKILL.md"),
+            project: false,
+        };
+        let d = SkillToolDispatcher::new(Arc::new(WithUserOnly {
+            host: Host {
+                config: Config::default(),
+                context: tmp.path().to_path_buf(),
+            },
+            user_only: vec![mirrored("deploy", "Ship it."), mirrored("lint", "Mine.")],
+        }));
+        let (text, error) = call(&d, json!({"name": "deploy"})).await;
+        assert!(!error, "{text}");
+        assert!(
+            text.starts_with("skill `deploy` [user]: Ship it.\n\nRun the release."),
+            "{text}"
+        );
+        let (text, _) = call(&d, json!({})).await;
+        assert!(!text.contains("deploy"), "{text}");
+        let (text, _) = call(&d, json!({"name": "lint"})).await;
+        assert!(text.contains("Project body."), "{text}");
+        let (text, _) = call(&d, json!({"name": "lint", "source": "user"})).await;
+        assert!(text.contains("My lint."), "{text}");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

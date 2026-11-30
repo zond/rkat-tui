@@ -33,8 +33,21 @@ impl App {
         }
         let raw = self.input.take();
         self.submitted.push(raw.clone());
+        self.submit_line(raw, now, fx);
+    }
+
+    /// One sent line: a command, a skill call, a `!` command, a `#` note
+    /// or a message. While a skill call is looked up it waits.
+    pub(super) fn submit_line(&mut self, raw: String, now: Instant, fx: &mut Vec<Effect>) {
+        if self.waits_for_skill_call(&raw) {
+            return;
+        }
         match commands::parse(&raw) {
             Some(Ok(cmd)) => self.run_command(cmd, now, fx),
+            Some(Err(commands::CommandError::Unknown(name))) => {
+                let args = commands::arguments(&raw).to_string();
+                self.call_skill(name, args, fx);
+            }
             Some(Err(err)) => {
                 self.transcript
                     .push_notice(NoticeLevel::Warn, err.to_string());
@@ -55,18 +68,25 @@ impl App {
                         .or_else(|| commands::unescape_bang(&raw))
                         .unwrap_or(raw),
                 };
-                if self.has_held_command() {
-                    // A command waits for the turn's end: the message goes
-                    // after it.
-                    self.hold(prompt);
-                } else if self.turn.is_running() {
-                    self.enqueue(prompt, fx);
-                } else if self.shell_busy() || self.compaction.run_going() {
-                    self.hold(prompt);
-                } else {
-                    self.start_turn(prompt, now, fx);
-                }
+                self.send_prompt(prompt, now, fx);
             }
+        }
+    }
+
+    /// A message as typed messages go: after a command held for the
+    /// turn's end, steered into a running turn, held while a `!` command
+    /// or a compaction's run goes, else a turn of its own.
+    pub(super) fn send_prompt(&mut self, prompt: String, now: Instant, fx: &mut Vec<Effect>) {
+        if self.has_held_command() {
+            // A command waits for the turn's end: the message goes
+            // after it.
+            self.hold(prompt);
+        } else if self.turn.is_running() {
+            self.enqueue(prompt, fx);
+        } else if self.shell_busy() || self.compaction.run_going() {
+            self.hold(prompt);
+        } else {
+            self.start_turn(prompt, now, fx);
         }
     }
 
@@ -284,6 +304,12 @@ impl App {
         if texts.is_empty() {
             return;
         }
+        // A skill call comes back as typed: sent again, it is looked up
+        // again.
+        let texts: Vec<String> = texts
+            .into_iter()
+            .map(|text| super::skill_call::typed(&text).unwrap_or(text))
+            .collect();
         let mut text = texts.join("\n");
         let current = self.input.text();
         if !text.is_empty() && !current.is_empty() {

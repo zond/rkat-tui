@@ -5540,3 +5540,108 @@ An idle `rkat-tui-mob` used a whole core, in every release since 0.1.7
   CPU time over 3 s of an idle rig daemon; it fails with the call back).
 - If rkat-tui ever offers WorkGraph flows, the reconciler has to come
   back, with the engine's fix.
+
+## Skills as slash commands, who may start a skill, `context: fork`, a project's `.claude/skills` (2026-11-30)
+
+Slash call. `/name args` that no built-in command takes (`ui::commands`
+always wins) is looked up when sent: the client asks the daemon
+(`rkat/skills`, `SkillCatalog::callable`, read anew through the same
+skill runtime `skill_read` uses), not a list held since attach, so a
+skill added or removed a moment ago is judged as it is. The `/` menu
+needs a list, so it asks once when a command menu opens and drops it
+when the menu closes (the `@` path index's lifecycle); nothing is held
+across conversations. Lines sent while a look-up is under way wait and
+go after it, in order (`ui::skills`). The message
+(`ui::skill_call::message`) starts `[rkat-tui skill call]`, says the
+user called the skill as a slash command, gives the `skill_read`
+arguments (with `source` when two listed skills share the name; the
+list is ordered so the first is the winner: the user's mirrored skills
+in directory order, then the engine's other active skills, then a
+project's `.claude/skills`), and the arguments verbatim between two
+`---` lines. It is sent as any typed message (a turn, or a steer during
+one). The transcript shows the typed form wherever a user or queued
+block is made (`Transcript::push_raw`, `replace_block`): live, queued,
+another client's input, a restored conversation; ↑ takes it back as
+typed. The mirror's `$ARGUMENTS` note now says the arguments are the
+slash call's message's when there is one.
+
+Hiding a skill from the inventory. Meerkat 0.9.19's `inventory_section`
+(`meerkat-skills` `engine.rs`) renders every active entry of
+`list_all_with_provenance`; no descriptor field, filter or config keeps
+one out, and a remap to a key no source hosts marks every copy inactive
+(`composite.rs`,
+`list_all_with_provenance_without_canonical_host_marks_all_copies_inactive`)
+and makes `load` of it `NotFound`. So a skill with
+`disable-model-invocation: true` is copied to
+`<realm>/skills-mirror/user-only/<source>/`, which no repository reads:
+the engine never lists it (inventory, counts, `skill_read`'s listing);
+`skill_read` opens it by name from the mirror's record when no
+inventory skill answers the name (with `source`, also when one does).
+It still wins its name under the first-wins rules: later holders are
+remapped to its key, which no source hosts, so the engine lists and
+serves none of them. `user-invocable: false` is a flag on the record:
+the menu leaves it out and a slash call is refused with a notice.
+Neither key is repeated as a setting; `argument-hint` stays one and is
+also shown in the menu.
+
+`context: fork` becomes a section ahead of the body
+(`mirror::FORK_HEADING`): call `assign` with `context` "fork", a `name`
+and a `task` naming the skill, report the helper's answer; the helper
+itself, or an agent with no `assign` (a helper at `[helpers] max_depth`
+has the nesting tools denied, `mobs::customizer::NESTING_TOOLS`) or a
+refused call, carries it out. No engine path: the fork is an ordinary
+`assign` call through the gate. `context` leaves the settings list;
+`agent:` stays a setting.
+
+A project's `.claude/skills` (`skills.claude_project`, user layers
+only; a project's `[skills]` is ignored with its notice). Project trust
+is per-content digest of the project inputs (`bootstrap::project_trust`:
+`.rkat/mcp.toml`, `.rkat/config.toml`); `.rkat/skills`, `AGENTS.md` and
+`.rkat/tui.toml` are not gated by it. The new input follows the inputs'
+rule: `/trust` shows the directory with each skill by name and records
+`mirror::digest` (name and `SKILL.md` of each skill, in order) under the
+key `.claude/skills` of the trust record; each read of the realm config
+digests the skills it read and converts exactly those bytes; a
+different digest is untrusted (`changed`, a start notice says how to
+trust it); `--trust-project` trusts it for the run; a symlinked
+`.claude` or `.claude/skills` never. Rank: its repository goes last,
+after the realm config's (project text below the user's configuration),
+and the engine reads `.rkat/skills` after every repository; so a name
+`.rkat/skills` holds is remapped from `.claude/skills` to it, and a name
+one of the user's directories holds to the user's (both with lineage
+edges, as for the user's directories). Its source id is a v5 uuid of the
+path in a namespace of its own (`claude_project_source`), never equal to
+`listed_source` of the same path. When the user also lists that
+directory (or one inside it or holding it) in `skills.directories`
+while the setting is on, the listing is skipped with a notice
+(`claude_overlap`, as `project_overlap` for `.rkat/skills`): the project
+reading wins, so project text never ranks as the user's unless the user
+turns the setting off. Findings on what the user's directories got and
+project text must not: (1) reach: moot, the directory is in the
+workspace; (2) slash call: a project skill could already be opened
+through the agent; the call list puts it after every other source and
+built-in commands are never looked up, so it shadows neither a command
+nor a user's skill (`complete::tests::skills_follow_the_commands_in_the_menu`,
+`a_trusted_projects_claude_skills_rank_below_the_users_and_rkat_skills`);
+(3) the fork text is text the agent may follow; `assign` is reviewed as
+any call and the helper gets the helpers' tool policy, nothing more;
+(4) the invocation keys only narrow who starts a skill; (5) the
+classifier's transcript holds the user's typed words and tool calls,
+never tool output (`approval::engine::ApprovalEngine::seed_transcript`,
+`approval::transcript::tests::seed_takes_only_user_text_and_tool_calls`),
+so a skill's body reaches it as nothing the user said, and a command a
+skill names is judged as any other; a slash call's message is the
+user's words only in naming the skill and its arguments.
+
+Not done (report only): converting `.rkat/skills` itself through the
+mirror.
+
+Tests: `bootstrap::skills::mirror::tests::{a_fork_skill_tells_the_agent_to_assign_a_forked_helper, who_may_start_a_skill_is_read_from_its_frontmatter, sync_writes_changes_and_removes_what_is_gone, the_digest_follows_every_skill_text}`,
+`bootstrap::skills::tests::{a_user_only_skill_stays_out_of_the_inventory_and_wins_its_name, a_trusted_projects_claude_skills_rank_below_the_users_and_rkat_skills, a_listed_claude_project_directory_is_the_projects_while_the_setting_reads_it}`,
+`bootstrap::project_trust::tests::{the_projects_claude_skills_are_read_only_as_trusted, a_symlinked_claude_skills_is_never_trusted}`,
+`tools::skill::tests::a_user_only_skill_opens_by_name_and_is_never_listed`,
+`ui::skill_call::tests::the_message_reads_back_as_typed`,
+`ui::complete::tests::skills_follow_the_commands_in_the_menu`,
+`ui::tests::skills::*`, and on the rig
+`skills::a_slash_call_of_a_listed_claude_skill_reaches_the_model`,
+`skills::a_trusted_projects_claude_skills_are_listed_and_read`.

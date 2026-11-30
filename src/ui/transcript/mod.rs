@@ -1265,7 +1265,8 @@ impl Transcript {
 
     /// Replace a block in place (keeps transcript order). Returns whether `id`
     /// existed.
-    pub fn replace_block(&mut self, id: BlockId, block: Block) -> bool {
+    pub fn replace_block(&mut self, id: BlockId, mut block: Block) -> bool {
+        typed_form(&mut block);
         match self.block_mut(id) {
             Some(slot) => {
                 *slot = block;
@@ -1941,6 +1942,7 @@ impl Transcript {
     }
 
     fn push_raw(&mut self, mut block: Block) -> BlockId {
+        typed_form(&mut block);
         // With the detail on (Ctrl-O), a foldable block arrives shown.
         if self.detail
             && let Some(collapsed) = block.collapsed_mut()
@@ -2421,6 +2423,17 @@ pub fn composed_input(text: &str) -> Option<&'static str> {
         Some("compacted")
     } else {
         None
+    }
+}
+
+/// A user block, or a queued one, whose text is a skill call's message
+/// (`crate::ui::skill_call`) shows what the user typed (`/name args`), as
+/// live, queued, from another client and restored alike.
+pub(super) fn typed_form(block: &mut Block) {
+    if let Block::User { text } | Block::Queued { text, .. } = block
+        && let Some(typed) = crate::ui::skill_call::typed(text)
+    {
+        *text = typed;
     }
 }
 

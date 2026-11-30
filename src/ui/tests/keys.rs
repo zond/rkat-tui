@@ -391,7 +391,8 @@ fn esc_closes_the_slash_menu_until_the_word_changes() {
     type_str(&mut app, "p");
     assert_eq!(menu_rows(&app), ["/copy"]);
     app.update(key(KeyCode::Esc));
-    app.update(key(KeyCode::Enter));
+    let fx = app.update(key(KeyCode::Enter));
+    no_skill(&mut app, &fx);
     assert_eq!(app.take_submitted(), ["/cop"]);
     assert_eq!(
         last_notice(&app),

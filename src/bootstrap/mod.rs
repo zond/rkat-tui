@@ -468,9 +468,16 @@ pub async fn assemble(
         &crate::config::registry::CHECKPOINT_STEPS,
         &layered.layers,
     ));
+    project_inputs.set_claude_skills(crate::config::registry::claude_project_in_force(
+        &layered.layers,
+    ));
+    let claude = project_inputs
+        .claude_skills_on()
+        .then(|| project_inputs.claude_skills_dir());
     realm_config.set_skill_directories(skills::for_workspace(
         crate::config::registry::skill_directories_in_force(&layered.layers),
         &scope.context_root.join(".rkat").join("skills"),
+        claude.as_deref(),
     ));
     project_endpoints(realm_config.runtime(), endpoints.as_slice()).await?;
     let listed = models
@@ -613,6 +620,16 @@ pub async fn assemble(
         }
     }
     notices.extend(project_inputs.notice(&refused));
+    notices.extend(project_inputs.claude_skills_notice());
+    // A skill of a trusted project `.claude/skills` that is left out is
+    // said as for the user's directories.
+    if realm_config.skills_mirror().project_read().is_some() {
+        let dir = project_inputs.claude_skills_dir();
+        let skills = skills::left_out(&dir);
+        if !skills.is_empty() {
+            notices.push(crate::config::Notice::SkillsLeftOut { path: dir, skills }.to_string());
+        }
+    }
     notices.extend(mcp.notices);
     Ok(Assembled {
         scope,

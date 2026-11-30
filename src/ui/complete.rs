@@ -8,6 +8,7 @@
 //! it for.
 
 use super::commands;
+use crate::bootstrap::skills::CallableSkill;
 use crate::mentions::{self, PathEntry};
 
 /// Rows the menu shows at most (a longer list scrolls with the highlight).
@@ -94,7 +95,13 @@ impl Menu {
     #[must_use]
     pub fn is_complete(&self) -> bool {
         match self.word.kind {
-            CompletionKind::Command => commands::spec(&self.word.text).is_some(),
+            CompletionKind::Command => {
+                commands::spec(&self.word.text).is_some()
+                    || self
+                        .items
+                        .iter()
+                        .any(|item| item.insert.strip_prefix('/') == Some(self.word.text.as_str()))
+            }
             CompletionKind::Path => self.current().is_some_and(|item| {
                 !item.keep_open && item.insert.strip_prefix('@') == Some(self.word.text.as_str())
             }),
@@ -161,10 +168,50 @@ fn command_word(lines: &[String], cursor: (usize, usize)) -> Option<Word> {
     })
 }
 
+/// The prefix of a skill row's description.
+pub const SKILL_MARK: &str = "skill: ";
+
+/// The rows the skills `skills` (the order the first of a name wins) add
+/// after the built-in commands for the prefix `prefix`: each name once,
+/// the first skill of it, never one a built-in command has, nor one only
+/// the agent may start (`user-invocable: false`); `argument-hint` after
+/// the name.
+fn skill_rows(prefix: &str, skills: &[CallableSkill]) -> Vec<Candidate> {
+    let prefix = prefix.to_lowercase();
+    let mut seen: Vec<&str> = Vec::new();
+    let mut rows = Vec::new();
+    for skill in skills {
+        if seen.contains(&skill.name.as_str()) {
+            continue;
+        }
+        seen.push(&skill.name);
+        if !skill.invocation.user
+            || !skill.name.starts_with(&prefix)
+            || commands::spec(&skill.name).is_some()
+        {
+            continue;
+        }
+        rows.push(Candidate {
+            insert: format!("/{}", skill.name),
+            label: match &skill.invocation.argument_hint {
+                Some(hint) => format!("/{} {hint}", skill.name),
+                None => format!("/{}", skill.name),
+            },
+            detail: format!(
+                "{SKILL_MARK}{}",
+                crate::text::truncate_chars(&crate::text::one_line(&skill.description), 200)
+            ),
+            keep_open: false,
+        });
+    }
+    rows
+}
+
 /// The rows a menu offers for `word`; `paths` is the workspace index (see
-/// [`mentions::workspace_paths`]) a path word is matched against.
+/// [`mentions::workspace_paths`]) a path word is matched against, `skills`
+/// the skills a slash call can name (offered after the commands).
 #[must_use]
-pub fn candidates(word: &Word, paths: &[PathEntry]) -> Vec<Candidate> {
+pub fn candidates(word: &Word, paths: &[PathEntry], skills: &[CallableSkill]) -> Vec<Candidate> {
     match word.kind {
         CompletionKind::Path => mentions::match_paths(paths, &word.text, MAX_ROWS)
             .into_iter()
@@ -186,6 +233,7 @@ pub fn candidates(word: &Word, paths: &[PathEntry]) -> Vec<Candidate> {
                 detail: spec.summary.to_string(),
                 keep_open: false,
             })
+            .chain(skill_rows(&word.text, skills))
             .collect(),
     }
 }
@@ -244,7 +292,7 @@ mod tests {
             .map(|path| PathEntry::new(path.into()))
             .collect();
         let word = word_at(&line("@src/"), (0, 5)).unwrap();
-        let mut menu = Menu::open(word.clone(), candidates(&word, &index)).unwrap();
+        let mut menu = Menu::open(word.clone(), candidates(&word, &index, &[])).unwrap();
         let rows: Vec<(&str, bool)> = menu
             .items
             .iter()
@@ -254,7 +302,7 @@ mod tests {
         assert!(!menu.is_complete());
         let typed = word_at(&line("@src/main.rs"), (0, 12)).unwrap();
         assert!(
-            Menu::open(typed.clone(), candidates(&typed, &index))
+            Menu::open(typed.clone(), candidates(&typed, &index, &[]))
                 .unwrap()
                 .is_complete()
         );
@@ -265,7 +313,7 @@ mod tests {
     #[test]
     fn candidates_show_usage_and_summary() {
         let word = word_at(&line("/mode"), (0, 5)).unwrap();
-        let items = candidates(&word, &[]);
+        let items = candidates(&word, &[], &[]);
         assert_eq!(items.len(), 2, "/mode and /model");
         assert_eq!(items[0].insert, "/mode");
         assert_eq!(
@@ -277,13 +325,79 @@ mod tests {
         assert_eq!(items[1].label, "/model [[endpoint:]id | refresh]");
         assert_eq!(items[1].detail, "pick or switch the model");
         let none = word_at(&line("/zz"), (0, 3)).unwrap();
-        assert!(Menu::open(none.clone(), candidates(&none, &[])).is_none());
+        assert!(Menu::open(none.clone(), candidates(&none, &[], &[])).is_none());
+    }
+
+    fn skill(name: &str, source: &str, user: bool, hint: Option<&str>) -> CallableSkill {
+        CallableSkill {
+            name: name.into(),
+            source: source.into(),
+            description: format!("{name} from {source}"),
+            invocation: crate::bootstrap::skills::mirror::Invocation {
+                model: true,
+                user,
+                argument_hint: hint.map(Into::into),
+            },
+        }
+    }
+
+    /// The skills follow the commands, marked, with their hint; a name
+    /// once (the first source's), never a built-in's name, never one only
+    /// the agent may start; a full skill name sends on Enter.
+    #[test]
+    fn skills_follow_the_commands_in_the_menu() {
+        let skills = [
+            skill("pdf-tools", "user", true, Some("[file]")),
+            skill("pdf-tools", "project-claude", true, None),
+            skill("pdf-secret", "user", false, None),
+            skill("help", "project", true, None),
+            skill("review", "user", true, None),
+        ];
+        let word = word_at(&line("/"), (0, 1)).unwrap();
+        let items = candidates(&word, &[], &skills);
+        let skill_rows: Vec<(&str, &str, &str)> = items
+            .iter()
+            .filter(|item| item.detail.starts_with(SKILL_MARK))
+            .map(|item| {
+                (
+                    item.insert.as_str(),
+                    item.label.as_str(),
+                    item.detail.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            skill_rows,
+            [
+                (
+                    "/pdf-tools",
+                    "/pdf-tools [file]",
+                    "skill: pdf-tools from user"
+                ),
+                ("/review", "/review", "skill: review from user"),
+            ]
+        );
+        // After every command.
+        let first_skill = items.iter().position(|i| i.insert == "/pdf-tools").unwrap();
+        assert!(
+            items[..first_skill]
+                .iter()
+                .all(|i| !i.detail.starts_with(SKILL_MARK))
+        );
+        assert_eq!(first_skill, commands::completions("").count());
+        let pdf = word_at(&line("/pdf"), (0, 4)).unwrap();
+        let menu = Menu::open(pdf.clone(), candidates(&pdf, &[], &skills)).unwrap();
+        assert_eq!(menu.items.len(), 1);
+        assert!(!menu.is_complete());
+        let full = word_at(&line("/pdf-tools"), (0, 10)).unwrap();
+        let menu = Menu::open(full.clone(), candidates(&full, &[], &skills)).unwrap();
+        assert!(menu.is_complete());
     }
 
     #[test]
     fn the_highlight_wraps_and_the_window_follows_it() {
         let word = word_at(&line("/"), (0, 1)).unwrap();
-        let mut menu = Menu::open(word.clone(), candidates(&word, &[])).unwrap();
+        let mut menu = Menu::open(word.clone(), candidates(&word, &[], &[])).unwrap();
         let len = menu.items.len();
         assert!(len > MAX_ROWS);
         assert_eq!(menu.window(), (0, MAX_ROWS));
@@ -299,7 +413,7 @@ mod tests {
         assert!(!menu.is_complete());
         let exact = word_at(&line("/help"), (0, 5)).unwrap();
         assert!(
-            Menu::open(exact.clone(), candidates(&exact, &[]))
+            Menu::open(exact.clone(), candidates(&exact, &[], &[]))
                 .unwrap()
                 .is_complete()
         );

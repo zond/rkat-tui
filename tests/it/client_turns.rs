@@ -2538,7 +2538,14 @@ async fn commands_typed_during_a_turn_run_when_it_ends_in_order() {
     // Held: a model switch, an /init taken back, a message after them.
     type_into(&rig, &mut app, "/model anthropic:claude-opus-4-8");
     type_into(&rig, &mut app, "/init");
-    assert!(app.update(Msg::Key(KeyEvent::from(KeyCode::Up))).is_empty());
+    // Taken back, nothing is sent: the `/` menu that opens on `/init`
+    // only asks for the skills it lists after the commands.
+    let fx = app.update(Msg::Key(KeyEvent::from(KeyCode::Up)));
+    assert!(
+        fx.iter()
+            .all(|effect| matches!(effect, rkat_tui::ui::Effect::ListSkills { .. })),
+        "{fx:?}"
+    );
     assert_eq!(app.input.text(), "/init");
     app.input.clear();
     type_into(&rig, &mut app, "on the new model");

@@ -415,6 +415,10 @@ methods! {
     /// prompt's size (read from its history, not sent), and the tool
     /// definitions its model requests carry, by family.
     Context = "rkat/context" (Empty) -> ContextReport;
+    /// The skills a slash call can name (`/name args`, and the `/` menu's
+    /// rows), read anew: who may start each, in the order the first of a
+    /// name wins ([`crate::bootstrap::skills::SkillCatalog::callable`]).
+    Skills = "rkat/skills" (Empty) -> SkillList;
     /// The configured endpoint a conversation's durable auth binding names
     /// (the status bar shows it).
     Endpoint = "rkat/endpoint" (SessionParams) -> SessionEndpoint;
@@ -2282,6 +2286,12 @@ pub struct SessionEndpoint {
     /// provider).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub endpoint: Option<String>,
+}
+
+/// [`method::Skills`]'s result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillList {
+    pub skills: Vec<crate::bootstrap::skills::CallableSkill>,
 }
 
 /// [`method::Context`]'s result.

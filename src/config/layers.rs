@@ -261,7 +261,7 @@ impl fmt::Display for Notice {
             ),
             Self::ProjectSkillsIgnored { path } => write!(
                 f,
-                "ignored [skills] in {}: only your own tui.toml files (or --set) add skill directories",
+                "ignored [skills] in {}: only your own tui.toml files (or --set) add skill directories or read a project's .claude/skills",
                 path.display()
             ),
             Self::SkillDirectorySkipped { path, why } => write!(
@@ -439,8 +439,17 @@ pub fn load_layered_replacing(
             layered.notices.push(Notice::SkillsLeftOut { path, skills });
         }
     }
+    let claude = (super::registry::claude_project_in_force(&layered.layers))
+        .then(|| {
+            project_rkat_dir
+                .parent()
+                .map(crate::bootstrap::skills::claude_project_dir)
+        })
+        .flatten();
     for path in super::registry::skill_directories_in_force(&layered.layers) {
-        if let Some(why) = crate::bootstrap::skills::skipped(&path, &project_skills) {
+        if let Some(why) =
+            crate::bootstrap::skills::skipped(&path, &project_skills, claude.as_deref())
+        {
             layered
                 .notices
                 .push(Notice::SkillDirectorySkipped { path, why });

@@ -2,6 +2,27 @@
 
 ## [Unreleased]
 
+### Added
+
+- Call a skill as a slash command, as in Claude Code: `/name arguments`,
+  where `name` is no built-in command and is a skill the agent lists,
+  sends one message that names the skill, tells the agent to open it
+  with `skill_read` and follow it, and gives your arguments verbatim;
+  the transcript shows what you typed, and during a turn it is queued
+  as any message. A built-in command always wins. The `/` menu lists
+  the skills after the commands, with their description and
+  `argument-hint`; `/help` says how to call one.
+- In a Claude skill of your directories, `disable-model-invocation:
+  true` keeps it out of the agent's list (you call it as `/name`),
+  `user-invocable: false` keeps it from slash calls and the menu, and
+  `context: fork` has the agent carry it out in a forked helper
+  (`assign`) and report the helper's result.
+- `skills.claude_project` (off by default, your own `tui.toml` or
+  `--set` only): a project's `.claude/skills` is read as project skills,
+  converted as your Claude skills are, while you trust it as it is
+  (`/trust` lists its skills; `--trust-project` for one run). Your
+  directories and the project's `.rkat/skills` win a name it shares.
+
 ## [0.1.10] - 2026-11-30
 
 ### Fixed

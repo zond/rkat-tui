@@ -247,6 +247,12 @@ impl HostTrustRecord {
             .is_some_and(|digest| digest == hex_sha256)
     }
 
+    /// Whether any digest is recorded for `file`.
+    #[must_use]
+    pub fn holds_any(&self, file: &Path) -> bool {
+        self.record.files.contains_key(&self.key(file))
+    }
+
     /// Trust `file` as it is now (rkat-tui just wrote it, or the user
     /// trusted it after seeing a summary) and save the record. A missing
     /// file forgets its digest.

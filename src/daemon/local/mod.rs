@@ -409,6 +409,7 @@ impl Local {
             method::Transcript, protocol::SessionParams { session_id } => self.transcript(&session_id).await;
             method::LastMessage, protocol::SessionParams { session_id } => self.last_message(&session_id).await;
             method::Context, Empty {} => self.context(&caller).await;
+            method::Skills, Empty {} => self.skill_list().await;
             method::Endpoint, protocol::SessionParams { session_id } => Ok(self.endpoint_of(&session_id).await);
             method::Usage, protocol::SessionParams { session_id } => self.usage(session_id).await;
             method::Tasks, protocol::SessionParams { session_id } => self.tasks(&session_id).await;

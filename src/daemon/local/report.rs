@@ -291,6 +291,22 @@ impl Local {
         Ok(report)
     }
 
+    /// `rkat/skills`: the skills a slash call can name, read anew.
+    ///
+    /// # Errors
+    ///
+    /// [`protocol::SWITCH_FAILED`] when the skills cannot be read.
+    pub(super) async fn skill_list(&self) -> Result<protocol::SkillList, Refusal> {
+        Ok(protocol::SkillList {
+            skills: self
+                .parts
+                .skills
+                .callable()
+                .await
+                .map_err(Refusal::switch_failed)?,
+        })
+    }
+
     /// `rkat/report`: the daemon's side of `/status` (`agent`: the caller's
     /// agent, whose watches it lists).
     pub(super) fn report(&self, agent: Option<&str>) -> Report {
@@ -553,7 +569,7 @@ impl Local {
                 ));
                 let changed = self.parts.project.changed_since(&recorded);
                 let mut text = format!(
-                    "trusted {files} as you were shown them; their hooks run from the agent's next session (/new, /resume or a daemon restart), their MCP servers from the daemon's next start"
+                    "trusted {files} as you were shown them; their hooks run from the agent's next session (/new, /resume or a daemon restart), their MCP servers from the daemon's next start, and the skills of a .claude/skills are listed from the next conversation"
                 );
                 if !changed.is_empty() {
                     let names: Vec<String> =

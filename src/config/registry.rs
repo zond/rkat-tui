@@ -362,6 +362,9 @@ pub enum Hook {
     /// The conversations and helpers built from then on list the skills
     /// of `skills.directories`.
     SkillDirectories,
+    /// The conversations and helpers built from then on read the
+    /// project's `.claude/skills` (`skills.claude_project`), or not.
+    ClaudeProject,
     /// The conversations and helpers built from then on take
     /// `agent.web_search`.
     WebSearch,
@@ -1074,6 +1077,31 @@ pub const SKILL_DIRECTORIES: Setting = Setting {
     hook: Hook::SkillDirectories,
 };
 
+/// `skills.claude_project`: read a trusted project's `.claude/skills` as
+/// project skills. User layers only: a project may not opt itself in.
+pub const CLAUDE_PROJECT: Setting = Setting {
+    key: "skills.claude_project",
+    kind: Kind::Bool,
+    default: Fallback::Bool(false),
+    project: ProjectRule::Never,
+    applies: Applies::NextConversation,
+    about: "Read a project's `.claude/skills` (skills written for Claude Code) as project skills, converted as your Claude skills are, beside its `.rkat/skills`: each of your skill directories, and `.rkat/skills`, win a name it shares. Only while you trust the directory as it is (`/trust` shows its skills; `--trust-project` for one run); a skill changed since is not read until you trust it again.",
+    flags: &[],
+    command: None,
+    hook: Hook::ClaudeProject,
+};
+
+/// [`CLAUDE_PROJECT`] in force over `layers`.
+#[must_use]
+pub fn claude_project_in_force(layers: &Layers) -> bool {
+    CLAUDE_PROJECT
+        .resolve(layers)
+        .value
+        .as_ref()
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
 /// [`SKILL_DIRECTORIES`] in force over `layers`, expanded (an entry that
 /// does not read as a path is left out: the layering refused it before).
 #[must_use]
@@ -1289,6 +1317,7 @@ pub static SETTINGS: &[Setting] = &[
     WEB_FETCH,
     INSTRUCTION_FILES,
     SKILL_DIRECTORIES,
+    CLAUDE_PROJECT,
     Setting {
         key: "shell.user_timeout_secs",
         kind: Kind::Int {

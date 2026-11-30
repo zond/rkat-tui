@@ -99,6 +99,7 @@ fn rules_file_round_trip() {
                 SkillDirectoryPath::parse("~/skills").unwrap(),
                 SkillDirectoryPath::parse("/opt/wrapper/skills").unwrap(),
             ]),
+            claude_project: Some(true),
         }),
         helpers: Some(HelpersSection {
             max_depth: Some(2),
@@ -956,7 +957,7 @@ fn skill_directories_add_up_over_the_user_s_layers_only() {
     assert!(
         notices.iter().any(|n| n
             == &format!(
-                "ignored [skills] in {}: only your own tui.toml files (or --set) add skill directories",
+                "ignored [skills] in {}: only your own tui.toml files (or --set) add skill directories or read a project's .claude/skills",
                 project.join(RULES_FILE_NAME).display()
             )),
         "{notices:?}"

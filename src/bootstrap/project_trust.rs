@@ -207,6 +207,11 @@ pub struct ProjectInputs {
     hooks: PathBuf,
     /// The user-global conventions config (always trusted).
     user_hooks: Option<PathBuf>,
+    /// The workspace.
+    workspace: PathBuf,
+    /// Whether `skills.claude_project` reads the project's
+    /// `.claude/skills` (the setting in force, shared by every clone).
+    claude_skills: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl ProjectInputs {
@@ -223,7 +228,111 @@ impl ProjectInputs {
             // file there.
             hooks,
             user_hooks,
+            workspace: scope.context_root.clone(),
+            claude_skills: Arc::default(),
         }
+    }
+
+    /// The project's `.claude/skills`.
+    #[must_use]
+    pub fn claude_skills_dir(&self) -> PathBuf {
+        crate::bootstrap::skills::claude_project_dir(&self.workspace)
+    }
+
+    /// Whether the session builds from now on read the project's
+    /// `.claude/skills` (`skills.claude_project`).
+    pub fn set_claude_skills(&self, on: bool) {
+        self.claude_skills
+            .store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Whether `skills.claude_project` is on.
+    #[must_use]
+    pub fn claude_skills_on(&self) -> bool {
+        self.claude_skills
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Why the project's `.claude/skills` cannot be trusted at all (`.claude`
+    /// or `.claude/skills` is a symlink, as a project file may not be).
+    fn claude_skills_refused(&self) -> Option<String> {
+        let claude = self.workspace.join(".claude");
+        [claude.clone(), claude.join("skills")]
+            .into_iter()
+            .find(|path| {
+                std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
+            })
+            .map(|path| Untrusted::Symlinked(path).to_string())
+    }
+
+    /// Whether the project's `.claude/skills` whose skills read as
+    /// `digest` ([`crate::bootstrap::skills::mirror::digest`]) may be read:
+    /// `--trust-project`, or `/trust` recorded exactly that digest (as for
+    /// every project input: a skill changed since is untrusted again).
+    #[must_use]
+    pub fn claude_skills_trusted(&self, digest: &str) -> bool {
+        if self.claude_skills_refused().is_some() {
+            return false;
+        }
+        self.by_flag
+            || self
+                .record
+                .lock()
+                .holds_digest(&self.claude_skills_dir(), digest)
+    }
+
+    /// What a session build reads of the project's `.claude/skills`
+    /// (`None`: `skills.claude_project` is off).
+    #[must_use]
+    pub fn claude_project(&self) -> Option<crate::bootstrap::skills::ProjectClaude> {
+        if !self.claude_skills_on() {
+            return None;
+        }
+        let inputs = self.clone();
+        Some(crate::bootstrap::skills::ProjectClaude {
+            workspace: self.workspace.clone(),
+            trusted: Arc::new(move |digest| inputs.claude_skills_trusted(digest)),
+        })
+    }
+
+    /// The skills of the project's `.claude/skills` as read now, and
+    /// their digest (`None`: there is no such directory).
+    fn claude_skills_read(
+        &self,
+    ) -> Option<(Vec<crate::bootstrap::skills::mirror::ReadSkill>, String)> {
+        use crate::bootstrap::skills::mirror;
+        let dir = self.claude_skills_dir();
+        if !dir.is_dir() {
+            return None;
+        }
+        let reads = mirror::read_skills(&dir, &|_| false);
+        let digest = mirror::digest(&reads);
+        Some((reads, digest))
+    }
+
+    /// The start-up notice when `skills.claude_project` is on and the
+    /// project's `.claude/skills` is there but not trusted as it is now.
+    #[must_use]
+    pub fn claude_skills_notice(&self) -> Option<String> {
+        if !self.claude_skills_on() {
+            return None;
+        }
+        let (_, digest) = self.claude_skills_read()?;
+        if self.claude_skills_trusted(&digest) {
+            return None;
+        }
+        let why = self.claude_skills_refused().unwrap_or_else(|| {
+            let recorded = self.record.lock().holds_any(&self.claude_skills_dir());
+            if recorded {
+                Untrusted::Changed.to_string()
+            } else {
+                Untrusted::NotRecorded.to_string()
+            }
+        });
+        Some(format!(
+            "the project's {} is not read ({why}): skills.claude_project reads it only while you trust it as it is; /trust shows its skills and trusts them (from the next conversation), --trust-project for one run",
+            self.claude_skills_dir().display()
+        ))
     }
 
     /// The project `.rkat/mcp.toml`.
@@ -323,7 +432,33 @@ impl ProjectInputs {
                     refused,
                 }
             })
+            .chain(self.claude_skills_preview())
             .collect()
+    }
+
+    /// `/trust`'s entry for the project's `.claude/skills` while
+    /// `skills.claude_project` is on and it is there: each skill by name
+    /// (text the agent reads, which runs nothing itself), and the digest
+    /// of the skills as read.
+    fn claude_skills_preview(&self) -> Option<TrustPreview> {
+        if !self.claude_skills_on() {
+            return None;
+        }
+        let (reads, digest) = self.claude_skills_read()?;
+        Some(TrustPreview {
+            file: self.claude_skills_dir(),
+            digest: Some(digest),
+            runs: reads
+                .iter()
+                .map(|skill| {
+                    format!(
+                        "skill {} (read by the agent as a project skill)",
+                        skill.name
+                    )
+                })
+                .collect(),
+            refused: self.claude_skills_refused(),
+        })
     }
 
     /// `/trust`, answered yes: record the digests the user was shown
@@ -352,6 +487,14 @@ impl ProjectInputs {
                 recorded.push(file.to_path_buf());
             }
         }
+        let claude = self.claude_skills_dir();
+        if let Some(seen) = shown
+            .iter()
+            .find(|seen| seen.file == claude && seen.refused.is_none())
+        {
+            record.record_digest(&claude, seen.digest.as_deref())?;
+            recorded.push(claude);
+        }
         Ok(recorded)
     }
 
@@ -359,10 +502,20 @@ impl ProjectInputs {
     /// (changed after the user was shown it).
     #[must_use]
     pub fn changed_since(&self, files: &[PathBuf]) -> Vec<PathBuf> {
+        let claude = self.claude_skills_dir();
+        let claude_now = files
+            .contains(&claude)
+            .then(|| self.claude_skills_read().map(|(_, digest)| digest));
         let record = self.record.lock();
         files
             .iter()
-            .filter(|file| record.check(file) != TrustStatus::Trusted)
+            .filter(|file| {
+                if **file == claude {
+                    !matches!(&claude_now, Some(Some(digest)) if record.holds_digest(&claude, digest))
+                } else {
+                    record.check(file) != TrustStatus::Trusted
+                }
+            })
             .cloned()
             .collect()
     }
@@ -569,6 +722,92 @@ mod tests {
         assert!(inputs.trusted(&fx.scope.config_path()));
         // Absent inputs are trusted (nothing to run).
         assert!(inputs.mcp_trusted());
+    }
+
+    /// The project's `.claude/skills` under `skills.claude_project`: not
+    /// read until `/trust` records what it shows (each skill by name, the
+    /// digest of the skills as read); a skill changed since is untrusted
+    /// again, with the start notice saying how to trust it; the flag
+    /// trusts it for one run; off, nothing is asked or shown.
+    #[test]
+    fn the_projects_claude_skills_are_read_only_as_trusted() {
+        use crate::bootstrap::skills::mirror;
+        let fx = fixture();
+        let dir = fx.ws.join(".claude/skills/review");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("SKILL.md"), "---\ndescription: d\n---\nbody\n").unwrap();
+        let inputs = ProjectInputs::new(&fx.scope, record(&fx.scope), false);
+        let digest = || {
+            mirror::digest(&mirror::read_skills(&inputs.claude_skills_dir(), &|_| {
+                false
+            }))
+        };
+        // Off: neither read, nor shown, nor said.
+        assert!(inputs.claude_project().is_none());
+        assert!(inputs.claude_skills_notice().is_none());
+        assert!(
+            inputs
+                .preview()
+                .iter()
+                .all(|p| p.file != inputs.claude_skills_dir())
+        );
+        inputs.set_claude_skills(true);
+        let project = inputs.claude_project().unwrap();
+        assert!(!(project.trusted)(&digest()));
+        let notice = inputs.claude_skills_notice().unwrap();
+        assert!(notice.contains("is not read"), "{notice}");
+        assert!(notice.contains("/trust"), "{notice}");
+        let shown = inputs.preview();
+        let entry = shown
+            .iter()
+            .find(|p| p.file == inputs.claude_skills_dir())
+            .unwrap();
+        assert_eq!(entry.digest.as_deref(), Some(digest().as_str()));
+        assert_eq!(
+            entry.runs,
+            ["skill review (read by the agent as a project skill)"]
+        );
+        let recorded = inputs.trust_shown(&shown).unwrap();
+        assert!(recorded.contains(&inputs.claude_skills_dir()));
+        assert!(inputs.changed_since(&recorded).is_empty());
+        assert!((project.trusted)(&digest()));
+        assert!(inputs.claude_skills_notice().is_none());
+        // Changed since: untrusted again.
+        std::fs::write(dir.join("SKILL.md"), "---\ndescription: e\n---\nbody\n").unwrap();
+        assert!(!(project.trusted)(&digest()));
+        assert_eq!(
+            inputs.changed_since(&[inputs.claude_skills_dir()]),
+            [inputs.claude_skills_dir()]
+        );
+        assert!(inputs.claude_skills_notice().unwrap().contains("changed"));
+        // `--trust-project`: for this run.
+        let flagged = ProjectInputs::new(&fx.scope, record(&fx.scope), true);
+        flagged.set_claude_skills(true);
+        assert!(flagged.claude_skills_trusted(&digest()));
+    }
+
+    /// A symlinked `.claude/skills` is never trusted, as a project file.
+    #[test]
+    fn a_symlinked_claude_skills_is_never_trusted() {
+        let fx = fixture();
+        let elsewhere = fx.home.join("skills");
+        std::fs::create_dir_all(elsewhere.join("x")).unwrap();
+        std::fs::write(
+            elsewhere.join("x/SKILL.md"),
+            "---\ndescription: d\n---\nb\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(fx.ws.join(".claude")).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, fx.ws.join(".claude/skills")).unwrap();
+        let inputs = ProjectInputs::new(&fx.scope, record(&fx.scope), true);
+        inputs.set_claude_skills(true);
+        assert!(!inputs.claude_skills_trusted("any"));
+        let shown = inputs.preview();
+        let entry = shown
+            .iter()
+            .find(|p| p.file == inputs.claude_skills_dir())
+            .unwrap();
+        assert!(entry.refused.is_some());
     }
 
     #[tokio::test]

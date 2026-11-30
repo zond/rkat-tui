@@ -23,6 +23,16 @@ pub(super) enum PathIndex {
     Ready(Vec<crate::mentions::PathEntry>),
 }
 
+/// The `/` menu's skills.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum SkillIndex {
+    /// None held (no command menu open).
+    Dropped,
+    /// Asked for with this generation ([`Effect::ListSkills`]).
+    Asking(u64),
+    Ready(Vec<crate::bootstrap::skills::CallableSkill>),
+}
+
 impl App {
     /// The active history search and its corpus, if searching.
     pub fn search(&self) -> Option<(&HistorySearch, &[String])> {
@@ -77,7 +87,7 @@ impl App {
     /// recalled `/models` or `… @src/main.rs` would otherwise take them for
     /// the menu's highlight, and the walk would stop there); the first
     /// edit opens it.
-    pub(super) fn refresh_menu(&mut self) {
+    pub(super) fn refresh_menu(&mut self, fx: &mut Vec<Effect>) {
         let word = match self.mode {
             InputMode::Search(_) => None,
             _ if self.input.is_unedited_recall() => None,
@@ -90,6 +100,19 @@ impl App {
             .is_none_or(|word| word.kind != complete::CompletionKind::Path)
         {
             self.completion.path_index = PathIndex::Dropped;
+        }
+        // The skills are asked for when a command menu opens and held only
+        // while it is open: a skill added meanwhile shows at the next `/`.
+        match &word {
+            Some(word) if word.kind == complete::CompletionKind::Command => {
+                if self.completion.skill_index == SkillIndex::Dropped {
+                    self.completion.generation += 1;
+                    let generation = self.completion.generation;
+                    self.completion.skill_index = SkillIndex::Asking(generation);
+                    fx.push(Effect::ListSkills { generation });
+                }
+            }
+            _ => self.completion.skill_index = SkillIndex::Dropped,
         }
         let Some(word) = word else {
             self.completion.menu = None;
@@ -136,7 +159,12 @@ impl App {
             },
             _ => &[],
         };
-        let items = complete::candidates(&word, paths);
+        let skills: &[crate::bootstrap::skills::CallableSkill] = match &self.completion.skill_index
+        {
+            SkillIndex::Ready(skills) => skills,
+            SkillIndex::Dropped | SkillIndex::Asking(_) => &[],
+        };
+        let items = complete::candidates(&word, paths, skills);
         #[cfg(test)]
         {
             self.completion.lookups += 1;
@@ -151,10 +179,11 @@ impl App {
 
     /// Which path index a lookup ran against: its generation and whether
     /// its paths had arrived.
-    fn index_key(&self) -> (u64, bool) {
+    fn index_key(&self) -> (u64, bool, bool) {
         (
             self.completion.generation,
             matches!(self.completion.path_index, PathIndex::Ready(_)),
+            matches!(self.completion.skill_index, SkillIndex::Ready(_)),
         )
     }
 
@@ -846,6 +875,8 @@ impl App {
         if let Some(next) = self.delivery.next() {
             held.push((None, next.to_string()));
         }
+        // Lines that waited for a skill look-up were never sent.
+        held.extend(self.take_skill_waiting().into_iter().map(|raw| (None, raw)));
         if !held.is_empty() {
             fx.push(Effect::SaveUnsent(held));
         }
@@ -878,12 +909,16 @@ pub(super) struct Completion {
     /// The workspace paths, asked for when a path menu opens and dropped
     /// when it closes.
     pub(super) path_index: PathIndex,
-    /// The last [`super::LocalEffect::IndexPaths`] generation.
+    /// The skills, asked for when a command menu opens and dropped when
+    /// it closes.
+    pub(super) skill_index: SkillIndex,
+    /// The last [`super::LocalEffect::IndexPaths`] or
+    /// [`Effect::ListSkills`] generation.
     pub(super) generation: u64,
-    /// The word last looked up that opened no menu, with the path index
-    /// it was looked up in ([`App::index_key`]): the next refresh for the
-    /// same word and index does not scan the index again.
-    pub(super) missed: Option<(complete::Word, (u64, bool))>,
+    /// The word last looked up that opened no menu, with the indexes it
+    /// was looked up in ([`App::index_key`]): the next refresh for the
+    /// same word and indexes does not scan them again.
+    pub(super) missed: Option<(complete::Word, (u64, bool, bool))>,
     /// How many times the candidates were computed (tests).
     #[cfg(test)]
     pub(super) lookups: usize,
@@ -895,6 +930,7 @@ impl Default for Completion {
             menu: None,
             dismissed: None,
             path_index: PathIndex::Dropped,
+            skill_index: SkillIndex::Dropped,
             generation: 0,
             missed: None,
             #[cfg(test)]

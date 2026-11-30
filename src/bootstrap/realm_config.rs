@@ -191,8 +191,15 @@ impl RealmConfigStore {
         config.agent.max_turns = Some(self.turn_limit());
         super::instructions::apply_system_md(&mut config, self.global.as_ref());
         let listed = self.skill_directories();
-        super::skills::apply_user_skills(&mut config, self.global.as_ref(), &listed, &self.mirror)
-            .await;
+        let project = self.inputs.as_ref().and_then(ProjectInputs::claude_project);
+        super::skills::apply_user_skills(
+            &mut config,
+            self.global.as_ref(),
+            &listed,
+            &self.mirror,
+            project.as_ref(),
+        )
+        .await;
         super::skills::default_inventory_threshold(&mut config);
         Ok(config)
     }

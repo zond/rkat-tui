@@ -141,6 +141,90 @@ impl crate::tools::SkillHost for SkillCatalog {
             .await
             .map_err(|err| format!("the skills could not be read: {err}"))
     }
+
+    fn user_only(&self) -> Vec<mirror::Mirrored> {
+        self.config
+            .skills_mirror()
+            .mirrored()
+            .into_iter()
+            .filter(|skill| !skill.invocation.model)
+            .collect()
+    }
+}
+
+impl SkillCatalog {
+    /// Every skill a slash call can name, in the order the first of a
+    /// name wins: the user's directories' (in order), then the
+    /// inventory's other skills (embedded, the realm config's
+    /// repositories, the project's `.rkat/skills`), then the project's
+    /// `.claude/skills`, each with who may start it; a skill only the user
+    /// may start included. The skills are read anew.
+    ///
+    /// # Errors
+    ///
+    /// The engine's listing error, in words.
+    pub async fn callable(self: &std::sync::Arc<Self>) -> Result<Vec<CallableSkill>, String> {
+        let host = std::sync::Arc::clone(self) as std::sync::Arc<dyn crate::tools::SkillHost>;
+        let listed = crate::tools::with_skill_runtime(&host, |runtime| async move {
+            match runtime {
+                Some(runtime) => crate::tools::listed_skills(&runtime).await,
+                None => Ok(Vec::new()),
+            }
+        })
+        .await?;
+        let mirrored = self.config.skills_mirror().mirrored();
+        Ok(callable(&listed, &mirrored))
+    }
+}
+
+/// A skill a slash call can name (`rkat/skills`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CallableSkill {
+    pub name: String,
+    /// Its source's name, as `skill_read`'s `source` takes it.
+    pub source: String,
+    pub description: String,
+    /// Who may start it.
+    pub invocation: mirror::Invocation,
+}
+
+/// The skills of `listed` (the inventory's, in the engine's order) and
+/// `mirrored` (the mirror's winners, in rank order) as a slash call names
+/// them: the user's mirrored skills first, then the inventory's others,
+/// then the project's `.claude/skills` (see [`SkillCatalog::callable`]).
+#[must_use]
+pub fn callable(
+    listed: &[meerkat_core::skills::SkillDescriptor],
+    mirrored: &[mirror::Mirrored],
+) -> Vec<CallableSkill> {
+    let of_mirror = |skill: &mirror::Mirrored| CallableSkill {
+        name: skill.key.skill_name.to_string(),
+        source: skill.source_name.clone(),
+        description: skill.description.clone(),
+        invocation: skill.invocation.clone(),
+    };
+    let mut out: Vec<CallableSkill> = mirrored
+        .iter()
+        .filter(|skill| !skill.project)
+        .map(of_mirror)
+        .collect();
+    out.extend(
+        listed
+            .iter()
+            .filter(|skill| !mirrored.iter().any(|m| m.key == skill.key))
+            .map(|skill| CallableSkill {
+                name: skill.key.skill_name.to_string(),
+                source: if skill.source_name.is_empty() {
+                    skill.key.source_uuid.to_string()
+                } else {
+                    skill.source_name.clone()
+                },
+                description: skill.description.clone(),
+                invocation: mirror::Invocation::default(),
+            }),
+    );
+    out.extend(mirrored.iter().filter(|skill| skill.project).map(of_mirror));
+    out
 }
 
 /// The directory's name inside the config directory.
@@ -193,48 +277,94 @@ fn resolved(path: &Path) -> PathBuf {
 /// the agent can write, so it is not read as the user's either.
 #[must_use]
 pub fn project_overlap(dir: &Path, project_skills: &Path) -> Option<&'static str> {
+    relation(dir, project_skills).map(|relation| match relation {
+        Relation::Same => "it is this workspace's own .rkat/skills, which is read anyway",
+        Relation::Inside => "it is inside this workspace's own .rkat/skills, which is read anyway",
+        Relation::Holds => {
+            "it holds this workspace's own .rkat/skills, which is read anyway, as the project's"
+        }
+    })
+}
+
+/// Why the `skills.directories` entry `dir` is not read as one of the
+/// user's while `skills.claude_project` reads the workspace's
+/// `.claude/skills` (`claude`) as the project's: it is that directory,
+/// inside it or holds it ([`project_overlap`]'s rule). The project
+/// reading wins, so the project's text is never ranked as the user's.
+#[must_use]
+pub fn claude_overlap(dir: &Path, claude: &Path) -> Option<&'static str> {
+    relation(dir, claude).map(|relation| match relation {
+        Relation::Same => {
+            "it is this workspace's .claude/skills, which skills.claude_project reads as the project's"
+        }
+        Relation::Inside => {
+            "it is inside this workspace's .claude/skills, which skills.claude_project reads as the project's"
+        }
+        Relation::Holds => {
+            "it holds this workspace's .claude/skills, which skills.claude_project reads as the project's"
+        }
+    })
+}
+
+/// How a listed directory stands to one of the project's.
+enum Relation {
+    Same,
+    Inside,
+    Holds,
+}
+
+/// How `dir` stands to the project's directory `project`, as written or
+/// where they lead (`project` also while it does not exist yet).
+fn relation(dir: &Path, project: &Path) -> Option<Relation> {
     let related = |dir: &Path, project: &Path| {
         if dir == project {
-            Some("it is this workspace's own .rkat/skills, which is read anyway")
+            Some(Relation::Same)
         } else if dir.starts_with(project) {
-            Some("it is inside this workspace's own .rkat/skills, which is read anyway")
+            Some(Relation::Inside)
         } else if project.starts_with(dir) {
-            Some(
-                "it holds this workspace's own .rkat/skills, which is read anyway, as the project's",
-            )
+            Some(Relation::Holds)
         } else {
             None
         }
     };
-    // The project's directory where its workspace leads, also while
-    // `.rkat/skills` does not exist yet.
-    let project = match (project_skills.parent(), project_skills.file_name()) {
-        (Some(rkat), Some(name)) if !project_skills.exists() => resolved(rkat).join(name),
-        _ => resolved(project_skills),
+    let led = match (project.parent(), project.file_name()) {
+        (Some(parent), Some(name)) if !project.exists() => resolved(parent).join(name),
+        _ => resolved(project),
     };
-    related(dir, project_skills).or_else(|| related(&resolved(dir), &project))
+    related(dir, project).or_else(|| related(&resolved(dir), &led))
 }
 
 /// Why the `skills.directories` entry `dir` lists no skill in the
 /// workspace whose skills directory is `project_skills` (`None`: it is
-/// read): it is the project's ([`project_overlap`]) or not a directory
+/// read), `claude` the workspace's `.claude/skills` when
+/// `skills.claude_project` reads it: it is the project's
+/// ([`project_overlap`], [`claude_overlap`]) or not a directory
 /// ([`unusable`]). What the start-up notice and a change's warning say.
 #[must_use]
-pub fn skipped(dir: &Path, project_skills: &Path) -> Option<String> {
+pub fn skipped(dir: &Path, project_skills: &Path, claude: Option<&Path>) -> Option<String> {
     project_overlap(dir, project_skills)
+        .or_else(|| claude.and_then(|claude| claude_overlap(dir, claude)))
         .map(str::to_string)
         .or_else(|| unusable(dir))
 }
 
 /// The `skills.directories` entries `listed` the workspace whose skills
 /// directory is `project_skills` reads as the user's: without those
-/// [`project_overlap`] names (a missing one stays: it counts once it
-/// exists).
+/// [`project_overlap`] names, nor those [`claude_overlap`] names when
+/// `claude` (the workspace's `.claude/skills`) is read as the project's
+/// (a missing one stays: it counts once it exists).
 #[must_use]
-pub fn for_workspace(listed: Vec<PathBuf>, project_skills: &Path) -> Vec<PathBuf> {
+pub fn for_workspace(
+    listed: Vec<PathBuf>,
+    project_skills: &Path,
+    claude: Option<&Path>,
+) -> Vec<PathBuf> {
     listed
         .into_iter()
-        .filter(|dir| project_overlap(dir, project_skills).is_none())
+        .filter(|dir| {
+            project_overlap(dir, project_skills).is_none()
+                && claude.is_none_or(|claude| claude_overlap(dir, claude).is_none())
+        })
         .collect()
 }
 
@@ -361,6 +491,9 @@ fn candidates(global: Option<&GlobalDirs>, listed: &[PathBuf]) -> Vec<Candidate>
 struct Place {
     source: SourceUuid,
     names: Vec<SkillName>,
+    /// Its skills as the mirror made them (none for a directory the
+    /// engine reads as it is).
+    mirrored: Vec<mirror::Mirrored>,
 }
 
 /// What [`apply_user_skills`] adds, worked out on a blocking thread.
@@ -368,18 +501,113 @@ struct Plan {
     /// The repositories to put first, in order (a directory the user has
     /// a repository for in the realm config has none here).
     repositories: Vec<SkillRepositoryConfig>,
-    /// Every directory that exists, in order.
+    /// Every directory of the user's that exists, in order.
     places: Vec<Place>,
+    /// The project's `.claude/skills` when it is read: its repository
+    /// (put last) and its skills.
+    claude: Option<(SkillRepositoryConfig, Place, PathBuf)>,
+    /// The names of the project's `.rkat/skills`, which win over its
+    /// `.claude/skills`.
+    project_names: Vec<SkillName>,
 }
 
 /// One mirror pass at a time in this process: two session builds at once
 /// would otherwise remove each other's fresh copies.
 static MIRRORING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// The project's own Claude skills directory, under the workspace.
+pub const CLAUDE_PROJECT_DIR: [&str; 2] = [".claude", "skills"];
+
+/// The repository name of the project's `.claude/skills` (the engine's
+/// own project source, `.rkat/skills`, is `project`).
+pub const CLAUDE_PROJECT_SOURCE_NAME: &str = "project-claude";
+
+/// The namespace of the project `.claude/skills` source ids: not the
+/// user's ([`USER_SOURCE`]), so the project reading of a directory and the
+/// user's listing of the same path never share a source id.
+const CLAUDE_PROJECT_NAMESPACE: uuid::Uuid =
+    uuid::Uuid::from_u128(0x2b8e_51c4_7d09_4a6f_b3e2_9c14_6a0f_d757);
+
+/// The project's `.claude/skills` in the workspace `workspace`.
+#[must_use]
+pub fn claude_project_dir(workspace: &Path) -> PathBuf {
+    CLAUDE_PROJECT_DIR
+        .iter()
+        .fold(workspace.to_path_buf(), |dir, part| dir.join(part))
+}
+
+/// The source id of the project `.claude/skills` of the workspace
+/// `workspace`: a name-based (version 5) uuid of its path, in a namespace
+/// of its own.
+#[must_use]
+pub fn claude_project_source(workspace: &Path) -> SourceUuid {
+    SourceUuid::from_uuid(uuid::Uuid::new_v5(
+        &CLAUDE_PROJECT_NAMESPACE,
+        claude_project_dir(workspace).as_os_str().as_encoded_bytes(),
+    ))
+}
+
+/// The project's `.claude/skills`, read as project skills through the
+/// mirror (`skills.claude_project`): the workspace, and the project's
+/// trust in the skills as read ([`mirror::digest`]).
+#[derive(Clone)]
+pub struct ProjectClaude {
+    pub workspace: PathBuf,
+    /// Whether skills whose digest is this may be read.
+    pub trusted: std::sync::Arc<dyn Fn(&str) -> bool + Send + Sync>,
+}
+
+impl std::fmt::Debug for ProjectClaude {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProjectClaude")
+            .field("workspace", &self.workspace)
+            .finish_non_exhaustive()
+    }
+}
+
+/// One directory's mirror pass: its copy in `mirror` under `source`
+/// (named `source_name`), and the place it lists.
+fn mirror_place(
+    reads: &[mirror::ReadSkill],
+    mirror: &Mirror,
+    source: &SourceUuid,
+    source_name: &str,
+    project: bool,
+) -> (PathBuf, Place, Vec<LeftOut>) {
+    let copy = mirror.dir_of(source);
+    let synced = mirror::sync(
+        reads,
+        mirror.root(),
+        &copy,
+        &mirror.user_only_dir_of(source),
+    );
+    let mut place = Place {
+        source: source.clone(),
+        names: Vec::new(),
+        mirrored: Vec::new(),
+    };
+    for (name, converted, at) in synced.kept {
+        let Ok(skill_name) = SkillName::parse(&name) else {
+            continue;
+        };
+        place.names.push(skill_name.clone());
+        place.mirrored.push(mirror::Mirrored {
+            key: SkillKey::new(source.clone(), skill_name),
+            source_name: source_name.to_string(),
+            description: mirror::description(&name, &converted.text),
+            invocation: converted.invocation,
+            copy: at,
+            project,
+        });
+    }
+    (copy, place, synced.left)
+}
+
 fn plan(
     repositories: &[SkillRepositoryConfig],
     candidates: Vec<Candidate>,
     mirror: &Mirror,
+    project: Option<&ProjectClaude>,
 ) -> Plan {
     let _one = MIRRORING
         .lock()
@@ -388,19 +616,21 @@ fn plan(
     let mut plan = Plan {
         repositories: Vec::new(),
         places: Vec::new(),
+        claude: None,
+        project_names: Vec::new(),
     };
     let mut mirrored: Vec<PathBuf> = Vec::new();
     for Candidate { path, own } in candidates {
         if !path.is_dir() {
             continue;
         }
-        let (source, read) = if let Some(theirs) =
+        let (source, names, skills) = if let Some(theirs) =
             repositories.iter().find(|repo| reads(repo, &path))
         {
             // The user's own record for the directory: a second one would
             // be a second source of the same fingerprint. The engine reads
             // it as it is.
-            (theirs.source_uuid.clone(), path.clone())
+            (theirs.source_uuid.clone(), listed(&path), Vec::new())
         } else {
             let source = if own {
                 user_source()
@@ -417,8 +647,8 @@ fn plan(
             } else {
                 path.display().to_string()
             };
-            let copy = mirror.dir_of(&source);
-            let left = mirror::sync(&path, mirror.root(), &copy, &readable);
+            let reads = mirror::read_skills(&path, &mirror::within(&readable));
+            let (copy, place, left) = mirror_place(&reads, mirror, &source, &name, false);
             if !left.is_empty() {
                 tracing::debug!(directory = %path.display(), left = left.len(), "skills left out of the copy");
             }
@@ -430,15 +660,42 @@ fn plan(
                     path: copy.to_string_lossy().into_owned(),
                 },
             });
-            (source, copy)
+            (source, place.names, place.mirrored)
         };
         if plan.places.iter().any(|place| place.source == source) {
             continue;
         }
         plan.places.push(Place {
             source,
-            names: listed(&read),
+            names,
+            mirrored: skills,
         });
+    }
+    if let Some(project) = project {
+        plan.project_names = listed(&project.workspace.join(".rkat").join("skills"));
+        let dir = claude_project_dir(&project.workspace);
+        let source = claude_project_source(&project.workspace);
+        let theirs = repositories
+            .iter()
+            .any(|repo| reads(repo, &dir) || repo.source_uuid == source);
+        if dir.is_dir() && !theirs {
+            // In the workspace: the agent can read every skill of it.
+            let workspace = resolved(&project.workspace);
+            let reads = mirror::read_skills(&dir, &|led: &Path| led.starts_with(&workspace));
+            if (project.trusted)(&mirror::digest(&reads)) {
+                let (copy, place, _) =
+                    mirror_place(&reads, mirror, &source, CLAUDE_PROJECT_SOURCE_NAME, true);
+                mirrored.push(copy.clone());
+                let repository = SkillRepositoryConfig {
+                    name: CLAUDE_PROJECT_SOURCE_NAME.to_string(),
+                    source_uuid: source,
+                    transport: SkillRepoTransport::Filesystem {
+                        path: copy.to_string_lossy().into_owned(),
+                    },
+                };
+                plan.claude = Some((repository, place, dir));
+            }
+        }
     }
     mirror::prune(mirror.root(), &mirrored);
     plan
@@ -472,18 +729,20 @@ pub async fn apply_user_skills(
     global: Option<&GlobalDirs>,
     listed: &[PathBuf],
     mirror: &Mirror,
+    project: Option<&ProjectClaude>,
 ) {
-    if !config.skills.enabled {
-        return;
-    }
     let candidates = candidates(global, listed);
-    if candidates.is_empty() {
+    if !config.skills.enabled || (candidates.is_empty() && project.is_none()) {
+        mirror.set_mirrored(Vec::new(), None);
         return;
     }
     let repositories = config.skills.repositories.clone();
-    let mirror = mirror.clone();
-    let Ok(plan) =
-        tokio::task::spawn_blocking(move || plan(&repositories, candidates, &mirror)).await
+    let worker = mirror.clone();
+    let project = project.cloned();
+    let Ok(plan) = tokio::task::spawn_blocking(move || {
+        plan(&repositories, candidates, &worker, project.as_ref())
+    })
+    .await
     else {
         return;
     };
@@ -491,6 +750,13 @@ pub async fn apply_user_skills(
     for (at, repository) in plan.repositories.into_iter().enumerate() {
         skills.repositories.insert(at, repository);
     }
+    // The project's `.claude/skills` after every repository of the user's
+    // and the realm's: it is project text, ranked beside `.rkat/skills`
+    // (which the engine reads after every repository).
+    let claude = plan.claude.map(|(repository, place, dir)| {
+        skills.repositories.push(repository);
+        (place, dir)
+    });
     // The first directory holding each name, in order; then every later
     // holder of it (a later directory, the project) is remapped to it.
     let mut winners: Vec<(SkillName, SourceUuid)> = Vec::new();
@@ -510,11 +776,49 @@ pub async fn apply_user_skills(
         }
     }
     let project = SourceUuid::project_local();
-    remaps.extend(winners.into_iter().map(|(name, winner)| SkillKeyRemap {
+    remaps.extend(winners.iter().map(|(name, winner)| SkillKeyRemap {
         from: SkillKey::new(project.clone(), name.clone()),
-        to: SkillKey::new(winner, name),
+        to: SkillKey::new(winner.clone(), name.clone()),
         reason: Some("the user's own skill of this name".to_string()),
     }));
+    // What won each name, in rank order: the user's directories, then the
+    // project's `.claude/skills` on a name neither they nor its
+    // `.rkat/skills` hold.
+    let mut won: Vec<mirror::Mirrored> = winners
+        .iter()
+        .filter_map(|(name, source)| {
+            plan.places
+                .iter()
+                .find(|place| &place.source == source)?
+                .mirrored
+                .iter()
+                .find(|skill| &skill.key.skill_name == name)
+                .cloned()
+        })
+        .collect();
+    let read = claude.map(|(place, dir)| {
+        for skill in place.mirrored {
+            let name = &skill.key.skill_name;
+            let to = match winners.iter().find(|(won, _)| won == name) {
+                Some((_, winner)) => Some((winner.clone(), "the user's own skill of this name")),
+                None if plan.project_names.contains(name) => Some((
+                    project.clone(),
+                    "the project's .rkat/skills has a skill of this name",
+                )),
+                None => None,
+            };
+            match to {
+                Some((target, reason)) => remaps.push(SkillKeyRemap {
+                    from: skill.key.clone(),
+                    to: SkillKey::new(target, name.clone()),
+                    reason: Some(reason.to_string()),
+                }),
+                None => won.push(skill),
+            }
+        }
+        dir
+    });
+    mirror.set_mirrored(won, read);
     let mut edges: Vec<(SourceUuid, SourceUuid)> = Vec::new();
     for remap in remaps {
         // A remap the user configured for that key stays and wins; one
@@ -594,6 +898,15 @@ pub struct Inventory {
     pub threshold: usize,
 }
 
+/// The skills of the source `source` the mirror holds: those in its
+/// copy and those only the user may start.
+fn copies(mirror: &Mirror, source: &SourceUuid) -> usize {
+    [mirror.dir_of(source), mirror.user_only_dir_of(source)]
+        .iter()
+        .map(|dir| listed(dir).len())
+        .sum()
+}
+
 /// The skills directories `config` (as the realm config store serves it)
 /// builds with, `listed` the `skills.directories` in force, for the
 /// workspace `context_root`; each of the user's directories is counted in
@@ -627,7 +940,7 @@ pub fn report(
                 } else {
                     listed_source(&path)
                 };
-                Some(count(&mirror.dir_of(&source)).unwrap_or(0))
+                Some(copies(mirror, &source))
             };
             SkillDirectory {
                 place: if own {
@@ -646,6 +959,13 @@ pub fn report(
             place: SkillPlace::Project,
             skills: count(&project),
             path: project,
+        });
+    }
+    if let Some(claude) = mirror.project_read() {
+        directories.push(SkillDirectory {
+            place: SkillPlace::Project,
+            skills: Some(copies(mirror, &claude_project_source(context_root))),
+            path: claude,
         });
     }
     SkillsReport::On {
@@ -694,7 +1014,7 @@ mod tests {
         global: Option<&GlobalDirs>,
         listed: &[PathBuf],
     ) {
-        super::apply_user_skills(config, global, listed, &mirror_of(global, listed)).await;
+        super::apply_user_skills(config, global, listed, &mirror_of(global, listed), None).await;
     }
 
     /// [`super::report`] after a read of the realm config (which makes the
@@ -711,6 +1031,7 @@ mod tests {
                 &config.skills.repositories,
                 candidates(global, listed),
                 &mirror,
+                None,
             );
         }
         super::report(config, global, listed, context_root, &mirror)
@@ -1223,7 +1544,7 @@ mod tests {
         ];
         for (dir, why) in &cases {
             assert_eq!(project_overlap(dir, &own), Some(*why), "{dir:?}");
-            assert_eq!(skipped(dir, &own).as_deref(), Some(*why), "{dir:?}");
+            assert_eq!(skipped(dir, &own, None).as_deref(), Some(*why), "{dir:?}");
         }
         // Not yet there: the same holds.
         let fresh = tmp.path().join("fresh");
@@ -1233,10 +1554,10 @@ mod tests {
         );
         // A sibling of the workspace is the user's.
         assert_eq!(project_overlap(&b, &own), None);
-        assert_eq!(skipped(&b, &own), None);
+        assert_eq!(skipped(&b, &own, None), None);
         let mut listed: Vec<PathBuf> = cases.iter().map(|(dir, _)| dir.clone()).collect();
         listed.push(b.clone());
-        let listed = for_workspace(listed, &own);
+        let listed = for_workspace(listed, &own, None);
         assert_eq!(listed, std::slice::from_ref(&b));
         let mut config = Config::default();
         apply_user_skills(&mut config, Some(&global), &listed).await;
@@ -1413,7 +1734,7 @@ mod tests {
         let mirror = mirror_of(Some(&global), listed);
         mirror.set_readable(vec![std::fs::canonicalize(&a).unwrap()]);
         let mut config = Config::default();
-        super::apply_user_skills(&mut config, Some(&global), listed, &mirror).await;
+        super::apply_user_skills(&mut config, Some(&global), listed, &mirror, None).await;
         let names: Vec<String> = listing(&config, &project)
             .await
             .into_iter()
@@ -1462,6 +1783,271 @@ mod tests {
                 holder.display()
             )),
             "{notices:?}"
+        );
+    }
+
+    /// A skill written for Claude in `dir`, named `name`, described
+    /// `description`, with `extra` frontmatter lines.
+    fn claude_skill(dir: &Path, name: &str, description: &str, extra: &str) {
+        write_skill(
+            dir,
+            name,
+            &format!(
+                "---\ndescription: {description}\nallowed-tools: Read\n{extra}---\nbody of {description}\n"
+            ),
+        );
+    }
+
+    /// A skill only the user may start (`disable-model-invocation: true`)
+    /// is not in the engine's listing, wins its name over a later
+    /// directory's and the project's copy (the engine then lists and loads
+    /// neither), and is what the mirror names for a slash call, from its
+    /// copy out of every repository's reach.
+    #[tokio::test]
+    async fn a_user_only_skill_stays_out_of_the_inventory_and_wins_its_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let global = global(&tmp.path().join("cfg"));
+        let a = tmp.path().join("a");
+        let project = tmp.path().join("w");
+        claude_skill(
+            &global.skills_dir(),
+            "deploy",
+            "USER-DEPLOY",
+            "disable-model-invocation: true\nargument-hint: <env>\n",
+        );
+        described(&a, "deploy", "A-DEPLOY");
+        described(&a, "lint", "A-LINT");
+        described(&project.join(".rkat/skills"), "deploy", "P-DEPLOY");
+        let mirror = mirror_of(Some(&global), std::slice::from_ref(&a));
+        let mut config = Config::default();
+        super::apply_user_skills(
+            &mut config,
+            Some(&global),
+            std::slice::from_ref(&a),
+            &mirror,
+            None,
+        )
+        .await;
+        assert_eq!(
+            listing(&config, &project).await,
+            [(a.display().to_string(), "lint".into(), "A-LINT".into())]
+        );
+        let source = engine_source(&config, &project).await;
+        let deploy = SkillName::parse("deploy").unwrap();
+        for from in [listed_source(&a), SourceUuid::project_local()] {
+            assert!(
+                source
+                    .load(&SkillKey::new(from, deploy.clone()))
+                    .await
+                    .is_err(),
+                "a later copy of a user-only name is not served"
+            );
+        }
+        let mirrored = mirror.mirrored();
+        let user_only: Vec<&mirror::Mirrored> =
+            mirrored.iter().filter(|s| !s.invocation.model).collect();
+        assert_eq!(user_only.len(), 1);
+        let skill = user_only[0];
+        assert_eq!(skill.key, SkillKey::new(user_source(), deploy));
+        assert_eq!(skill.source_name, USER_SOURCE_NAME);
+        assert_eq!(skill.description, "USER-DEPLOY");
+        assert_eq!(skill.invocation.argument_hint.as_deref(), Some("<env>"));
+        assert!(
+            skill
+                .copy
+                .starts_with(mirror.user_only_dir_of(&user_source()))
+        );
+        assert!(
+            std::fs::read_to_string(&skill.copy)
+                .unwrap()
+                .contains("body of USER-DEPLOY")
+        );
+        // The slash call's list: the user's first, the user-only one with
+        // who may start it.
+        let callable = callable(&[], &mirrored);
+        assert_eq!(callable[0].name, "deploy");
+        assert!(!callable[0].invocation.model && callable[0].invocation.user);
+        // Skills off: nothing is named.
+        config.skills.enabled = false;
+        super::apply_user_skills(&mut config, Some(&global), &[], &mirror, None).await;
+        assert!(mirror.mirrored().is_empty());
+    }
+
+    /// The project's `.claude/skills` as [`ProjectClaude`] reads it,
+    /// trusted or not; the digest the trust was asked about is recorded.
+    fn claude_project(
+        workspace: &Path,
+        trusted: bool,
+    ) -> (
+        ProjectClaude,
+        std::sync::Arc<parking_lot::Mutex<Vec<String>>>,
+    ) {
+        let asked = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let seen = std::sync::Arc::clone(&asked);
+        (
+            ProjectClaude {
+                workspace: workspace.to_path_buf(),
+                trusted: std::sync::Arc::new(move |digest: &str| {
+                    seen.lock().push(digest.to_string());
+                    trusted
+                }),
+            },
+            asked,
+        )
+    }
+
+    /// A trusted project's `.claude/skills` is listed and loaded through
+    /// its copy, after every other repository; on a name one of the
+    /// user's directories holds the user's wins, on one its `.rkat/skills`
+    /// holds the native project skill wins (the engine lists and loads
+    /// those for the `.claude/skills` key too). Untrusted, nothing of it is
+    /// listed and its copy goes.
+    #[tokio::test]
+    async fn a_trusted_projects_claude_skills_rank_below_the_users_and_rkat_skills() {
+        let tmp = tempfile::tempdir().unwrap();
+        let global = global(&tmp.path().join("cfg"));
+        let project = tmp.path().join("w");
+        described(&global.skills_dir(), "review", "USER-REVIEW");
+        described(&project.join(".rkat/skills"), "lint", "P-LINT");
+        let claude_dir = claude_project_dir(&project);
+        claude_skill(&claude_dir, "review", "C-REVIEW", "");
+        claude_skill(&claude_dir, "lint", "C-LINT", "");
+        claude_skill(&claude_dir, "build", "C-BUILD", "context: fork\n");
+        let mirror = mirror_of(Some(&global), &[]);
+        let (trusted, asked) = claude_project(&project, true);
+        let mut config = Config::default();
+        super::apply_user_skills(&mut config, Some(&global), &[], &mirror, Some(&trusted)).await;
+        assert_eq!(
+            asked.lock().as_slice(),
+            [mirror::digest(&mirror::read_skills(&claude_dir, &|_| {
+                false
+            }))]
+        );
+        assert_eq!(
+            config.skills.repositories.last().map(|r| r.name.as_str()),
+            Some(CLAUDE_PROJECT_SOURCE_NAME)
+        );
+        assert_eq!(
+            listing(&config, &project).await,
+            [
+                ("project".into(), "lint".into(), "P-LINT".into()),
+                (
+                    CLAUDE_PROJECT_SOURCE_NAME.into(),
+                    "build".into(),
+                    "C-BUILD".into()
+                ),
+                (
+                    USER_SOURCE_NAME.into(),
+                    "review".into(),
+                    "USER-REVIEW".into()
+                ),
+            ]
+        );
+        let source = engine_source(&config, &project).await;
+        let claude = claude_project_source(&project);
+        let body = |name: &str| {
+            let key = SkillKey::new(claude.clone(), SkillName::parse(name).unwrap());
+            let source = &source;
+            async move { source.load(&key).await.unwrap().body }
+        };
+        assert!(body("review").await.starts_with("body of USER-REVIEW"));
+        assert!(body("lint").await.starts_with("body of P-LINT"));
+        let build = body("build").await;
+        assert!(build.starts_with(mirror::FORK_HEADING), "{build}");
+        assert!(build.contains("body of C-BUILD"), "{build}");
+        assert_eq!(mirror.project_read(), Some(claude_dir.clone()));
+        // `/context` names it as a project directory with its count.
+        let SkillsReport::On { directories, .. } =
+            super::report(&config, Some(&global), &[], &project, &mirror)
+        else {
+            panic!("skills are on");
+        };
+        let last = directories.last().unwrap();
+        assert_eq!(
+            (last.place, last.path.clone(), last.skills),
+            (SkillPlace::Project, claude_dir.clone(), Some(3))
+        );
+        // The slash call's list: the user's, then the inventory's, then
+        // the project's `.claude/skills` (only what won its name).
+        let listed = {
+            let runtime = meerkat_skills::DefaultSkillEngine::new(source, Vec::new());
+            let runtime = meerkat_core::skills::SkillRuntime::new(std::sync::Arc::new(runtime));
+            crate::tools::listed_skills(&runtime).await.unwrap()
+        };
+        let names: Vec<(String, String)> = callable(&listed, &mirror.mirrored())
+            .into_iter()
+            .filter(|s| s.source != "embedded")
+            .map(|s| (s.name, s.source))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("review".to_string(), USER_SOURCE_NAME.to_string()),
+                ("lint".to_string(), "project".to_string()),
+                ("build".to_string(), CLAUDE_PROJECT_SOURCE_NAME.to_string()),
+            ]
+        );
+        // Untrusted: not read, and its copy goes.
+        let (untrusted, _) = claude_project(&project, false);
+        let mut config = Config::default();
+        super::apply_user_skills(&mut config, Some(&global), &[], &mirror, Some(&untrusted)).await;
+        let names: Vec<String> = listing(&config, &project)
+            .await
+            .into_iter()
+            .map(|(_, name, _)| name)
+            .collect();
+        assert_eq!(names, ["lint", "review"]);
+        assert_eq!(mirror.project_read(), None);
+        assert!(!mirror.dir_of(&claude).exists());
+        assert!(
+            config
+                .skills
+                .repositories
+                .iter()
+                .all(|r| r.name != CLAUDE_PROJECT_SOURCE_NAME)
+        );
+    }
+
+    /// The user's listing of the workspace's own `.claude/skills` (as
+    /// written, inside it or holding it) is not read as the user's while
+    /// `skills.claude_project` reads it as the project's: the project's
+    /// text never ranks as the user's. With the setting off, the listing
+    /// is the user's, as any directory they list. The two readings never
+    /// share a source id.
+    #[test]
+    fn a_listed_claude_project_directory_is_the_projects_while_the_setting_reads_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().join("w");
+        let own = project.join(".rkat/skills");
+        let claude = claude_project_dir(&project);
+        std::fs::create_dir_all(&claude).unwrap();
+        let other = tmp.path().join("other");
+        for (dir, why) in [
+            (claude.clone(), "it is this workspace's .claude/skills"),
+            (
+                claude.join("x"),
+                "it is inside this workspace's .claude/skills",
+            ),
+            (
+                project.join(".claude"),
+                "it holds this workspace's .claude/skills",
+            ),
+        ] {
+            let skipped = skipped(&dir, &own, Some(&claude)).unwrap();
+            assert!(skipped.starts_with(why), "{skipped}");
+            assert!(skipped.ends_with("which skills.claude_project reads as the project's"));
+        }
+        let listed = vec![claude.clone(), other.clone()];
+        assert_eq!(
+            for_workspace(listed.clone(), &own, Some(&claude)),
+            std::slice::from_ref(&other)
+        );
+        assert_eq!(skipped(&claude, &own, None), None);
+        assert_eq!(for_workspace(listed.clone(), &own, None), listed);
+        assert_ne!(claude_project_source(&project), listed_source(&claude));
+        assert_eq!(
+            claude_project_source(&project),
+            claude_project_source(&tmp.path().join("w"))
         );
     }
 }

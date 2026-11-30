@@ -20,6 +20,7 @@ mod permissions;
 mod rehome;
 mod runs;
 mod shell;
+mod skills;
 mod turns;
 
 fn key(code: KeyCode) -> Msg {
@@ -109,6 +110,19 @@ fn agent_at(ev: AgentEvent, seq: u64) -> Msg {
 fn submit(app: &mut App, s: &str) -> Vec<Effect> {
     type_str(app, s);
     app.update(key(KeyCode::Enter))
+}
+
+/// `fx` is the look-up of a `/name` that is no command (and nothing
+/// else): answer it with no skills, as for a name no skill has; what
+/// that answer does.
+fn no_skill(app: &mut App, fx: &[Effect]) -> Vec<Effect> {
+    let [Effect::ListSkills { generation }] = fx else {
+        panic!("not a skill look-up: {fx:?}");
+    };
+    app.update(Msg::Skills {
+        generation: *generation,
+        skills: Ok(Vec::new()),
+    })
 }
 
 fn finished(result: Result<TurnSummary, TurnFailure>) -> Msg {

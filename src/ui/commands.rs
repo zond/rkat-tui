@@ -1185,7 +1185,7 @@ Keys:
   Shift+Tab                      cycle the permission mode: manual → accept edits → plan → auto
                                  (the status bar shows it; /mode sets one directly)
   Alt+P                          pick a model (as /model) without clearing the input
-  / (one-line input)             a menu of the matching commands opens above the input:
+  / (one-line input)             a menu of the matching commands, then skills, opens above the input:
                                  ↑/↓ choose, Tab completes, Enter completes a partial name
                                  (a full one sends), Esc closes it
   ! (first character)            shell mode: the rest runs as a command, as you (no sandbox)
@@ -1271,7 +1271,8 @@ Lists (/schedules, /permissions, /helpers, /mode, /memory, /wire, /settings, /re
 /// The paragraphs that end the help's commands, one per line (the help
 /// dialog wraps them). `/rewind` returns when the engine can rewind a
 /// session in place under the same identity (lukacf/meerkat#2126).
-const HELP_FOOTER: &str = "Start a prompt with // to send a literal leading slash.\n\
+const HELP_FOOTER: &str = "A skill the agent lists can be called as /<skill name> [arguments]: the agent opens it and follows it with your arguments (the / menu lists the skills after the commands; a command of the same name wins).\n\
+Start a prompt with // to send a literal leading slash.\n\
 There is no rewind: the agent's conversation cannot continue from before an earlier message yet (the engine cannot rewind a mob member's session in place); /new starts over.";
 
 /// The help dialog's commands: every slash command (from [`COMMANDS`]),
@@ -1350,9 +1351,9 @@ pub fn unescape_bang(input: &str) -> Option<String> {
     Some(format!("!{rest}"))
 }
 
-/// Parse a submitted line. Returns `None` when the line is not a slash command
-/// (no leading `/`, or a `//` escape).
-pub fn parse(input: &str) -> Option<Result<Command, CommandError>> {
+/// A slash command line's name and the rest verbatim (inner whitespace
+/// included, for `/remember`), trimmed; `None` when the line is not one.
+fn split_slash(input: &str) -> Option<(&str, &str)> {
     let trimmed = input.trim();
     let body = trimmed.strip_prefix('/')?;
     if body.starts_with('/') {
@@ -1360,8 +1361,20 @@ pub fn parse(input: &str) -> Option<Result<Command, CommandError>> {
     }
     let body = body.trim_start();
     let name = body.split_whitespace().next().unwrap_or_default();
-    // The rest verbatim (inner whitespace included, for `/remember`).
-    let rest = body.get(name.len()..).unwrap_or_default().trim();
+    Some((name, body.get(name.len()..).unwrap_or_default().trim()))
+}
+
+/// The arguments of a slash command line (after its name, trimmed; empty
+/// when it is no slash command): a skill call's arguments, verbatim.
+#[must_use]
+pub fn arguments(input: &str) -> &str {
+    split_slash(input).map_or("", |(_, rest)| rest)
+}
+
+/// Parse a submitted line. Returns `None` when the line is not a slash command
+/// (no leading `/`, or a `//` escape).
+pub fn parse(input: &str) -> Option<Result<Command, CommandError>> {
+    let (name, rest) = split_slash(input)?;
     Some(match spec(name) {
         Some(spec) => (spec.parse)(rest).ok_or(CommandError::Usage(spec)),
         None => Err(CommandError::Unknown(name.to_string())),

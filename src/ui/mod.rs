@@ -36,6 +36,8 @@ pub mod runtime;
 pub mod search;
 pub mod selection;
 mod shell;
+pub mod skill_call;
+mod skills;
 pub mod transcript;
 mod turn_state;
 mod turns;
@@ -596,6 +598,13 @@ pub enum Msg {
         generation: u64,
         paths: Vec<crate::mentions::PathEntry>,
     },
+    /// The runner's answer to [`Effect::ListSkills`]: the skills a slash
+    /// call can name, or why they could not be listed.
+    Skills {
+        /// The request it answers.
+        generation: u64,
+        skills: Result<Vec<crate::bootstrap::skills::CallableSkill>, String>,
+    },
     /// The runner's answer to [`Effect::DecideQuit`].
     QuitDecided(QuitDecision),
     /// A re-home moved this client to another workspace (`/rehome`): `@`
@@ -841,6 +850,13 @@ pub enum Effect {
     /// compaction policy); the client runner adds what the context holds and
     /// answers with one [`Msg::Notice`].
     ContextReport(String),
+    /// The skills a slash call can name (`rkat/skills`), for the `/` menu
+    /// or a `/name args` that is no built-in command; answered with
+    /// [`Msg::Skills`] of the same generation.
+    ListSkills {
+        /// Identifies this request.
+        generation: u64,
+    },
     /// A compaction completed: read its summary from the conversation's
     /// record (`rkat/transcript`; the event carries only its figures) and
     /// answer with [`Msg::CompactionSummary`].
@@ -1502,6 +1518,9 @@ pub struct App {
     completion: keys::Completion,
     /// The `!` commands ([`shell::ShellRuns`]).
     shell: shell::ShellRuns,
+    /// A skill call looked up, and what was sent meanwhile
+    /// ([`skills::SkillCalls`]).
+    skill_calls: skills::SkillCalls,
     /// The checklist panel ([`checklist::ChecklistPanel`]).
     checklist: checklist::ChecklistPanel,
     /// The line at the bottom of the screen when something was expanded
@@ -1553,6 +1572,7 @@ impl App {
             mouse: mouse::MouseState::default(),
             completion: keys::Completion::default(),
             shell: shell::ShellRuns::default(),
+            skill_calls: skills::SkillCalls::default(),
             checklist: checklist::ChecklistPanel::default(),
             fold_anchor: None,
             dirty: true,
@@ -2086,6 +2106,9 @@ impl App {
                 self.scroll.bottom();
             }
             Msg::Mentions { attached, sealed } => self.note_mentions(&attached, &sealed),
+            Msg::Skills { generation, skills } => {
+                self.skills_listed(generation, skills, now, &mut fx);
+            }
             Msg::PathIndex { generation, paths } => {
                 if self.completion.path_index == PathIndex::Indexing(generation) {
                     self.completion.path_index = PathIndex::Ready(paths);
@@ -2124,7 +2147,7 @@ impl App {
         self.settle_panel();
         self.status.helper_panel = !self.panel_rows.is_empty();
         self.follow_helper_picker();
-        self.refresh_menu();
+        self.refresh_menu(&mut fx);
         self.dirty |= dirty;
         fx
     }

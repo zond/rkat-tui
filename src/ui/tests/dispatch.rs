@@ -86,7 +86,8 @@ fn slash_commands_map_to_effects() {
     assert!(!app.transcript.is_empty());
     app.update(Msg::ResetTranscript(Vec::new()));
     assert!(app.transcript.is_empty());
-    assert!(run(&mut app, "/bogus").is_empty());
+    let fx = run(&mut app, "/bogus");
+    assert!(no_skill(&mut app, &fx).is_empty());
     assert!(matches!(
         app.transcript.blocks().last(),
         Some(Block::Notice { level: NoticeLevel::Warn, text }) if text.contains("/bogus")
@@ -403,7 +404,8 @@ fn the_wire_picker_lists_wires_first_and_removes_one_with_d_then_y() {
 fn unwire_is_an_unknown_command() {
     let mut app = App::new(StatusInfo::default());
     for typed in ["/unwire", "/unwire beta/main-ab12"] {
-        assert!(submit(&mut app, typed).is_empty(), "{typed}");
+        let fx = submit(&mut app, typed);
+        assert!(no_skill(&mut app, &fx).is_empty(), "{typed}");
         let (level, text) = last_notice(&app).unwrap();
         assert_eq!(level, NoticeLevel::Warn, "{typed}");
         assert!(text.contains("unknown command /unwire"), "{text}");
