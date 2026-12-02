@@ -154,13 +154,19 @@ impl EndpointRegistry {
     /// registry's own of the same name and dialect when this process
     /// discovered one (its key lists the models), else the daemon's as
     /// given (keyless: the picker says its list needs a key). An endpoint
-    /// only this process has is left out.
+    /// only this process has is left out. The allowed models
+    /// (`endpoints.<name>.models`) are always the daemon's.
     #[must_use]
     pub fn following(&self, daemon: Vec<Endpoint>) -> Self {
         let endpoints = daemon
             .into_iter()
             .map(|theirs| match self.get(&theirs.name) {
-                Some(own) if own.dialect == theirs.dialect => own.clone(),
+                // The daemon's `models` list is the one in force: this
+                // process may have been started without the flags that
+                // set it.
+                Some(own) if own.dialect == theirs.dialect => own
+                    .clone()
+                    .with_models(theirs.allowed_models().map(<[String]>::to_vec)),
                 _ => theirs,
             })
             .collect();

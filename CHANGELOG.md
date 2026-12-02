@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.12] - 2026-12-02
+
 ### Added
 
 - MCP servers from other coding tools' JSON files. `mcp.files` (your
@@ -67,7 +69,9 @@
   endpoints whatever the daemon had, each with "model listing needs an
   API key the TUI can read". An endpoint the daemon has and this client
   holds no key for still shows, with that line; one only this client
-  could reach does not. A bare model id resolves among the daemon's.
+  could reach does not. A bare model id resolves among the daemon's,
+  and an endpoint's allowed models (`endpoints.<name>.models`) are the
+  daemon's too.
 - `/trust` shows, for an HTTP MCP server, the names of the headers it
   sends and the `${…}` variables its URL and headers read (never a
   header's value), and for a stdio server the variables its environment

@@ -74,6 +74,29 @@ fn a_clients_endpoints_follow_the_daemons() {
     assert_eq!(listed.get("proxy").unwrap().priority, 5);
     assert!(listed.get("local").is_none() && listed.get("openai").is_none());
     assert!(own.following(Vec::new()).is_empty());
+
+    // The allowed models are the daemon's, on an endpoint this process
+    // has too: its own list (or none) does not show what the daemon
+    // would refuse.
+    let listed = own.following(vec![
+        Endpoint::builtin(WireDialect::Anthropic, None, SecretString::default())
+            .with_models(Some(vec!["model-a".to_string()])),
+    ]);
+    let anthropic = listed.get("anthropic").unwrap();
+    assert!(anthropic.has_key(), "this process's own key");
+    assert_eq!(
+        anthropic.allowed_models(),
+        Some(&["model-a".to_string()][..])
+    );
+    let restricted = EndpointRegistry::from_endpoints(vec![
+        ep("anthropic", WireDialect::Anthropic, true).with_models(Some(vec!["model-b".into()])),
+    ]);
+    let listed = restricted.following(vec![Endpoint::builtin(
+        WireDialect::Anthropic,
+        None,
+        SecretString::default(),
+    )]);
+    assert_eq!(listed.get("anthropic").unwrap().allowed_models(), None);
 }
 
 #[test]
