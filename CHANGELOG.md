@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- After a storage failure, "the agent was reloaded" could show twice
+  (and the conversation be read twice) for the client that sent the
+  message, on a slow machine.
+
 ## [0.1.12] - 2026-12-02
 
 ### Added

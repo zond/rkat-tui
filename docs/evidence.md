@@ -5948,3 +5948,16 @@ start. Tests: `bootstrap::mcp_import::tests::the_listed_imported_servers_are_mar
 and on the rig `mcp_oauth::a_login_on_an_imported_server_marks_it_in_the_users_file_and_logs_in`
 (the tool reaches the running session after the login),
 `mcp_oauth::a_project_files_server_is_marked_only_after_its_url_is_confirmed`.
+
+## The reloaded line shown twice on a slow machine (2026-12-02)
+
+Hosted CI failed `storage::the_next_message_reloads_the_agent_and_is_answered`
+once: the client showed the reloaded line twice. The daemon told the
+sending client of the reload two ways, the `rkat/reloaded` note to every
+client and the `AGENT_RELOADED` answer to its send, written by different
+tasks in no fixed order. The client folds the second into a reopen still
+under way; when the first reopen had already ended (a slow runner), the
+second started another and said the line again. Now the client whose
+send was refused gets only the answer (`Decisions::broadcast_but`,
+`storage::reload`'s `asker`); other clients get the note. Pinned by
+`storage::the_sender_hears_of_the_reload_in_its_answer_and_others_in_a_note`.

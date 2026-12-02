@@ -187,7 +187,7 @@ pub(crate) async fn steer_member_as(
     };
     let receipt = match send(text.clone()).await {
         Err(meerkat_mob::MobError::MemberReloadRequired { reason, .. }) => {
-            crate::daemon::storage::reload(core, mob, &member, &reason, true).await?;
+            crate::daemon::storage::reload(core, mob, &member, &reason, None).await?;
             send(text).await?
         }
         other => other?,

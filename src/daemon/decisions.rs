@@ -432,9 +432,15 @@ impl Decisions {
     /// Push the notification `method` with `params` to every attached
     /// client (the approval engine's notes, [`protocol::APPROVAL_NOTE`]).
     pub fn broadcast(&self, method: &str, params: &impl serde::Serialize) {
+        self.broadcast_but(None, method, params);
+    }
+
+    /// [`Self::broadcast`] to every attached client but `except` (a
+    /// client that hears the same in the answer to its own request).
+    pub fn broadcast_but(&self, except: Option<u64>, method: &str, params: &impl serde::Serialize) {
         let line = protocol::notification_line(method, params);
-        for client in self.clients.lock().values() {
-            if client.open.load(Ordering::Relaxed) {
+        for (id, client) in self.clients.lock().iter() {
+            if Some(*id) != except && client.open.load(Ordering::Relaxed) {
                 let _ = client.out.send(super::serve::Outgoing::line(line.clone()));
             }
         }

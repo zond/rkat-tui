@@ -259,16 +259,18 @@ pub fn watch_free_space(
 /// `MemberReloadRequired` (`reason`, its words: logged and audited, never
 /// shown). An agent's clients are told it was reloaded
 /// ([`super::protocol::RELOADED`]: they open its event stream again and
-/// say [`RELOADED_LINE`]), and, when `tell_failure`, that the reload
-/// failed (a client whose own send it was hears it in that send's
-/// answer instead); a helper's reload is logged and audited only (a send
-/// that still fails goes on as any refused send to a helper does).
+/// say [`RELOADED_LINE`]), or that the reload failed. The client
+/// `asker`, whose own send the engine refused, is told neither: it
+/// hears both in that send's answer, and a note beside the answer would
+/// have it open the stream twice (the two travel apart, in no fixed
+/// order). A helper's reload is logged and audited only (a send that
+/// still fails goes on as any refused send to a helper does).
 pub async fn reload(
     core: &Core,
     mob: &MobId,
     member: &AgentIdentity,
     reason: &str,
-    tell_failure: bool,
+    asker: Option<u64>,
 ) -> Result<(), MobError> {
     tracing::warn!(%mob, %member, %reason, "the engine needs the member reloaded (a storage write failed); reloading it");
     let agent = (mob.as_str() == super::MOB_ID).then(|| member.to_string());
@@ -290,7 +292,8 @@ pub async fn reload(
             if let Some(agent) = agent
                 && let Some(session_id) = core.conversations.current(&agent)
             {
-                core.decisions.broadcast(
+                core.decisions.broadcast_but(
+                    asker,
                     super::protocol::RELOADED,
                     &super::protocol::SwitchedNote { agent, session_id },
                 );
@@ -299,7 +302,7 @@ pub async fn reload(
         Err(err) => {
             tracing::warn!(%mob, %member, error = %err, "the member's reload failed");
             audit(format!("{member} of {mob}: reload failed: {err}"));
-            if let Some(agent) = agent.filter(|_| tell_failure) {
+            if let Some(agent) = agent.filter(|_| asker.is_none()) {
                 core.decisions
                     .agent_notice(agent, true, reload_failed_line(&core.realm));
             }

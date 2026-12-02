@@ -140,6 +140,59 @@ async fn a_daemon_note_reloads_the_agent_and_reaches_it() {
     rig.quit().await;
 }
 
+/// The client whose send the engine refused hears of the reload in that
+/// send's answer and gets no `rkat/reloaded` note beside it (the two
+/// travel apart, so a client given both could open the agent's stream
+/// twice and say the reloaded line twice); the agent's other client gets
+/// the note. The sender's silence is read after a later call of its own
+/// was answered: a note to it would have been written before the note the
+/// other client already holds, so ahead of that answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_sender_hears_of_the_reload_in_its_answer_and_others_in_a_note() {
+    use rkat_tui::daemon::protocol;
+    let ws = Workspace::new();
+    let llm = ScriptedLlmClient::new(vec![]);
+    let daemon = rig::Running::start(&ws.root, &llm).await;
+    let (sender, mut sender_notes) = daemon.connect_bound_with_notes().await;
+    let (_other, mut other_notes) = daemon.connect_bound_with_notes().await;
+    assert!(daemon.local().degrade_for_test(sender.agent()).await);
+    let refused = sender
+        .call(
+            "mob/member_send",
+            serde_json::json!({
+                "mob_id": "tui",
+                "agent_identity": sender.agent(),
+                "content": "one after the failure",
+            }),
+        )
+        .await;
+    let Err(rkat_tui::client::ClientError::Rpc { code, message, .. }) = refused else {
+        panic!("the send is turned back: {refused:?}");
+    };
+    assert_eq!(code, protocol::AGENT_RELOADED);
+    assert_eq!(message, RELOADED_LINE);
+    common::within(async {
+        loop {
+            let note = other_notes
+                .recv()
+                .await
+                .expect("the other client's connection open");
+            if note.method == protocol::RELOADED {
+                return;
+            }
+        }
+    })
+    .await;
+    sender
+        .call("rkat/status", serde_json::json!({}))
+        .await
+        .unwrap();
+    while let Ok(note) = sender_notes.try_recv() {
+        assert_ne!(note.method, protocol::RELOADED, "{:?}", note.params);
+    }
+    daemon.stop().await;
+}
+
 /// A write of the helpers' bindings that fails (a full
 /// disk, injected) is told to the agent's client once, in plain words
 /// naming the file and what a restart would get wrong, and the audit log

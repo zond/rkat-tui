@@ -577,13 +577,19 @@ pub trait LocalMethods: Send + Sync {
     }
     /// The engine refused `caller`'s input with `MemberReloadRequired`
     /// (`reason`, its words): reload the caller's agent
-    /// ([`super::storage::reload`]). The error is what the client is told
-    /// instead of the engine's words.
+    /// ([`super::storage::reload`]); `client` is the caller's own
+    /// client, which the answer tells. The error is what the client is
+    /// told instead of the engine's words.
     ///
     /// # Errors
     ///
     /// The reload failed (or this host cannot reload).
-    async fn reload_agent(&self, _caller: &Caller, _reason: &str) -> Result<(), String> {
+    async fn reload_agent(
+        &self,
+        _caller: &Caller,
+        _client: u64,
+        _reason: &str,
+    ) -> Result<(), String> {
         Err(self.storage_failed_text())
     }
     /// The engine answered the send the client keyed `key` with `answer`
@@ -637,7 +643,7 @@ impl LocalMethods for Local {
         Some(self.registry().destroyed_mobs())
     }
 
-    async fn reload_agent(&self, caller: &Caller, reason: &str) -> Result<(), String> {
+    async fn reload_agent(&self, caller: &Caller, client: u64, reason: &str) -> Result<(), String> {
         let Some(agent) = caller.agent.as_deref() else {
             return Err(self.storage_failed_text());
         };
@@ -646,7 +652,7 @@ impl LocalMethods for Local {
             &meerkat_mob::MobId::from(super::MOB_ID),
             &meerkat_mob::AgentIdentity::from(agent),
             reason,
-            false,
+            Some(client),
         )
         .await
         .map_err(|_| self.storage_failed_text())
@@ -853,7 +859,7 @@ async fn proxy_with<R, W, E, L>(
                                 let caller = caller.clone();
                                 let out_tx = out_tx.downgrade();
                                 tokio::spawn(async move {
-                                    match local.reload_agent(&caller, &reason).await {
+                                    match local.reload_agent(&caller, client_id, &reason).await {
                                         Ok(()) => {
                                             answer["error"]["code"] =
                                                 Value::from(protocol::AGENT_RELOADED);

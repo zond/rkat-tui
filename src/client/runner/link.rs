@@ -505,9 +505,9 @@ impl Runner {
                 }
             }
             // The agent was reloaded after a storage failure: its stream
-            // ended with the old registration; open it again (once: a
-            // send of this client's that the reload turned back reopens
-            // it itself, `send_after_reload`).
+            // ended with the old registration; open it again. (A send
+            // of this client's own that the reload turned back gets no
+            // such note: its answer reopens it, `send_after_reload`.)
             Push::Reloaded(reloaded)
                 if reloaded.agent == link.connection.agent()
                     && reloaded.session_id == link.session =>
