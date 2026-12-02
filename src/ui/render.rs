@@ -1054,17 +1054,17 @@ pub fn status_bar_fit_in(
     line
 }
 
-/// [`status_bar_fit_in`] in the default theme.
+/// [`status_bar_fit_in`] in the `terminal` theme.
 #[cfg(any(test, feature = "test-support"))]
 pub fn status_bar_fit(status: &StatusInfo, now: Instant, width: usize) -> Line<'static> {
-    status_bar_fit_in(status, now, width, &super::theme::DEFAULT)
+    status_bar_fit_in(status, now, width, &super::theme::TERMINAL)
 }
 
 /// The styled status bar (drawn on a reversed background), with the
-/// send-now hint in full, in the default theme.
+/// send-now hint in full, in the `terminal` theme.
 #[cfg(any(test, feature = "test-support"))]
 pub fn status_bar(status: &StatusInfo, now: Instant) -> Line<'static> {
-    status_bar_with(status, now, SEND_NOW_HINTS[0], &super::theme::DEFAULT)
+    status_bar_with(status, now, SEND_NOW_HINTS[0], &super::theme::TERMINAL)
 }
 
 fn status_bar_with(status: &StatusInfo, now: Instant, send_now: &str, t: &Theme) -> Line<'static> {
@@ -1199,12 +1199,12 @@ fn prefixed(
     }
 }
 
-/// How the default theme draws the user's own message: a grey band
+/// How the `terminal` theme draws the user's own message: a grey band
 /// (256-colour palette) with bright bold text, both colours set so the
 /// band reads on dark and light terminal themes alike (the theme's
 /// `user_band`).
 #[cfg(any(test, feature = "test-support"))]
-pub const USER_BAND: Style = super::theme::DEFAULT.user_band;
+pub const USER_BAND: Style = super::theme::TERMINAL.user_band;
 
 /// Lay out one block at `width` (including a trailing spacer line) in
 /// theme `t`. The transcript's one boundary to the screen: the
@@ -1216,10 +1216,10 @@ pub fn block_lines_in(block: &Block, width: u16, t: &Theme) -> Vec<Line<'static>
     super::markdown::without_bidi(block_lines_raw(block, width, t))
 }
 
-/// [`block_lines_in`] in the default theme.
+/// [`block_lines_in`] in the `terminal` theme.
 #[cfg(any(test, feature = "test-support"))]
 pub fn block_lines(block: &Block, width: u16) -> Vec<Line<'static>> {
-    block_lines_in(block, width, &super::theme::DEFAULT)
+    block_lines_in(block, width, &super::theme::TERMINAL)
 }
 
 fn block_lines_raw(block: &Block, width: u16, t: &Theme) -> Vec<Line<'static>> {

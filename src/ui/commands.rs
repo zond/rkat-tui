@@ -702,7 +702,7 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "theme",
         aliases: &[],
-        usage: "[[--user] default | muted | light | colorblind | mono]",
+        usage: "[[--user] terminal | muted | light | colorblind | mono]",
         summary: "pick or set the colour theme",
         help: &[
             (
@@ -711,7 +711,7 @@ pub static COMMANDS: &[CommandSpec] = &[
             ),
             (
                 "/theme [--user] <name>",
-                "set it: default, muted (softer), light (light terminals),\ncolorblind (blue/orange for green/red) or mono (no colour);\nrecorded for this workspace, with --user in your own tui.toml",
+                "set it: terminal (your terminal's own colours), muted\n(softer, the theme with none chosen), light (light terminals),\ncolorblind (blue/orange for green/red) or mono (no colour);\nrecorded for this workspace, with --user in your own tui.toml",
             ),
         ],
         parse: parse_theme,

@@ -33,13 +33,16 @@
   the whole screen as you move (Enter applies it, Esc keeps the one
   before), with a sample of every colour role under the list;
   `/theme <name>` sets one, `/theme --user <name>` in your own
-  `tui.toml`. `default` is the colours as before, `muted` the same hues
-  softer, `light` for a light terminal, `colorblind` blue and orange
-  where the default has green and red, `mono` no colour at all. The
-  setting is `ui.theme` (your `tui.toml`, the workspace's, `--set`, a
-  project's `.rkat/tui.toml` as every `[ui]` setting); a change applies
-  at once, to what is drawn already too, in every attached client. With
-  `NO_COLOR` set and no theme chosen, the theme is `mono`.
+  `tui.toml`. `terminal` is your terminal's own named colours (the
+  colours as before), `muted` the same hues softer, `light` for a light
+  terminal, `colorblind` blue and orange where `terminal` has green and
+  red, `mono` no colour at all. The setting is `ui.theme` (your
+  `tui.toml`, the workspace's, `--set`, a project's `.rkat/tui.toml` as
+  every `[ui]` setting); a change applies at once, to what is drawn
+  already too, in every attached client. With no theme chosen the theme
+  is `muted`; with `NO_COLOR` set it is `mono`, and on a terminal
+  without 256 colours (`TERM` is `linux`, `dumb`, `ansi` or `vt…`) it is
+  `terminal`.
 - `/theme`'s, `/model`'s and `/auto model`'s argument completes: a
   theme's name, an endpoint of the daemon's (`gateway:`).
 - `/mcp login` works on an HTTP or SSE server imported from another
@@ -53,6 +56,9 @@
 
 ### Changed
 
+- The colours rkat-tui draws with by default are now the softer `muted`
+  ones (with no theme chosen, `NO_COLOR` unset and a terminal with 256
+  colours); `/theme terminal` gives the previous look.
 - The retry notice counts attempts with the original call: the first
   retry reads `⟳ attempt 2/4: <why> (<delay>ms)`, where it read `⟳ retry
   1/3`.

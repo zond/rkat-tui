@@ -888,7 +888,7 @@ fn model_picker_lines_in(
 }
 
 /// `── litellm (openai dialect, http://localhost:4000) ──`.
-/// [`model_picker_lines_in`] in the default theme.
+/// [`model_picker_lines_in`] in the `terminal` theme.
 #[cfg(test)]
 fn model_picker_lines(
     picker: &ModelPicker,
@@ -896,7 +896,13 @@ fn model_picker_lines(
     width: usize,
     max_lines: usize,
 ) -> Vec<Line<'static>> {
-    model_picker_lines_in(picker, prices, width, max_lines, &crate::ui::theme::DEFAULT)
+    model_picker_lines_in(
+        picker,
+        prices,
+        width,
+        max_lines,
+        &crate::ui::theme::TERMINAL,
+    )
 }
 
 fn group_header(group: &ModelGroup) -> String {

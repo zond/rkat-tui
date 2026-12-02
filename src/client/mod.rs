@@ -411,8 +411,9 @@ pub fn app_setup(config: &ClientConfig) -> AppSetup {
         compaction: config.compaction.normalized().0,
         ui: config.ui,
         workspace: config.scope.project_root.clone(),
-        no_color: crate::config::settings::ThemeName::no_color(
+        theme_env: crate::config::settings::ThemeEnv::from_vars(
             std::env::var_os("NO_COLOR").as_deref(),
+            std::env::var_os("TERM").as_deref(),
         ),
     }
 }

@@ -532,10 +532,12 @@ fn mcp_oauth_servers_are_the_users_own_and_never_the_projects() {
     assert!(setting.parse("two words").is_err());
 }
 
-/// `ui.theme`: unset by default (then `default`, or `mono` under
-/// `NO_COLOR`), the workspace's beats the user's, the command line beats
-/// both; a project's `.rkat/tui.toml` may set it (as every `[ui]`
-/// setting) unless the command line did; an unknown name is refused.
+/// `ui.theme`: unset by default (then `muted`, or `mono` under
+/// `NO_COLOR`, or `terminal` on a terminal without 256 colours), the
+/// workspace's beats the user's, the command line beats both; a
+/// project's `.rkat/tui.toml` may set it (as every `[ui]` setting)
+/// unless the command line did; an unknown name is refused, `default`
+/// among them; `terminal` is a name.
 #[test]
 fn ui_theme_layers_like_the_other_ui_settings() {
     use super::settings::ThemeName;
@@ -564,6 +566,12 @@ fn ui_theme_layers_like_the_other_ui_settings() {
     assert_eq!(layered.ui.theme, Some(ThemeName::Mono));
     write(&realm, "[ui]\ntheme = \"neon\"\n");
     assert!(load_layered_with(&realm, Some(&user), &project, None).is_err());
+    write(&realm, "[ui]\ntheme = \"default\"\n");
+    assert!(load_layered_with(&realm, Some(&user), &project, None).is_err());
+    write(&realm, "[ui]\ntheme = \"terminal\"\n");
+    write(&project, "");
+    let layered = load_layered_with(&realm, Some(&user), &project, None).unwrap();
+    assert_eq!(layered.ui.theme, Some(ThemeName::Terminal));
 }
 
 #[test]

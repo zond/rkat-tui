@@ -390,8 +390,9 @@ pub struct UiSettings {
     /// Whether the task checklist shows under the input (Ctrl+T toggles
     /// it and records the choice; default hidden).
     pub checklist: ChecklistView,
-    /// The colour theme (`None`: no layer chose one, so `default`, or
-    /// `mono` when `NO_COLOR` is set; [`ThemeName::effective`]).
+    /// The colour theme (`None`: no layer chose one, so `muted`, or
+    /// `mono` when `NO_COLOR` is set, or `terminal` on a terminal without
+    /// 256 colours; [`ThemeName::effective`]).
     #[serde(default)]
     pub theme: Option<ThemeName>,
 }

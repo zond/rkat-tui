@@ -1454,14 +1454,15 @@ impl ListPicker {
     }
 }
 
-/// The picker's lines as [`list_picker_parts`] draws them.
+/// The picker's lines as [`list_picker_parts`] draws them, in the
+/// `terminal` theme (as an `App` no settings reached draws).
 #[cfg(test)]
 pub(super) fn list_picker_lines(
     picker: &ListPicker,
     width: usize,
     max_lines: usize,
 ) -> Vec<Line<'static>> {
-    list_picker_parts(picker, width, max_lines, &super::theme::DEFAULT).0
+    list_picker_parts(picker, width, max_lines, &super::theme::TERMINAL).0
 }
 
 /// The picker's lines ([`list_picker_parts`]) at least `min_lines` long (capped by

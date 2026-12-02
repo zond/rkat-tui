@@ -1531,19 +1531,32 @@ pub struct App {
     /// or folded ([`Self::keep_bottom`]): the next frame puts it back
     /// there ([`ScrollState::anchor_bottom`]).
     fold_anchor: Option<FoldAnchor>,
-    /// The colour theme chosen and the environment's `NO_COLOR`
+    /// The colour theme chosen and what the environment says of colour
     /// ([`ThemeChoice`]).
     theme: ThemeChoice,
     dirty: bool,
 }
 
-/// The theme the layers chose (`None`: none) and whether `NO_COLOR` asks
-/// for none; with the `/theme` picker's preview they make the theme in
-/// force ([`App::sync_theme`]).
-#[derive(Debug, Clone, Copy, Default)]
+/// The theme the layers chose (`None`: none) and what the environment
+/// says of colour (`NO_COLOR`, `TERM`); with the `/theme` picker's
+/// preview they make the theme in force ([`App::sync_theme`]).
+#[derive(Debug, Clone, Copy)]
 struct ThemeChoice {
     chosen: Option<theme::ThemeName>,
-    no_color: bool,
+    env: theme::ThemeEnv,
+}
+
+impl Default for ThemeChoice {
+    /// Chosen: `terminal`, until [`App::with_theme`] says what the
+    /// settings and the environment give. Only tests build an `App`
+    /// without it (the client always calls it), and they draw the
+    /// `terminal` table, as the test-only drawing wrappers do.
+    fn default() -> Self {
+        Self {
+            chosen: Some(theme::ThemeName::Terminal),
+            env: theme::ThemeEnv::default(),
+        }
+    }
 }
 
 impl App {
@@ -1596,12 +1609,13 @@ impl App {
         }
     }
 
-    /// The theme the layers chose (`None`: none) and whether the
-    /// environment's `NO_COLOR` asks for no colour (then `mono`, unless a
-    /// theme was chosen).
+    /// The theme the layers chose (`None`: none) and what the environment
+    /// says of colour: with none chosen, `muted`, or `mono` under
+    /// `NO_COLOR`, or `terminal` on a terminal without 256 colours
+    /// ([`theme::ThemeName::effective`]).
     #[must_use]
-    pub fn with_theme(mut self, chosen: Option<theme::ThemeName>, no_color: bool) -> Self {
-        self.theme = ThemeChoice { chosen, no_color };
+    pub fn with_theme(mut self, chosen: Option<theme::ThemeName>, env: theme::ThemeEnv) -> Self {
+        self.theme = ThemeChoice { chosen, env };
         self.sync_theme();
         self
     }
@@ -1612,16 +1626,17 @@ impl App {
         self.transcript.theme()
     }
 
-    /// The theme chosen (or `NO_COLOR`'s `mono`, or `default`), whatever
-    /// the `/theme` picker previews.
+    /// The theme chosen, else the environment's
+    /// ([`theme::ThemeName::effective`]), whatever the `/theme` picker
+    /// previews.
     #[must_use]
     pub fn theme_in_force(&self) -> theme::ThemeName {
-        theme::ThemeName::effective(self.theme.chosen, self.theme.no_color)
+        theme::ThemeName::effective(self.theme.chosen, self.theme.env)
     }
 
     /// The theme in force: the `/theme` picker's highlighted row while it
-    /// is open (a preview), else the one chosen, else `mono` under
-    /// `NO_COLOR`, else `default`. A change lays the transcript out again.
+    /// is open (a preview), else [`Self::theme_in_force`]. A change lays
+    /// the transcript out again.
     fn sync_theme(&mut self) {
         let preview = match &self.modal {
             Some(Modal::List(picker)) if picker.kind == PickerKind::Theme => picker

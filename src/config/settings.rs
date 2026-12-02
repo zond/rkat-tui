@@ -463,26 +463,56 @@ impl ChecklistView {
 
 /// The colour theme the client draws with (`tui.toml` `[ui] theme`;
 /// [`crate::ui::theme`] holds each one's table).
+///
+/// Its `Default` is `terminal`: the table drawn before anything said
+/// which theme is in force (a transcript before
+/// [`crate::ui::transcript::Transcript::set_theme`], an `App` no
+/// settings reached, which only tests build). With no theme chosen the
+/// theme in force is [`Self::effective`]'s, `muted` on most terminals.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ThemeName {
-    /// The named ANSI colours rkat-tui always drew with.
+    /// The terminal's own named ANSI colours.
     #[default]
-    Default,
-    /// The same hues, softer (256-colour palette, no bold colour bands).
+    Terminal,
+    /// The same hues, softer (256-colour palette, no bold colour bands):
+    /// the theme in force when none is chosen.
     Muted,
     /// For a terminal with a light background.
     Light,
-    /// Blue and orange where the default has green and red.
+    /// Blue and orange where `terminal` has green and red.
     Colorblind,
     /// No colour: bold, dim, reverse and underline only.
     Mono,
 }
 
+/// What the environment says of colour, read once when the client
+/// starts: it decides the theme in force while none is chosen
+/// ([`ThemeName::effective`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ThemeEnv {
+    /// `NO_COLOR` is set and non-empty ([`ThemeName::no_color`]).
+    pub no_color: bool,
+    /// `TERM` names a terminal that cannot show the 256-colour palette
+    /// `muted` uses ([`ThemeName::few_colours`]).
+    pub few_colours: bool,
+}
+
+impl ThemeEnv {
+    /// From the values of `NO_COLOR` and `TERM` (`None`: unset).
+    #[must_use]
+    pub fn from_vars(no_color: Option<&std::ffi::OsStr>, term: Option<&std::ffi::OsStr>) -> Self {
+        Self {
+            no_color: ThemeName::no_color(no_color),
+            few_colours: ThemeName::few_colours(term),
+        }
+    }
+}
+
 impl ThemeName {
     /// Every theme, in the order `/theme` lists them.
     pub const ALL: [Self; 5] = [
-        Self::Default,
+        Self::Terminal,
         Self::Muted,
         Self::Light,
         Self::Colorblind,
@@ -493,7 +523,7 @@ impl ThemeName {
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Default => "default",
+            Self::Terminal => "terminal",
             Self::Muted => "muted",
             Self::Light => "light",
             Self::Colorblind => "colorblind",
@@ -507,15 +537,16 @@ impl ThemeName {
         Self::ALL.into_iter().find(|theme| theme.as_str() == name)
     }
 
-    /// The theme in force: the one chosen, else `mono` when `no_color`
-    /// (the environment's `NO_COLOR` is set and non-empty), else
-    /// `default`. An explicit choice wins over `NO_COLOR`.
+    /// The theme in force: the one chosen; else `mono` when `NO_COLOR`
+    /// asks for no colour; else `terminal` on a terminal with too few
+    /// colours for `muted`; else `muted`. An explicit choice always wins.
     #[must_use]
-    pub fn effective(chosen: Option<Self>, no_color: bool) -> Self {
+    pub fn effective(chosen: Option<Self>, env: ThemeEnv) -> Self {
         match chosen {
             Some(theme) => theme,
-            None if no_color => Self::Mono,
-            None => Self::Default,
+            None if env.no_color => Self::Mono,
+            None if env.few_colours => Self::Terminal,
+            None => Self::Muted,
         }
     }
 
@@ -524,6 +555,18 @@ impl ThemeName {
     #[must_use]
     pub fn no_color(value: Option<&std::ffi::OsStr>) -> bool {
         value.is_some_and(|value| !value.is_empty())
+    }
+
+    /// Whether `term` (the environment's `TERM`) names a terminal that
+    /// cannot show the 256-colour palette, decided conservatively: `linux`
+    /// (the console), `dumb`, `ansi`, or a name starting with `vt`. Unset,
+    /// empty and every other name count as able.
+    #[must_use]
+    pub fn few_colours(term: Option<&std::ffi::OsStr>) -> bool {
+        let Some(term) = term.and_then(std::ffi::OsStr::to_str) else {
+            return false;
+        };
+        matches!(term, "linux" | "dumb" | "ansi") || term.starts_with("vt")
     }
 }
 

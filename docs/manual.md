@@ -243,19 +243,25 @@ drawn already, in every client attached to the daemon.
 
 | Theme | For |
 |---|---|
-| `default` | The named terminal colours, as rkat-tui always drew |
-| `muted` | The same hues, softer (256-colour palette); no bold colour band |
+| `terminal` | Your terminal's own named colours (what rkat-tui drew with before `muted` became the default) |
+| `muted` | The same hues, softer (256-colour palette); no bold colour band. The theme when none is chosen |
 | `light` | A terminal with a light background: dark colours, no light yellow or white text |
-| `colorblind` | Red/green colour blindness: blue where the default has green, orange where it has red |
+| `colorblind` | Red/green colour blindness: blue where `terminal` has green, orange where it has red |
 | `mono` | No colour: bold for a warning, bold underline for an error, dim, reverse and underline |
 
 Where colour alone says something (the context gauge at 70% and 90%, a
 notice's warning or error, a failed job's outcome), `mono` marks it with
 bold or bold underline; everywhere else a glyph or a word says it too
-(`✓`/`✗`, a diff's `+`/`-`, `allowed`/`blocked`). With the environment
-variable `NO_COLOR` set (and not empty) and no theme chosen in any
-layer, the theme is `mono`; a theme you chose wins. A project's
-`.rkat/tui.toml` may set `ui.theme`, as every `[ui]` setting.
+(`✓`/`✗`, a diff's `+`/`-`, `allowed`/`blocked`).
+
+With no theme chosen in any layer, the theme is `muted`, except: with
+the environment variable `NO_COLOR` set (and not empty) it is `mono`,
+and on a terminal that cannot show the 256-colour palette `muted` uses
+it is `terminal`. rkat-tui decides that from `TERM` alone, cautiously:
+`linux` (the console), `dumb`, `ansi` and names starting with `vt` count
+as such a terminal; any other name, or none, does not. A theme you chose
+always wins over both. A project's `.rkat/tui.toml` may set `ui.theme`,
+as every `[ui]` setting.
 
 ### Checkpoints of long runs
 
@@ -1387,7 +1393,7 @@ says when a change made while the daemon runs applies.
 | `ui.bell`: Ring the bell when a turn ends or a prompt opens while the terminal is not focused. | `true` or `false` | true | may set it (the command line wins) | at once | — |
 | `ui.mouse`: Capture the mouse (wheel scrolling, click to expand, drag to copy); `false` leaves selection to the terminal. | `true` or `false` | true | may set it (the command line wins) | at the next start | `--no-mouse` |
 | `ui.checklist`: Whether the task checklist shows under the input. | `hidden`, `shown` | hidden | may set it (the command line wins) | at once | Ctrl+T |
-| `ui.theme`: The colour theme: `default`, `muted` (softer), `light` (light terminals), `colorblind` (blue/orange for green/red), `mono` (no colour). | `default`, `muted`, `light`, `colorblind`, `mono` | `default` (`mono` when `NO_COLOR` is set) | may set it (the command line wins) | at once | `/theme` |
+| `ui.theme`: The colour theme: `terminal` (the terminal's own colours), `muted` (softer), `light` (light terminals), `colorblind` (blue/orange for green/red), `mono` (no colour). | `terminal`, `muted`, `light`, `colorblind`, `mono` | `muted` (`mono` under `NO_COLOR`, `terminal` on a terminal without 256 colours) | may set it (the command line wins) | at once | `/theme` |
 | `pricing.fetch`: Whether the community price list is fetched for the cost readout. | `true` or `false` | true | may only set `false` | at the next start | `--no-pricing-fetch` |
 | `daemon.principal`: The person every attached client decides approval requests as. | text (at most 200 characters) | the login name ($USER, else $LOGNAME, else owner) | may not set it | at the next start | — |
 | `mcp.oauth_redirect_uri`: The loopback redirect of `/mcp login` (`http://localhost:8976/callback`): host `127.0.0.1`, `localhost` or `[::1]`, an explicit port, a path. | an `http` loopback URI with an explicit port and a path (`http://127.0.0.1:8976/callback`, `http://localhost:…`, `http://[::1]:…`) | `http://127.0.0.1:<a free port>/callback` | may not set it | at the next start | — |
@@ -2291,7 +2297,7 @@ skill](#skills)); `/help` says so in one line.
 | `/trust` | Show what the project's `.rkat/mcp.toml` and `.rkat/config.toml` (and, under `mcp.project_files`, its `.mcp.json`, `.cursor/mcp.json` and `.vscode/mcp.json`) would run and ask; `y` trusts them as shown, their MCP servers and hooks run from the next session (`--trust-project`: for one run) |
 | `/mcp [login <server> \| logout <server>]` | The MCP servers and their login states; log into a server marked for OAuth (an imported HTTP server is marked by its first login), or out of it ([Logging into a remote MCP server](#logging-into-a-remote-mcp-server-oauth)) |
 | `/mode [[--user] default\|accept-edits\|plan\|auto]` | Pick or set the permission mode ([Permission modes](#permission-modes)) |
-| `/theme [[--user] default\|muted\|light\|colorblind\|mono]` | Pick (with a preview) or set the colour theme ([Themes](#themes)) |
+| `/theme [[--user] terminal\|muted\|light\|colorblind\|mono]` | Pick (with a preview) or set the colour theme ([Themes](#themes)) |
 | `/auto [on\|off\|resume\|stats]` | Show auto mode; switch it on or off; resume it after a denial pause; its review numbers |
 | `/auto model [[--user] [endpoint:]<id>]` | Pick or set the classifier's model |
 | `/auto check [all\|statements\|<n>\|<case id>…]` | Measure the classifier's model on built-in cases, one paid call each ([Checking your classifier model](#checking-your-classifier-model)) |

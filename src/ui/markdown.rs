@@ -58,17 +58,17 @@ pub mod style {
     /// Table header separator.
     pub const TABLE_SEPARATOR: Style = Style::new().add_modifier(Modifier::DIM);
 
-    /// The default theme's styles, as the tests compare them.
+    /// The `terminal` theme's styles, as the tests compare them.
     #[cfg(test)]
-    pub const H1: Style = h1(&crate::ui::theme::DEFAULT);
+    pub const H1: Style = h1(&crate::ui::theme::TERMINAL);
     #[cfg(test)]
-    pub const H2: Style = h2(&crate::ui::theme::DEFAULT);
+    pub const H2: Style = h2(&crate::ui::theme::TERMINAL);
     #[cfg(test)]
-    pub const INLINE_CODE: Style = crate::ui::theme::DEFAULT.code;
+    pub const INLINE_CODE: Style = crate::ui::theme::TERMINAL.code;
     #[cfg(test)]
-    pub const CODE_BLOCK: Style = crate::ui::theme::DEFAULT.code_block;
+    pub const CODE_BLOCK: Style = crate::ui::theme::TERMINAL.code_block;
     #[cfg(test)]
-    pub const LINK: Style = link(&crate::ui::theme::DEFAULT);
+    pub const LINK: Style = link(&crate::ui::theme::TERMINAL);
 
     /// Style for a heading of `level`.
     pub const fn heading(level: HeadingLevel, t: &Theme) -> Style {
@@ -106,10 +106,10 @@ pub fn render_markdown_in(md: &str, width: u16, t: &Theme) -> Vec<Line<'static>>
     r.finish()
 }
 
-/// [`render_markdown_in`] in the default theme.
+/// [`render_markdown_in`] in the `terminal` theme.
 #[cfg(test)]
 pub fn render_markdown(md: &str, width: u16) -> Vec<Line<'static>> {
-    render_markdown_in(md, width, &super::theme::DEFAULT)
+    render_markdown_in(md, width, &super::theme::TERMINAL)
 }
 
 /// A styled fragment of one word.

@@ -5799,8 +5799,8 @@ Decided. One table, `src/ui/theme.rs`: a `Theme` of eleven roles, each a
 `user_band`, `code`, `code_block`, `link`), derived from the
 distinctions the code drew with named colours before (93 `Color::` uses
 in five files). A drawing patches the role over the modifiers it adds
-itself, so `default`'s roles are the old colours with no modifiers (the
-user band keeps its bold) and the default renders cell for cell as
+itself, so `terminal`'s roles are the old colours with no modifiers (the
+user band keeps its bold) and `terminal` renders cell for cell as
 before; `mono`'s roles are modifiers only (bold for `warn`, bold
 underline for `error`, dim for `faint`, reverse for `highlight`). No
 `Color::` is left in `src/ui/` outside `theme.rs` and test modules
@@ -5814,20 +5814,39 @@ drops every cached layout, so a change re-draws what is drawn already);
 `status_bar_fit_in`, `draw_modal` and the picker's drawing take it; the
 old names (`block_lines`, `render_markdown`, `status_bar`,
 `status_bar_fit`, `USER_BAND`) stay as test-only wrappers in the
-default theme, so the existing rendering tests run unchanged. The app
-holds the theme the layers chose and `NO_COLOR` (`ThemeChoice`);
-`App::sync_theme`, at the end of every update, makes the theme in force
-the `/theme` picker's highlighted row while it is open (the preview),
-else the chosen one, else `mono` under `NO_COLOR`, else `default`: Esc,
-or anything that closes or parks the picker, restores without a step of
-its own. `NO_COLOR` is read once, by the client's set-up
-(`client::app_setup`), never in `update`.
+`terminal` theme (`theme::TERMINAL`), so the existing rendering tests
+run unchanged. The app holds the theme the layers chose and what the
+environment says (`ThemeChoice`: the choice and a `ThemeEnv` of
+`no_color` and `few_colours`); `App::sync_theme`, at the end of every
+update, makes the theme in force the `/theme` picker's highlighted row
+while it is open (the preview), else `ThemeName::effective`: the chosen
+one, else `mono` under `NO_COLOR`, else `terminal` on a few-colour
+terminal, else `muted`. Esc, or anything that closes or parks the
+picker, restores without a step of its own. `NO_COLOR` and `TERM` are
+read once, by the client's set-up (`client::app_setup`), never in
+`update`.
+
+The default theme, and the name `terminal` (owner's decision, same
+day): the first cut named the old colours `default` and drew them with
+no choice. Now that table is `terminal` (there is no theme `default`:
+`/theme default` is the usage error, `ui.theme = "default"` refused)
+and the theme with no choice is the softer `muted`. `muted` is the
+256-colour palette, so a terminal that cannot show it gets `terminal`
+instead, decided from `TERM` alone and conservatively (`linux`,
+`dumb`, `ansi`, `vt…`; unset or anything else counts as able: no
+terminfo look-up, `COLORTERM` not needed to say yes). `NO_COLOR` still
+comes first, and a choice always wins. An `App` no settings reached
+(`App::new` alone, which only tests build; the client always calls
+`with_theme`) starts as "chosen: `terminal`" (`ThemeChoice`'s
+`Default`), so the App-level rendering tests that assert the old
+colours keep asserting them; `ThemeName`'s own `Default` is `terminal`
+for the same reason (the transcript's table before `set_theme`).
 
 `ui.theme` follows `ui.checklist`, the nearest cosmetic setting: a
 project's `.rkat/tui.toml` may set it (`ProjectRule::Takes`), it applies
 live (`Hook::Ui`: the daemon pushes the value in force to every client).
 Its default is unset (`Fallback::Unset`), so "no layer chose one", which
-the `NO_COLOR` rule needs, is told from `default` chosen. `/theme
+the `NO_COLOR` and `TERM` rules need, is told from `muted` chosen. `/theme
 <name>` and the picker's Enter apply at once in the client and write
 through `rkat/set_setting` (`Effect::SetSettings`, the path `/set`
 takes). A choice a higher layer overrides (a project's value, or
@@ -5838,10 +5857,16 @@ adds it for `/theme`, `/model` and `/auto model` (one character typed at
 least, so Enter on `/model ` still runs the command).
 
 Tests: `ui::theme::tests::*` (every role in every theme, `mono` has no
-colour, the light theme no light text, `NO_COLOR`'s rule, the names
-match the registry's choices), `ui::tests::theme::the_same_transcript_draws_in_each_theme_with_the_same_text`,
+colour, the light theme no light text, `TERM`'s few-colour names, the
+whole table of the theme in force in
+`the_theme_in_force_over_choice_no_color_and_few_colours`, the names
+match the registry's choices and `default` is none of them),
+`ui::tests::theme::the_same_transcript_draws_in_each_theme_with_the_same_text`,
 `…::no_color_draws_mono_unless_a_theme_is_chosen`,
+`…::a_few_colour_terminal_draws_terminal_unless_a_theme_is_chosen`,
+`…::an_app_never_told_a_theme_draws_terminal`,
 `…::a_pushed_theme_redraws_the_transcript_drawn_already`,
+`…::the_theme_picker_marks_muted_when_none_is_chosen`,
 `…::the_theme_picker_previews_applies_and_restores`,
 `…::the_theme_names_complete`,
 `config::tests::ui_theme_layers_like_the_other_ui_settings`, and on the

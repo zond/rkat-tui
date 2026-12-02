@@ -87,7 +87,7 @@ official tables name, then niche features.
 | 70 | Commands during a turn | slash commands typed while the agent works are queued with the messages | `/model`, `/clear`, `/resume`, `/init`, `/agents <name>` and `/rehome <ref>` wait for the turn's end, in order with the messages ([Commands during a turn](manual.md#commands-during-a-turn)) | same |
 | 71 | List dialogs' confirm step | a question with yes/no choices | a question naming what happens; only `y`, `n` or `Esc` answer it | same |
 | 72 | The user's message in the transcript | on a light grey background, so it stands out when scrolling | `› ` and the message on a grey band across the width | same |
-| 73 | Colour theme | `/theme`: a list of dark and light themes, colour-blind-friendly and ANSI-only variants, previewed as you move | `/theme [[--user] <name>]`: `default`, `muted`, `light`, `colorblind`, `mono`, previewed as you move; `NO_COLOR` without a choice is `mono` ([Themes](manual.md#themes)) | differs (other themes; one light theme) |
+| 73 | Colour theme | `/theme`: a list of dark and light themes, colour-blind-friendly and ANSI-only variants, previewed as you move | `/theme [[--user] <name>]`: `terminal`, `muted`, `light`, `colorblind`, `mono`, previewed as you move; without a choice `muted`, `mono` under `NO_COLOR`, `terminal` on a terminal without 256 colours ([Themes](manual.md#themes)) | differs (other themes; one light theme) |
 
 rkat-tui has these with no CC counterpart:
 

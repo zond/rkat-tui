@@ -370,6 +370,8 @@ mod tests {
             }
         };
         assert_eq!(rows("/theme li"), ["light"]);
+        assert_eq!(rows("/theme t"), ["terminal"]);
+        assert!(rows("/theme d").is_empty(), "no theme is called default");
         assert_eq!(rows("/theme --user c"), ["colorblind"]);
         assert_eq!(rows("/model g"), ["gateway:", "gemini:"]);
         assert_eq!(rows("/model ga"), ["gateway:"]);

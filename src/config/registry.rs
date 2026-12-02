@@ -1455,11 +1455,13 @@ pub static SETTINGS: &[Setting] = &[
     },
     Setting {
         key: "ui.theme",
-        kind: Kind::Choice(&["default", "muted", "light", "colorblind", "mono"]),
-        default: Fallback::Unset("`default` (`mono` when `NO_COLOR` is set)"),
+        kind: Kind::Choice(&["terminal", "muted", "light", "colorblind", "mono"]),
+        default: Fallback::Unset(
+            "`muted` (`mono` under `NO_COLOR`, `terminal` on a terminal without 256 colours)",
+        ),
         project: ProjectRule::Takes,
         applies: Applies::Live,
-        about: "The colour theme: `default`, `muted` (softer), `light` (light terminals), `colorblind` (blue/orange for green/red), `mono` (no colour).",
+        about: "The colour theme: `terminal` (the terminal's own colours), `muted` (softer), `light` (light terminals), `colorblind` (blue/orange for green/red), `mono` (no colour).",
         flags: &[],
         command: Some("`/theme`"),
         hook: Hook::Ui,

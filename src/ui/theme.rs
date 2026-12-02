@@ -6,7 +6,7 @@
 //!
 //! The roles are the distinctions the UI made before there were themes:
 //!
-//! | Role | `default` | Where |
+//! | Role | `terminal` | Where |
 //! |---|---|---|
 //! | `accent` | cyan | the prompt marker, menu labels, titles, list markers, `##` headings, a diff's `@@`, queued and task messages |
 //! | `warn` | yellow | warnings, what runs or waits, questions, the unread count |
@@ -24,17 +24,23 @@
 //! the context gauge's 70% and 90% levels, a notice's warning or error
 //! level, an outcome's failure, the `/mode` picker's refusals and outcomes.
 //! The `mono` theme marks those with bold (`warn`) and bold underline
-//! (`error`); the others keep the glyphs and words the default has (a
+//! (`error`); the others keep the glyphs and words `terminal` has (a
 //! diff's `+`/`-`, a tool call's `✓`/`✗`, a shell's exit).
+//!
+//! With no theme chosen the theme in force is `muted`, `mono` under
+//! `NO_COLOR`, `terminal` on a terminal without 256 colours
+//! ([`ThemeName::effective`]). The test-only drawing wrappers
+//! (`block_lines`, `render_markdown`, `status_bar`, …) draw in
+//! [`TERMINAL`], as an `App` no settings reached does.
 
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
-pub use crate::config::settings::ThemeName;
+pub use crate::config::settings::{ThemeEnv, ThemeName};
 
 /// The styles of every role (see the module doc). A role holds a colour
 /// (or, in `mono`, modifiers in its place); a drawing patches it over the
-/// modifiers it adds, so the default renders exactly as before themes.
+/// modifiers it adds, so `terminal` renders exactly as before themes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Theme {
     pub accent: Style,
@@ -60,8 +66,9 @@ const fn ix(index: u8) -> Style {
     Style::new().fg(Color::Indexed(index))
 }
 
-/// The colours rkat-tui always drew with.
-pub const DEFAULT: Theme = Theme {
+/// The terminal's own named colours (what rkat-tui drew with before
+/// `muted` became the theme with none chosen).
+pub const TERMINAL: Theme = Theme {
     accent: fg(Color::Cyan),
     warn: fg(Color::Yellow),
     error: fg(Color::Red),
@@ -113,7 +120,7 @@ pub const LIGHT: Theme = Theme {
     link: ix(25),
 };
 
-/// For red/green colour blindness: blue where the default has green,
+/// For red/green colour blindness: blue where `terminal` has green,
 /// orange where it has red, yellow kept apart from orange by lightness.
 pub const COLORBLIND: Theme = Theme {
     accent: fg(Color::Cyan),
@@ -123,7 +130,7 @@ pub const COLORBLIND: Theme = Theme {
     agent: ix(175),
     faint: fg(Color::DarkGray),
     highlight: Style::new().fg(Color::Black).bg(Color::Indexed(220)),
-    user_band: DEFAULT.user_band,
+    user_band: TERMINAL.user_band,
     code: ix(220),
     code_block: ix(187),
     link: ix(33),
@@ -150,7 +157,7 @@ impl Theme {
     #[must_use]
     pub fn of(name: ThemeName) -> &'static Self {
         match name {
-            ThemeName::Default => &DEFAULT,
+            ThemeName::Terminal => &TERMINAL,
             ThemeName::Muted => &MUTED,
             ThemeName::Light => &LIGHT,
             ThemeName::Colorblind => &COLORBLIND,
@@ -239,10 +246,10 @@ impl Theme {
 #[must_use]
 pub fn about(name: ThemeName) -> &'static str {
     match name {
-        ThemeName::Default => "the named terminal colours",
+        ThemeName::Terminal => "your terminal's own named colours",
         ThemeName::Muted => "the same hues, softer, on dark and light backgrounds",
         ThemeName::Light => "for a terminal with a light background",
-        ThemeName::Colorblind => "blue and orange where the default has green and red",
+        ThemeName::Colorblind => "blue and orange in place of green and red",
         ThemeName::Mono => "no colour: bold, dim, reverse and underline",
     }
 }
@@ -336,20 +343,97 @@ mod tests {
     }
 
     #[test]
-    fn no_color_chooses_mono_unless_a_theme_was_chosen() {
+    fn no_color_is_set_and_non_empty() {
         use std::ffi::OsStr;
         assert!(ThemeName::no_color(Some(OsStr::new("1"))));
         assert!(!ThemeName::no_color(Some(OsStr::new(""))));
         assert!(!ThemeName::no_color(None));
-        assert_eq!(ThemeName::effective(None, false), ThemeName::Default);
-        assert_eq!(ThemeName::effective(None, true), ThemeName::Mono);
+    }
+
+    /// Few colours: `linux`, `dumb`, `ansi` and the `vt…` names; unset,
+    /// empty and every other `TERM` can show the 256-colour palette.
+    #[test]
+    fn few_colours_is_decided_from_term_conservatively() {
+        use std::ffi::OsStr;
+        for term in ["linux", "dumb", "ansi", "vt100", "vt220", "vt52"] {
+            assert!(ThemeName::few_colours(Some(OsStr::new(term))), "{term}");
+        }
+        for term in [
+            "",
+            "xterm",
+            "xterm-256color",
+            "screen",
+            "tmux-256color",
+            "alacritty",
+            "linux-16color",
+            "Linux",
+            "rxvt",
+        ] {
+            assert!(!ThemeName::few_colours(Some(OsStr::new(term))), "{term}");
+        }
+        assert!(!ThemeName::few_colours(None));
         assert_eq!(
-            ThemeName::effective(Some(ThemeName::Light), true),
-            ThemeName::Light
+            ThemeEnv::from_vars(Some(OsStr::new("1")), Some(OsStr::new("vt100"))),
+            ThemeEnv {
+                no_color: true,
+                few_colours: true
+            }
+        );
+        assert_eq!(ThemeEnv::from_vars(None, None), ThemeEnv::default());
+    }
+
+    /// The whole table: chosen × `NO_COLOR` × few colours. A choice
+    /// always wins; with none, `NO_COLOR` gives `mono`, then a few-colour
+    /// terminal `terminal`, else `muted`.
+    #[test]
+    fn the_theme_in_force_over_choice_no_color_and_few_colours() {
+        let chosen = std::iter::once(None).chain(ThemeName::ALL.into_iter().map(Some));
+        for chosen in chosen {
+            for no_color in [false, true] {
+                for few_colours in [false, true] {
+                    let env = ThemeEnv {
+                        no_color,
+                        few_colours,
+                    };
+                    let want = match (chosen, no_color, few_colours) {
+                        (Some(theme), _, _) => theme,
+                        (None, true, _) => ThemeName::Mono,
+                        (None, false, true) => ThemeName::Terminal,
+                        (None, false, false) => ThemeName::Muted,
+                    };
+                    assert_eq!(
+                        ThemeName::effective(chosen, env),
+                        want,
+                        "{chosen:?} {env:?}"
+                    );
+                }
+            }
+        }
+        // Spelt out, so the table above is not only its own mirror.
+        let env = |no_color, few_colours| ThemeEnv {
+            no_color,
+            few_colours,
+        };
+        assert_eq!(
+            ThemeName::effective(None, env(false, false)),
+            ThemeName::Muted
         );
         assert_eq!(
-            ThemeName::effective(Some(ThemeName::Default), true),
-            ThemeName::Default
+            ThemeName::effective(None, env(true, false)),
+            ThemeName::Mono
+        );
+        assert_eq!(ThemeName::effective(None, env(true, true)), ThemeName::Mono);
+        assert_eq!(
+            ThemeName::effective(None, env(false, true)),
+            ThemeName::Terminal
+        );
+        assert_eq!(
+            ThemeName::effective(Some(ThemeName::Muted), env(true, true)),
+            ThemeName::Muted
+        );
+        assert_eq!(
+            ThemeName::effective(Some(ThemeName::Terminal), env(false, false)),
+            ThemeName::Terminal
         );
     }
 
@@ -359,6 +443,9 @@ mod tests {
             assert_eq!(ThemeName::parse(name.as_str()), Some(name));
         }
         assert_eq!(ThemeName::parse("Muted"), None);
+        // `default` is no theme's name.
+        assert_eq!(ThemeName::parse("default"), None);
+        assert_eq!(ThemeName::default(), ThemeName::Terminal);
         let setting = crate::config::registry::Setting::find("ui.theme").unwrap();
         let crate::config::registry::Kind::Choice(choices) = setting.kind else {
             panic!("ui.theme is a choice");
