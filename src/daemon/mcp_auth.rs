@@ -39,9 +39,10 @@
 //!
 //! **Who may log in.** A login starts only from a client's `rkat/*` call
 //! (the user's `/mcp login`), never from a file, an agent or a tool. A
-//! server of the project's `mcp.toml` (trusted, or it would not be
-//! configured) first answers with its URL for the user to confirm; one of
-//! an untrusted file is not a server.
+//! server of a project file (`.rkat/mcp.toml`, or another tool's under
+//! `mcp.project_files`; trusted, or it would not be configured) first
+//! answers with its URL for the user to confirm; one of an untrusted file
+//! is not a server.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
@@ -120,6 +121,53 @@ impl Adapters {
     }
 }
 
+/// The imported servers `/mcp login` marked for OAuth while the daemon
+/// runs (their names went into `mcp.oauth_servers`): every session built
+/// from then on carries them marked (the helpers' customizer applies the
+/// marks to the profile it builds from, [`Self::apply`]), and the live
+/// sessions reload them marked ([`McpAuth::mark`]). A server marked at
+/// start is marked in its configuration already.
+#[derive(Debug, Default)]
+pub struct McpMarks {
+    names: parking_lot::RwLock<std::collections::BTreeSet<String>>,
+}
+
+impl McpMarks {
+    /// Whether `/mcp login` marked the server `name`.
+    #[must_use]
+    pub fn contains(&self, name: &str) -> bool {
+        self.names.read().contains(name)
+    }
+
+    /// Mark the server `name`.
+    fn insert(&self, name: &str) {
+        self.names.write().insert(name.to_string());
+    }
+
+    /// `servers` with the marked ones marked for OAuth (as
+    /// `oauth_account_selection = "unverified"`).
+    pub fn apply(&self, servers: &mut [McpServerConfig]) {
+        let names = self.names.read();
+        for server in servers.iter_mut().filter(|s| names.contains(&s.name)) {
+            crate::bootstrap::mcp_import::mark_for_oauth(server);
+        }
+    }
+}
+
+/// What `/mcp login` on an imported server that is not marked does first:
+/// add its name to `mcp.oauth_servers` in this file, then log in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MarkPlan {
+    /// The user's own file for a file of the user's (`mcp.files`, the
+    /// shared directory), the workspace's for a project's, so a project's
+    /// server name is never marked for other workspaces.
+    pub level: crate::config::registry::Level,
+    /// A project file's server: its URL is confirmed first.
+    pub project: bool,
+    /// Its URL.
+    pub url: String,
+}
+
 /// One configured server.
 #[derive(Debug, Clone)]
 struct Server {
@@ -132,14 +180,16 @@ pub struct McpAuth {
     /// `None`: no credential store (none could be opened).
     service: Option<HostAuthService>,
     servers: Vec<Server>,
-    /// The servers of an untrusted project `mcp.toml`.
-    untrusted: Vec<McpServerConfig>,
+    /// The servers of untrusted project files, each with its file.
+    untrusted: Vec<(McpServerConfig, McpSource)>,
     adapters: Arc<Adapters>,
     decisions: Arc<Decisions>,
     /// The attempt pending per server.
     pending: parking_lot::Mutex<HashMap<String, McpOAuthLoginStart>>,
     /// When each marked server needs a login ([`episodes`]).
     episodes: parking_lot::Mutex<Episodes>,
+    /// The imported servers `/mcp login` marked while the daemon runs.
+    marks: Arc<McpMarks>,
 }
 
 impl std::fmt::Debug for McpAuth {
@@ -229,9 +279,10 @@ impl McpAuth {
         service: Option<HostAuthService>,
         servers: &[McpServerConfig],
         sources: &[(String, McpSource)],
-        untrusted: Vec<McpServerConfig>,
+        untrusted: Vec<(McpServerConfig, McpSource)>,
         adapters: Arc<Adapters>,
         decisions: Arc<Decisions>,
+        marks: Arc<McpMarks>,
     ) -> Self {
         let servers = servers
             .iter()
@@ -239,7 +290,7 @@ impl McpAuth {
                 source: sources
                     .iter()
                     .find(|(name, _)| *name == config.name)
-                    .map_or(McpSource::Realm, |(_, source)| *source),
+                    .map_or(McpSource::Realm, |(_, source)| source.clone()),
                 config: config.clone(),
             })
             .collect();
@@ -251,7 +302,94 @@ impl McpAuth {
             decisions,
             pending: parking_lot::Mutex::default(),
             episodes: parking_lot::Mutex::default(),
+            marks,
         }
+    }
+
+    /// `server`'s configuration with a mark `/mcp login` gave it.
+    fn effective(&self, server: &Server) -> McpServerConfig {
+        let mut config = server.config.clone();
+        if self.marks.contains(&config.name) {
+            crate::bootstrap::mcp_import::mark_for_oauth(&mut config);
+        }
+        config
+    }
+
+    /// What `/mcp login <name>` does first when `name` is an imported
+    /// HTTP or SSE server that is not marked for OAuth: `None` for any
+    /// other (marked, local, defined in an `mcp.toml`, unknown: the login
+    /// says why itself).
+    #[must_use]
+    pub fn needs_mark(&self, name: &str) -> Option<MarkPlan> {
+        use crate::config::registry::Level;
+        let server = self.servers.iter().find(|s| s.config.name == name)?;
+        let level = match &server.source {
+            McpSource::File { .. } => Level::User,
+            McpSource::ProjectFile { .. } => Level::Workspace,
+            _ => return None,
+        };
+        let McpTransportConfig::Http(http) = &self.effective(server).transport else {
+            return None;
+        };
+        let url = http.url.clone();
+        matches!(target_of(&self.effective(server)), Ok(None)).then(|| MarkPlan {
+            level,
+            project: server.source.is_project(),
+            url,
+        })
+    }
+
+    /// Hold the imported server `name` as marked for OAuth from now on
+    /// (its name is in `mcp.oauth_servers` now): the sessions built later
+    /// carry it marked ([`McpMarks`]), and every live session that has it
+    /// reloads it marked at once, as the engine's reload of a server's
+    /// changed configuration does (`McpRouterAdapter::stage_reload`, then
+    /// applied). How many live sessions could not take it (they reload it
+    /// at the daemon's next start).
+    pub async fn mark(&self, name: &str) -> usize {
+        self.marks.insert(name);
+        let Some(server) = self.servers.iter().find(|s| s.config.name == name) else {
+            return 0;
+        };
+        let config = self.effective(server);
+        let mut refused = 0;
+        for adapter in self.adapters.live() {
+            // A server whose connection failed unmarked (it asked for an
+            // authorization it could not get) is no longer active: it is
+            // added again, marked; an active one is reloaded marked.
+            let active = adapter
+                .active_server_names()
+                .await
+                .iter()
+                .any(|active| active == name);
+            let staged = if active {
+                adapter.stage_reload(config.clone()).await
+            } else {
+                match adapter.stage_add(config.clone()).await {
+                    Ok(()) => Ok(()),
+                    Err(_) => adapter.stage_reload(config.clone()).await,
+                }
+            };
+            match staged {
+                Ok(()) => apply_now(&adapter, name).await,
+                Err(err) => {
+                    refused += 1;
+                    tracing::warn!(server = name, error = %err, "a live session could not reload the MCP server marked for its login");
+                }
+            }
+        }
+        tracing::info!(
+            server = name,
+            refused,
+            "MCP server marked for its OAuth login"
+        );
+        refused
+    }
+
+    /// Tell every client `text` about the server `name`, whose login it
+    /// now needs (`/mcp login` marked it).
+    pub fn tell_marked(&self, name: &str, text: &str) {
+        self.tell(name, McpLoginState::NeedsLogin, text);
     }
 
     /// The stored login of `target`, as the episodes read it (no network).
@@ -311,15 +449,15 @@ impl McpAuth {
         for server in &self.servers {
             servers.push(McpServerRow {
                 name: server.config.name.clone(),
-                source: server.source,
+                source: server.source.clone(),
                 address: address_of(&server.config),
-                login: self.state_of(&server.config).await,
+                login: self.state_of(&self.effective(server)).await,
             });
         }
-        for config in &self.untrusted {
+        for (config, source) in &self.untrusted {
             servers.push(McpServerRow {
                 name: config.name.clone(),
-                source: McpSource::Project,
+                source: source.clone(),
                 address: address_of(config),
                 login: McpLoginState::Untrusted,
             });
@@ -336,7 +474,7 @@ impl McpAuth {
     fn marked_targets(&self) -> impl Iterator<Item = (&str, McpServerIdentity)> {
         self.servers
             .iter()
-            .filter_map(|server| match target_of(&server.config) {
+            .filter_map(|server| match target_of(&self.effective(server)) {
                 Ok(Some(target)) => Some((server.config.name.as_str(), target)),
                 _ => None,
             })
@@ -362,9 +500,10 @@ impl McpAuth {
     /// The marked server `name`, its target and source.
     fn marked(&self, name: &str) -> Result<(McpServerIdentity, &Server), Refusal> {
         let Some(server) = self.servers.iter().find(|s| s.config.name == name) else {
-            if self.untrusted.iter().any(|c| c.name == name) {
+            if let Some((_, source)) = self.untrusted.iter().find(|(c, _)| c.name == name) {
                 return Err(refused(format!(
-                    "MCP server `{name}` comes from the project's .rkat/mcp.toml, which is not trusted: it does not start and cannot be logged into (/trust, then restart the daemon)"
+                    "MCP server `{name}` comes from {}, which is not trusted: it does not start and cannot be logged into (/trust, then restart the daemon)",
+                    source.words()
                 )));
             }
             let known: Vec<&str> = self
@@ -386,11 +525,17 @@ impl McpAuth {
                 "MCP server `{name}` is a local (stdio) server: it has no login"
             )));
         }
-        match target_of(&server.config) {
+        match target_of(&self.effective(server)) {
             Ok(Some(target)) => Ok((target, server)),
-            Ok(None) => Err(refused(format!(
-                "MCP server `{name}` is not marked for OAuth login; {MARK_HINT}"
-            ))),
+            Ok(None) => Err(refused(match &server.source {
+                // `/mcp login` marks it first ([`Self::needs_mark`]): only
+                // a mark that could not be written ends here.
+                McpSource::File { .. } | McpSource::ProjectFile { .. } => format!(
+                    "MCP server `{name}` comes from {} and is not marked for OAuth login; add `{name}` to mcp.oauth_servers (/set --user mcp.oauth_servers {name}), or define it in ~/.rkat/mcp.toml and {MARK_HINT}",
+                    server.source.words()
+                ),
+                _ => format!("MCP server `{name}` is not marked for OAuth login; {MARK_HINT}"),
+            })),
             Err(why) => Err(refused(format!(
                 "MCP server `{name}` cannot log in as configured: {why}"
             ))),
@@ -420,7 +565,7 @@ impl McpAuth {
             confirmed,
         } = params;
         let (target, entry) = self.marked(&server)?;
-        if entry.source == McpSource::Project && !confirmed {
+        if entry.source.is_project() && !confirmed {
             return Ok(McpLoginStarted::Confirm {
                 url: target.server_url().to_string(),
             });
@@ -435,7 +580,7 @@ impl McpAuth {
             // replaces it, so the old one goes first (it binds no account).
             Err(meerkat::HostAuthError::McpOAuth(meerkat::McpOAuthError::DisconnectRequired {
                 ..
-            })) if unverified(&entry.config) => {
+            })) if unverified(&self.effective(entry)) => {
                 service.mcp_logout(&target).await.map_err(failed)?;
                 service
                     .mcp_login_start(&target, &redirect_uri, None)
@@ -630,14 +775,17 @@ impl McpAuth {
     }
 
     /// Follow the agents' sessions for servers that need a login
-    /// ([`Self::look`]) while the daemon runs; nothing when no
-    /// server is marked.
+    /// ([`Self::look`]) while the daemon runs; nothing when no server is
+    /// marked or could be (an imported HTTP server `/mcp login` marks).
     #[must_use]
     pub fn follow(self: &Arc<Self>) -> Option<tokio::task::JoinHandle<()>> {
-        let marked = self
-            .servers
-            .iter()
-            .any(|server| matches!(target_of(&server.config), Ok(Some(_))));
+        let marked = self.servers.iter().any(|server| {
+            matches!(target_of(&server.config), Ok(Some(_)))
+                || (matches!(
+                    server.source,
+                    McpSource::File { .. } | McpSource::ProjectFile { .. }
+                ) && matches!(server.config.transport, McpTransportConfig::Http(_)))
+        });
         if !marked {
             return None;
         }

@@ -2,7 +2,7 @@
 //!
 //! The engine fails a run whose model call returns no visible text, no
 //! image and no tool call (and nothing visible came earlier in the run):
-//! it retries the call (`⟳ retry n/3`), then ends the run with its
+//! it retries the call (`⟳ attempt n/4`), then ends the run with its
 //! `llm_empty_response` error (`MeerkatMachine`'s empty-response terminal;
 //! not configurable per run or per host). A run nobody typed (another
 //! agent's message, a schedule, a helper's ending) whose model has nothing

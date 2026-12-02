@@ -9,7 +9,7 @@ on rkat-tui itself.
 
 - [Overview](#overview)
 - [First run](#first-run)
-- [Sessions](#sessions): [Reading the transcript](#reading-the-transcript), [Checkpoints of long runs](#checkpoints-of-long-runs)
+- [Sessions](#sessions): [Reading the transcript](#reading-the-transcript), [Themes](#themes), [Checkpoints of long runs](#checkpoints-of-long-runs)
 - [How approval works](#how-approval-works): [What the classifier sees and blocks](#what-the-classifier-sees-and-blocks), [The approval dialog](#the-approval-dialog), [The classifier's model](#the-classifiers-model), [Checking your classifier model](#checking-your-classifier-model), [The permissions dialog](#the-permissions-dialog), [The project's hosts and the hosts you trust](#the-projects-hosts-and-the-hosts-you-trust), [Permission modes](#permission-modes), [What runs as the host](#what-runs-as-the-host)
 - [Confinement](#confinement): [The scratch directory](#the-scratch-directory), [More directories](#more-directories), [Security decisions](#security-decisions), [Security model and its limits](#security-model-and-its-limits), [The file tools' limits](#the-file-tools-limits)
 - [Helpers](#helpers): [Tools](#tools), [How the parent hears of it](#how-the-parent-hears-of-it), [Interrupting and stopping](#interrupting-and-stopping), [Watching helpers](#watching-helpers), [Limits](#limits), [Helper models](#helper-models)
@@ -224,6 +224,35 @@ up (PgUp, Shift+↑, the wheel), what you are reading stays put while output
 arrives, and the input's top line counts the new lines below; End
 (Ctrl+End with text in the input) follows again. Sending a message jumps
 to the bottom.
+
+**Retries.** A model call that fails in a way the engine retries shows
+one line per retry, counting attempts with the first call:
+`⟳ attempt 2/4: <why> (<delay>ms)` is the first retry of three.
+
+### Themes
+
+The colours come from one theme. `/theme` lists the themes, the one in
+force marked: the highlighted one previews on the whole screen as you
+move, Enter applies it, Esc keeps the one before. `/theme <name>` sets
+one directly; both write `ui.theme` to this workspace's `tui.toml`, and
+`/theme --user <name>` to your own. A change applies at once, to what is
+drawn already, in every client attached to the daemon.
+
+| Theme | For |
+|---|---|
+| `default` | The named terminal colours, as rkat-tui always drew |
+| `muted` | The same hues, softer (256-colour palette); no bold colour band |
+| `light` | A terminal with a light background: dark colours, no light yellow or white text |
+| `colorblind` | Red/green colour blindness: blue where the default has green, orange where it has red |
+| `mono` | No colour: bold for a warning, bold underline for an error, dim, reverse and underline |
+
+Where colour alone says something (the context gauge at 70% and 90%, a
+notice's warning or error, a failed job's outcome), `mono` marks it with
+bold or bold underline; everywhere else a glyph or a word says it too
+(`✓`/`✗`, a diff's `+`/`-`, `allowed`/`blocked`). With the environment
+variable `NO_COLOR` set (and not empty) and no theme chosen in any
+layer, the theme is `mono`; a theme you chose wins. A project's
+`.rkat/tui.toml` may set `ui.theme`, as every `[ui]` setting.
 
 ### Checkpoints of long runs
 
@@ -723,9 +752,15 @@ command hooks are not tool calls: rkat-tui starts them with your
 privileges, outside the confinement. A project's `.rkat/mcp.toml`
 (servers) and `.rkat/config.toml` (`[hooks]`) may have come with a cloned
 repository, and on Linux a confined shell can write `.rkat/`, so neither
-runs anything until you trust it. `/trust` first shows what each file
-would run (every MCP server's command line or URL, every hook's command,
-read from the file as it is then) and asks: `y` records the SHA-256 of
+runs anything until you trust it. With `mcp.project_files` on, so are the
+project's `.mcp.json`, `.cursor/mcp.json` and `.vscode/mcp.json`
+(**Other tools' MCP files** under [Instructions and
+memory](#instructions-and-memory)). `/trust` first shows what each file
+would run (every MCP server's command line, with the variables it sets
+and those their values read, or its URL, with the names of the headers
+it sends and the `${…}` variables its URL and headers read, never a
+header's value; every hook's command; read from the file as it is then)
+and asks: `y` records the SHA-256 of
 exactly what you were shown in `~/.rkat/tui/trust/`, `n` or Esc records
 nothing; a file that changed after you were shown it stays untrusted,
 and the answer says so. `--trust-project` trusts them for one run
@@ -952,7 +987,9 @@ Each limit is deliberate; *to tighten* says what a cautious user can do.
   `textconv` drivers, `diff.external`): in the sandbox, or as you with
   `--no-confinement`. A fresh clone has no `.git/config` of its own; a
   copied directory or unpacked archive may. The project's
-  `.rkat/mcp.toml` and hooks run only while `/trust` holds their digest,
+  `.rkat/mcp.toml` and hooks (and, under `mcp.project_files`, its
+  `.mcp.json`, `.cursor/mcp.json` and `.vscode/mcp.json`) run only while
+  `/trust` holds their digest,
   and a change to `.rkat/tui.toml` applies at the next start. *To
   tighten:* keep confinement on; for an untrusted checkout, `[[deny]]
   tool = "shell" arg = "git *"`.
@@ -1338,6 +1375,7 @@ says when a change made while the daemon runs applies.
 | `agent.web_fetch`: The `web_fetch` tool (one reviewed HTTP GET of a web page or text document, run by the daemon): `false` builds every conversation and helper started from then on, and a resumed one at its next build, without it; `true` offers it, except where `--confinement strict` denies the shell the network. No effect on web search (`agent.web_search`). | `true` or `false` | true | may only set `false` | from the next conversation | — |
 | `instructions.files`: Files whose text every new conversation and every fresh helper gets in its system prompt, each as an `# Instructions (from <path>)` section after your own AGENTS.md (each capped at 32 KiB, as AGENTS.md is); a file missing or empty is skipped with a warning at start. For a wrapper that tells the agents about the environment it starts rkat-tui in. | a list of absolute file paths, `~` expanded (`["~/notes.md"]`; `/set` also takes `a, b`); the user's, the workspace's and the command line's lists add up | none | may not set it | from the next conversation | — |
 | `skills.directories`: More skill directories, read after your own `<config-dir>/skills/` and before the realm config's repositories and the project's `.rkat/skills/`; on a name two of your directories share, the first one's skill is the one listed, and a project skill never stands in for one of yours. A directory that does not exist is skipped with a warning at start. For a wrapper that keeps its skills outside the config directory. | a list of absolute directory paths, `~` expanded (`["~/skills"]`; `/set` also takes `a, b`); the user's, the workspace's and the command line's lists add up | none | may not set it | from the next conversation | — |
+| `skills.shared`: Read the skills of the directory other tools share, `$XDG_CONFIG_HOME/agents/skills/` (else `~/.config/agents/skills/`), as one more of your skill directories, after `skills.directories`; a missing directory is not mentioned. `false` turns this default off. | `true` or `false` | true | may not set it | from the next conversation | — |
 | `skills.claude_project`: Read a project's `.claude/skills` (skills written for Claude Code) as project skills, converted as your Claude skills are, beside its `.rkat/skills`: each of your skill directories, and `.rkat/skills`, win a name it shares. Only while you trust the directory as it is (`/trust` shows its skills; `--trust-project` for one run); a skill changed since is not read until you trust it again. | `true` or `false` | false | may not set it | from the next conversation | — |
 | `shell.user_timeout_secs`: How long a `!` command may run, in seconds. | a whole number from 1 | 120 | may only lower it | at the next start | — |
 | `search.budget_secs`: How long one `glob` or `grep` may run before it answers with what it found, in seconds. | a whole number from 1 | 10 | may only lower it | at the next start | — |
@@ -1346,9 +1384,14 @@ says when a change made while the daemon runs applies.
 | `ui.bell`: Ring the bell when a turn ends or a prompt opens while the terminal is not focused. | `true` or `false` | true | may set it (the command line wins) | at once | — |
 | `ui.mouse`: Capture the mouse (wheel scrolling, click to expand, drag to copy); `false` leaves selection to the terminal. | `true` or `false` | true | may set it (the command line wins) | at the next start | `--no-mouse` |
 | `ui.checklist`: Whether the task checklist shows under the input. | `hidden`, `shown` | hidden | may set it (the command line wins) | at once | Ctrl+T |
+| `ui.theme`: The colour theme: `default`, `muted` (softer), `light` (light terminals), `colorblind` (blue/orange for green/red), `mono` (no colour). | `default`, `muted`, `light`, `colorblind`, `mono` | `default` (`mono` when `NO_COLOR` is set) | may set it (the command line wins) | at once | `/theme` |
 | `pricing.fetch`: Whether the community price list is fetched for the cost readout. | `true` or `false` | true | may only set `false` | at the next start | `--no-pricing-fetch` |
 | `daemon.principal`: The person every attached client decides approval requests as. | text (at most 200 characters) | the login name ($USER, else $LOGNAME, else owner) | may not set it | at the next start | — |
 | `mcp.oauth_redirect_uri`: The loopback redirect of `/mcp login` (`http://localhost:8976/callback`): host `127.0.0.1`, `localhost` or `[::1]`, an explicit port, a path. | an `http` loopback URI with an explicit port and a path (`http://127.0.0.1:8976/callback`, `http://localhost:…`, `http://[::1]:…`) | `http://127.0.0.1:<a free port>/callback` | may not set it | at the next start | — |
+| `mcp.files`: Other tools' MCP files whose servers the agents get (`["~/.claude.json"]`, `["/opt/wrapper/mcp.json"]`): JSON with a top-level `mcpServers` (Claude Code, Cursor) or `servers` (VS Code) object, plus a `projects` entry for this workspace's path (as `~/.claude.json` keeps them). Your own files, no trust question; a file inside the workspace is skipped (`mcp.project_files` reads the project's). On a shared name the `mcp.toml` files, the realm config and `--mcp-server` win, then the files in list order. | a list of absolute file paths, `~` expanded (`["~/.claude.json"]`; `/set` also takes `a, b`); the user's, the workspace's and the command line's lists add up | none | may not set it | at the next start | — |
+| `mcp.shared`: Read every `*.json` file in the config directory other tools share, `$XDG_CONFIG_HOME/mcp/` (else `~/.config/mcp/`), in file-name order, each as an entry of `mcp.files` is read, after `mcp.files`; a missing directory is not mentioned. `false` turns this default off. | `true` or `false` | true | may not set it | at the next start | — |
+| `mcp.project_files`: Read the project's `.mcp.json`, `.cursor/mcp.json` and `.vscode/mcp.json` (in that order, after `mcp.files`) for MCP servers, only while you trust each as it is (`/trust` shows what they would run; `--trust-project` for one run); a file changed since does not start until you trust it again. | `true` or `false` | false | may not set it | at the next start | — |
+| `mcp.oauth_servers`: The servers of `mcp.files`, `mcp.shared` and `mcp.project_files` (HTTP or SSE) to log into with `/mcp login`, as an `mcp.toml` entry marked `oauth_account_selection = "unverified"` is (`["docs"]`); `/mcp login` on such a server adds it for you (your tui.toml for a file of yours, the workspace's for a project's). A server not listed connects without a login. | a list of names (`["docs"]`; `/set` also takes `a, b`); the user's, the workspace's and the command line's lists add up | none | may not set it | at the next start | `/mcp login <server>` |
 | `[[allow]] / [[deny]]`: Rules: `tool`, then `arg` (a glob) or `literal`. | a section | none | may only add deny rules | at once from your own and the workspace's file (a project file's at the next start) | `--allow` / `--deny <tool>[=<glob>]`; /permissions (In force: r adds, e edits, d removes; Blocked: a, A) |
 | `auto.allow`: Statements: kinds of action you allow, which the classifier reads. | a section | none | may not set it | at once | —; /permissions (In force: n adds, d removes; Blocked: e) |
 | `auto.trusted_hosts`: Hosts you trust with the project's data (`host` or `*.domain`), which the classifier reads beside the hosts of the project's git remotes; other rules still apply there. | a section | none | may not set it | at once | `--set 'auto.trusted_hosts=["<host>"]'`; /permissions (Hosts: n adds, d removes; Blocked: t, T) |
@@ -1582,7 +1625,15 @@ guessed from a prefix.
 `/model` opens a picker grouped by endpoint, with each model's input and
 output price per million tokens where one is known ([Context gauge and
 cost](#context-gauge-and-cost)), `/model <ref>` switches
-directly, `/model refresh` refetches the lists. A switch takes effect
+directly, `/model refresh` refetches the lists. The endpoints are the
+daemon's: it tells each client at attach which it has, and the picker,
+`/auto model`'s picker, the completion of `/model <endpoint>:` and a
+bare id's resolution offer only those. A built-in endpoint shows only
+when the daemon has it (a daemon started with exactly the configured
+endpoints, as a wrapper's `--replace 'endpoints={…}'` does, shows none);
+an endpoint the daemon has and this rkat-tui holds no key for shows with
+"model listing needs an API key the TUI can read" (a typed
+`endpoint:id` still switches to it). A switch takes effect
 between turns, across endpoints and dialects too. A conversation records
 its model and endpoint, so `-c` and `/resume` continue on them. Helpers
 use the session's model unless `helpers.model` or the call names another
@@ -1735,7 +1786,78 @@ value that does not read stops the start naming which `--mcp-server` and
 why, never what it holds. A secret belongs in the environment, not in
 the flag: a stdio server inherits the daemon's environment, which is the
 environment of the `rkat-tui` that started it. There is no `tui.toml`
-key for MCP servers; `mcp.toml` stays the one file format.
+key that defines an MCP server; `mcp.toml` stays rkat-tui's own file
+format.
+
+**Other tools' MCP files.** rkat-tui also reads the JSON files other
+coding tools keep their servers in, when you say which:
+
+- `mcp.files` lists files of your own (absolute, `~` expanded; the lists
+  of your `tui.toml`, the workspace's and `--set` add up):
+
+      rkat-tui --set 'mcp.files=["~/.claude.json", "/opt/wrapper/mcp.json"]'
+
+  No trust question is asked: they are yours. A file inside the workspace
+  is skipped with a notice (it would make the project's file count as
+  yours); a missing file, or one that does not read, is skipped with a
+  notice saying what was expected.
+- **Read by default:** every `*.json` file directly in the config
+  directory other tools share, `$XDG_CONFIG_HOME/mcp/` (when that
+  variable is set to an absolute path, else `~/.config/mcp/`; under
+  `--user-config-root <root>`, `<root>/.config/mcp/`), in file-name order,
+  each read as an entry of `mcp.files`, after them. A missing directory
+  is not mentioned; a symlinked directory or file is followed, as your
+  `<config-dir>/skills/` is. `mcp.shared = false` turns it off.
+- `mcp.project_files = true` reads the project's `.mcp.json`,
+  `.cursor/mcp.json` and `.vscode/mcp.json`, in that order. They come
+  with the repository and run commands it chose, so each starts its
+  servers only while you trust it as it is, exactly as `.rkat/mcp.toml`
+  ([What runs as the host](#what-runs-as-the-host)): `/trust` shows what
+  each would run, as written, and a symlinked file, or a file under a
+  symlinked directory, is never trusted.
+
+A project's `.rkat/tui.toml` sets neither. Both are read at the daemon's
+start, as the `mcp.toml` files are. A file's format is told from its
+content: a top-level `mcpServers` object (Claude Code, Cursor and most
+others) or `servers` object (VS Code), plus, in a file shaped like
+`~/.claude.json`, the `mcpServers` of its `projects` entry for this
+workspace's path (after the top-level ones). Nothing else of a file is
+read, kept or shown. Each entry becomes the server an `mcp.toml` entry
+gives: `type` `stdio` (or a `command` and no `type`) with `command`,
+`args`, `env` and `cwd`; `http` or `streamable-http` (or a `url` and no
+`type`) with `url` and `headers`; `sse` for the older SSE transport. An
+entry rkat-tui cannot run is left out with a notice naming the server
+and why: a `ws` server, a `headersHelper` command, an `envFile`, OAuth
+client settings (`oauth`, `auth`: add such a server to your `mcp.toml`
+marked for OAuth instead), a sandbox it asks for, an `${input:…}`
+prompt. An HTTP or SSE server named in `mcp.oauth_servers` is marked
+for an OAuth login (`/mcp login`, [Logging into a remote MCP
+server](#logging-into-a-remote-mcp-server-oauth)).
+
+Variables expand from the daemon's environment in `command`, `args`,
+`env`, `cwd`, `url` and `headers`, as those tools document them:
+`${VAR}`, `${VAR:-default}` (a variable set to empty counts as set),
+`${env:VAR}`, `${userHome}`, `${workspaceFolder}`,
+`${workspaceFolderBasename}`, `${pathSeparator}` and `${/}`. A variable
+that is not set and has no default leaves only its server out, with a
+notice naming the field and the variable (never a value). An LLM key
+in a remote server's `url` or headers leaves that server out: every
+variable the daemon reads a key from (the built-in providers'
+`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `OPENAI_API_KEY`,
+`GEMINI_API_KEY`, `GOOGLE_API_KEY`, each also as `RKAT_<name>`, and each
+configured endpoint's `api_key_env`); give the server a credential of
+its own. A stdio server may name one (it inherits the daemon's
+environment anyway). This differs from an `mcp.toml`, which knows only
+`${VAR}` and refuses the whole start on an unset one, and from
+`--mcp-server`, which expands nothing.
+
+On a server name two sources share, the first of these wins and the
+other is left out with a notice: `--mcp-server`; the `mcp.toml` files and
+the realm config as above; the files of `mcp.files` in list order (in a
+file, its top-level servers before its workspace entry's); the shared
+`mcp/` directory's files; the project's
+`.mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json`. `/mcp` names each
+imported server's file.
 
 #### Logging into a remote MCP server (OAuth)
 
@@ -1760,8 +1882,28 @@ server without a mark is connected as configured (its own headers), as
 before; `/mcp login` on it says how to mark it. The same fields work in
 `--mcp-server`.
 
+A server imported from another tool's file (`mcp.files`, the shared
+`mcp/` directory, a trusted project `.mcp.json` and the like) cannot
+carry the mark: those formats have no place for it. List its name in
+`mcp.oauth_servers` instead (your own `tui.toml`, the workspace's or
+`--set`; a project's `.rkat/tui.toml` cannot), and it is marked as
+`oauth_account_selection = "unverified"` at every start. Or just run
+`/mcp login <server>`: on an imported HTTP or SSE server that is not
+marked it adds the name for you, to your own `tui.toml` for a file of
+yours and to this workspace's for a project's file (so a project's
+server name is never marked in your other workspaces; a project
+server's URL is confirmed first, and nothing is written before), holds
+the server marked from then on and runs the login, with no restart. The
+agents' sessions take the server marked: the running ones reload it at
+once, the ones built later carry it. `/mcp logout` leaves the name in
+`mcp.oauth_servers`; remove it there (`/unset`, or edit the file) to
+connect the server without a login again. A listed stdio server, or a
+name no imported server has, is ignored with a start-up notice; a
+server not listed connects as before, with no login.
+
 - `/mcp` lists every server: where it is defined (your `mcp.toml`, the
-  project's, the realm config, `--mcp-server`), its URL or command, and
+  project's, the realm config, `--mcp-server`, a file of `mcp.files` by
+  its path, the project's `.mcp.json` and the like), its URL or command, and
   for a marked server its login state (authorized, needs login, needs
   re-login). A server of an untrusted project file is listed as not
   started.
@@ -1798,8 +1940,9 @@ before; `/mcp login` on it says how to mark it. The same fields work in
   a server marked `unverified` replaces the stored one as soon as the
   login starts (the engine never reconnects over it).
 
-A server of the project's `.rkat/mcp.toml` can be logged into only once
-the file is trusted, and only after the dialog showed its URL and you
+A server of the project's `.rkat/mcp.toml` (or of its `.mcp.json`,
+`.cursor/mcp.json` or `.vscode/mcp.json` under `mcp.project_files`) can
+be logged into only once the file is trusted, and only after the dialog showed its URL and you
 answered `y`: the repository chose that URL. A login never starts from a
 file, an agent or a tool call. Over a connection attached with
 `--attach-insecure` to a network address no login starts: its address
@@ -1950,6 +2093,17 @@ Skills come from, in this order:
    conversations and helpers (`/set` and an edit of a `tui.toml` while
    the daemon runs included); `skill_read` and `/context` name each by
    its path.
+   **Read by default** after them: the skills directory other tools
+   share, `$XDG_CONFIG_HOME/agents/skills/` (when that variable is set
+   to an absolute path, else `~/.config/agents/skills/`; under
+   `--user-config-root <root>`, `<root>/.config/agents/skills/`), read
+   exactly as an entry of `skills.directories` (Claude-format skills
+   converted, in the agent's read-only reach, listed by `/context` with
+   its count). A missing directory is not mentioned (one made later
+   counts from the daemon's next start or a change of a skills setting);
+   a symlinked one is followed, as `<config-dir>/skills/` is; the rule
+   on the workspace's `.rkat/skills/` above applies. `skills.shared =
+   false` turns it off.
 3. **Repositories** in the realm config
    (`~/.rkat/tui/workspaces/<id>/config.toml`): Meerkat's
    `[[skills.repositories]]` (a directory, a Git repository, an HTTP
@@ -1972,7 +2126,8 @@ Skills come from, in this order:
    it, as it can `.rkat/skills/`: a skill it edits there is untrusted
    until you trust it again.
 
-On a name several of your directories (1. and 2.) share, only the first
+On a name several of your directories (1. and 2., the shared one
+included) share, only the first
 one's skill is listed, and a request for another one's copy gets it. A
 project skill with the same name as one of yours is not listed, and a
 request for it gets yours: a cloned repository cannot replace your skill.
@@ -2130,9 +2285,10 @@ skill](#skills)); `/help` says so in one line.
 | `/clear`, `/new` | Start a new session |
 | `/resume [ref]` | Switch to another conversation; no ref opens a picker ([Sessions](#sessions)) |
 | `/permissions [blocked\|rules\|hosts \| list \| add [--user] allow\|deny <tool> [pattern] \| rm <n>]` | The permissions dialog, or list, add and remove rules (`remove` = `rm`) ([The permissions dialog](#the-permissions-dialog)) |
-| `/trust` | Show what the project's `.rkat/mcp.toml` and `.rkat/config.toml` would run and ask; `y` trusts them as shown, their MCP servers and hooks run from the next session (`--trust-project`: for one run) |
-| `/mcp [login <server> \| logout <server>]` | The MCP servers and their login states; log into a server marked for OAuth, or out of it ([Logging into a remote MCP server](#logging-into-a-remote-mcp-server-oauth)) |
+| `/trust` | Show what the project's `.rkat/mcp.toml` and `.rkat/config.toml` (and, under `mcp.project_files`, its `.mcp.json`, `.cursor/mcp.json` and `.vscode/mcp.json`) would run and ask; `y` trusts them as shown, their MCP servers and hooks run from the next session (`--trust-project`: for one run) |
+| `/mcp [login <server> \| logout <server>]` | The MCP servers and their login states; log into a server marked for OAuth (an imported HTTP server is marked by its first login), or out of it ([Logging into a remote MCP server](#logging-into-a-remote-mcp-server-oauth)) |
 | `/mode [[--user] default\|accept-edits\|plan\|auto]` | Pick or set the permission mode ([Permission modes](#permission-modes)) |
+| `/theme [[--user] default\|muted\|light\|colorblind\|mono]` | Pick (with a preview) or set the colour theme ([Themes](#themes)) |
 | `/auto [on\|off\|resume\|stats]` | Show auto mode; switch it on or off; resume it after a denial pause; its review numbers |
 | `/auto model [[--user] [endpoint:]<id>]` | Pick or set the classifier's model |
 | `/auto check [all\|statements\|<n>\|<case id>…]` | Measure the classifier's model on built-in cases, one paid call each ([Checking your classifier model](#checking-your-classifier-model)) |

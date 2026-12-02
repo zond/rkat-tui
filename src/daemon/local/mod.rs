@@ -410,6 +410,7 @@ impl Local {
             method::LastMessage, protocol::SessionParams { session_id } => self.last_message(&session_id).await;
             method::Context, Empty {} => self.context(&caller).await;
             method::Skills, Empty {} => self.skill_list().await;
+            method::Endpoints, Empty {} => Ok(self.endpoint_list());
             method::Endpoint, protocol::SessionParams { session_id } => Ok(self.endpoint_of(&session_id).await);
             method::Usage, protocol::SessionParams { session_id } => self.usage(session_id).await;
             method::Tasks, protocol::SessionParams { session_id } => self.tasks(&session_id).await;
@@ -429,7 +430,7 @@ impl Local {
             method::Unwire, protocol::UnwireParams { agent, workspace, peer } => self.unwire(&caller, agent, &workspace, &peer).await;
             method::WireSsh, params => self.wire_ssh(&caller, params).await;
             method::McpServers, Empty {} => Ok(self.parts.mcp_auth.list().await);
-            method::McpLoginStart, params => self.parts.mcp_auth.login_start(params).await;
+            method::McpLoginStart, params => self.mcp_login_start(params).await;
             method::McpLoginComplete, params => self.parts.mcp_auth.login_complete(params).await;
             method::McpLoginCancel, protocol::McpServerParams { server } => {
                 self.parts.mcp_auth.login_cancel(&server);

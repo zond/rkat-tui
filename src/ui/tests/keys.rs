@@ -2,6 +2,25 @@
 
 use super::*;
 
+/// `/model`'s argument completes with the endpoints the daemon told this
+/// client it has (none before it did): no built-in it lacks.
+#[test]
+fn model_completion_offers_the_daemons_endpoints_only() {
+    let mut app = App::new(StatusInfo::default());
+    type_str(&mut app, "/model g");
+    assert!(menu_rows(&app).is_empty(), "nothing known yet");
+    app.update(Msg::DaemonEndpoints(vec!["gateway".into()]));
+    assert_eq!(menu_rows(&app), ["gateway:"]);
+    for _ in 0.."g".len() {
+        app.update(key(KeyCode::Backspace));
+    }
+    type_str(&mut app, "a");
+    assert!(
+        menu_rows(&app).is_empty(),
+        "no `anthropic:` the daemon lacks"
+    );
+}
+
 #[test]
 fn ctrl_t_toggles_the_checklist_and_records_the_view() {
     let mut app = App::new(StatusInfo::default());

@@ -512,6 +512,7 @@ mod tests {
             GlobalDirs {
                 cache: cfg.join("cache"),
                 config: cfg,
+                shared: Some(ws.join(".config")),
             }
         );
 

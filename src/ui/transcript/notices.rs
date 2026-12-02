@@ -6,12 +6,15 @@ use meerkat_core::{AgentEvent, LlmRetrySchedule};
 
 use super::NoticeLevel;
 
-/// The retry notice: attempt, diagnostic and back-off delay.
+/// The retry notice: the attempt it schedules counted with the original
+/// call (the engine's `plan.attempt` numbers the retries from 1 and
+/// `plan.max_retries` counts only them, so the first retry is attempt 2 of
+/// `max_retries + 1`), the diagnostic and the back-off delay.
 pub(super) fn retry_notice(retry: &LlmRetrySchedule) -> String {
     format!(
-        "⟳ retry {}/{}: {} ({}ms)",
-        retry.plan.attempt,
-        retry.plan.max_retries,
+        "⟳ attempt {}/{}: {} ({}ms)",
+        retry.plan.attempt.saturating_add(1),
+        retry.plan.max_retries.saturating_add(1),
         retry.failure.message,
         retry.plan.selected_delay_ms
     )
@@ -162,6 +165,39 @@ mod tests {
 
     fn notice(payload: Payload) -> Option<(NoticeLevel, String)> {
         upstream_notice(&AgentEvent::ToolConfigChanged { payload })
+    }
+
+    /// The retry notice counts attempts with the original call: the
+    /// engine's first retry (`attempt` 1 of `max_retries` 3) is attempt 2
+    /// of 4, its last attempt 4 of 4.
+    #[test]
+    fn the_retry_notice_counts_attempts_with_the_original_call() {
+        let schedule = |attempt| LlmRetrySchedule {
+            failure: meerkat_core::LlmRetryFailure {
+                provider: "anthropic".into(),
+                kind: meerkat_core::LlmRetryFailureKind::RetryableProviderError,
+                retry_after_ms: None,
+                duration_ms: None,
+                message: "overloaded".into(),
+            },
+            plan: meerkat_core::LlmRetryPlan {
+                attempt,
+                max_retries: 3,
+                computed_delay_ms: 500,
+                selected_delay_ms: 500,
+                retry_after_hint_ms: None,
+                rate_limit_floor_applied: false,
+                budget_capped: false,
+            },
+        };
+        assert_eq!(
+            retry_notice(&schedule(1)),
+            "⟳ attempt 2/4: overloaded (500ms)"
+        );
+        assert_eq!(
+            retry_notice(&schedule(3)),
+            "⟳ attempt 4/4: overloaded (500ms)"
+        );
     }
 
     /// The tool list taking in a search's reveal draws nothing (the

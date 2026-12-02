@@ -290,18 +290,16 @@ pub async fn configure_with(
     // The `!` shell runs as the user (no sandbox): the client plans no
     // confinement and never re-derives the daemon's.
     let user_shell = std::sync::Arc::new(crate::bootstrap::user_shell(&layers));
-    // The layers this process reads for its display and endpoints:
-    // the picker lists this process's endpoints, and a switch to a
-    // configured one carries its auth binding.
+    // The layers this process reads for its display and endpoints: the
+    // keys it lists models with. Which endpoints the pickers offer is the
+    // daemon's to say (`rkat/endpoints` at every attach), so no built-in
+    // is added here that the daemon may not have.
     let crate::bootstrap::Layers {
         scope, mut layered, ..
     } = layers;
     let realm = meerkat_core::connection::RealmId::parse(scope.realm_id.clone()).ok();
-    let (mut endpoints, _) =
+    let (endpoints, _) =
         crate::endpoints::EndpointRegistry::discover(&config, realm.as_ref(), &layered.endpoints)?;
-    // The daemon calls the providers, not this process: a built-in
-    // endpoint is offered even when this process holds no key for it.
-    endpoints.add_keyless_builtins();
     let spawn = match mode {
         AttachMode::Auto => Some(SpawnPlan {
             program: launch::daemon_program(),
@@ -413,6 +411,9 @@ pub fn app_setup(config: &ClientConfig) -> AppSetup {
         compaction: config.compaction.normalized().0,
         ui: config.ui,
         workspace: config.scope.project_root.clone(),
+        no_color: crate::config::settings::ThemeName::no_color(
+            std::env::var_os("NO_COLOR").as_deref(),
+        ),
     }
 }
 

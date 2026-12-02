@@ -12,8 +12,10 @@
 //! somewhere else (a mode, a helper's view, another agent) closes it.
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::Line;
+
+use super::theme::Theme;
 
 use super::markdown::{truncate_to_width, wrap_text};
 use super::modal::{
@@ -41,6 +43,8 @@ pub enum PickerKind {
     Rehome,
     /// `/trust`'s question.
     Trust,
+    /// `/theme`: the highlighted theme is previewed.
+    Theme,
 }
 
 impl PickerKind {
@@ -59,6 +63,7 @@ impl PickerKind {
             Self::Settings => " Settings ",
             Self::Rehome => " Workspace state ",
             Self::Trust => " Trust project files ",
+            Self::Theme => " Colour theme ",
         }
     }
 }
@@ -152,6 +157,12 @@ pub enum PickAct {
     },
     /// `/mode <mode>` (`/auto resume` for a paused auto mode).
     SetMode(PermissionMode),
+    /// `/theme [--user] <name>`.
+    SetTheme {
+        name: super::theme::ThemeName,
+        /// Written to the user's own `tui.toml`.
+        user: bool,
+    },
     /// `/set <key> <value>` (`None`: `/unset <key>`), `--user` with
     /// `user`, then the list again with the picker's `filter`.
     SetSetting {
@@ -228,6 +239,7 @@ impl PickAct {
         matches!(
             self,
             Self::SetMode(_)
+                | Self::SetTheme { .. }
                 | Self::TrustProject(_)
                 | Self::ViewHelper(_)
                 | Self::SwitchAgent(_)
@@ -1449,7 +1461,7 @@ pub(super) fn list_picker_lines(
     width: usize,
     max_lines: usize,
 ) -> Vec<Line<'static>> {
-    list_picker_parts(picker, width, max_lines).0
+    list_picker_parts(picker, width, max_lines, &super::theme::DEFAULT).0
 }
 
 /// The picker's lines ([`list_picker_parts`]) at least `min_lines` long (capped by
@@ -1460,8 +1472,9 @@ pub(super) fn list_picker_lines_padded(
     width: usize,
     max_lines: usize,
     min_lines: usize,
+    t: &Theme,
 ) -> Vec<Line<'static>> {
-    let (mut lines, tail) = list_picker_parts(picker, width, max_lines);
+    let (mut lines, tail) = list_picker_parts(picker, width, max_lines, t);
     let want = min_lines.min(max_lines);
     if lines.len() < want {
         let at = lines.len().saturating_sub(tail);
@@ -1491,9 +1504,10 @@ fn list_picker_parts(
     picker: &ListPicker,
     width: usize,
     max_lines: usize,
+    t: &Theme,
 ) -> (Vec<Line<'static>>, usize) {
     let dim = Style::default().add_modifier(Modifier::DIM);
-    let warn = Style::default().fg(Color::Yellow);
+    let warn = t.warn;
     let mut tail = Vec::new();
     match &picker.line {
         Some(PickerLine::Confirm {
@@ -1521,7 +1535,7 @@ fn list_picker_parts(
         Some(PickerLine::Done(what)) => tail.extend(
             wrap_text(what, width)
                 .into_iter()
-                .map(|line| Line::styled(line, Style::default().fg(Color::Green))),
+                .map(|line| Line::styled(line, t.ok)),
         ),
         Some(PickerLine::Field(field)) => {
             tail.extend(
@@ -1535,7 +1549,7 @@ fn list_picker_parts(
                     .map(Line::from),
             );
             if let Some(why) = field.what.refusal() {
-                let refused = Style::default().fg(Color::Red);
+                let refused = t.error;
                 tail.extend(
                     wrap_text(why, width)
                         .into_iter()
@@ -1719,6 +1733,47 @@ pub fn mode_picker(current: Option<PermissionMode>, paused: bool) -> ListPicker 
         rows,
         "",
         "↑/↓ move · Enter switch · Esc close · Shift+Tab cycles the modes",
+    )
+    .at(at)
+}
+
+/// The `/theme` picker: the themes, `current` (the one in force) marked
+/// and highlighted. The highlighted one previews on the whole screen
+/// ([`App::sync_theme`]); Enter applies it and writes `[ui] theme` (to
+/// the user's own `tui.toml` with `user`), Esc restores the one before.
+#[must_use]
+pub fn theme_picker(current: super::theme::ThemeName, user: bool) -> ListPicker {
+    use super::theme::ThemeName;
+    let rows = ThemeName::ALL
+        .iter()
+        .map(|&name| {
+            let mark = if name == current { "* " } else { "  " };
+            let now = if name == current { " · now" } else { "" };
+            PickRow::new(
+                format!("{mark}{}{now}", name.as_str()),
+                vec![PickKey::now(
+                    KeyCode::Enter,
+                    PickAct::SetTheme { name, user },
+                )],
+            )
+            .noted(super::theme::about(name))
+            .keyed(name.as_str())
+        })
+        .collect();
+    let at = ThemeName::ALL
+        .iter()
+        .position(|name| *name == current)
+        .unwrap_or(0);
+    let file = if user {
+        "your tui.toml"
+    } else {
+        "this workspace's tui.toml"
+    };
+    ListPicker::new(
+        PickerKind::Theme,
+        rows,
+        "",
+        format!("↑/↓ preview · Enter apply (written to {file}) · Esc keep the theme before"),
     )
     .at(at)
 }
@@ -2106,6 +2161,7 @@ impl App {
                 fx.push(Effect::Permissions(PermissionAct::EditRule { n, old, new }));
             }
             PickAct::SetMode(mode) => fx.push(Effect::SetMode(mode)),
+            PickAct::SetTheme { name, user } => self.choose_theme(name, user, fx),
             PickAct::SetSetting {
                 key,
                 value,
@@ -2191,6 +2247,7 @@ impl App {
 mod tests {
     use super::*;
     use ratatui::crossterm::event::{KeyEventKind, KeyModifiers};
+    use ratatui::style::Color;
 
     fn press(code: KeyCode) -> KeyEvent {
         KeyEvent::from(code)

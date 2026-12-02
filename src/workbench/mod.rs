@@ -231,6 +231,19 @@ impl Workbench {
         self.memory_before = None;
     }
 
+    /// The endpoints the pickers list from now on (the daemon's, as the
+    /// runner resolved them): a list fetched for an endpoint left out is
+    /// not shown, one for a new endpoint is fetched with the next picker.
+    pub fn set_endpoints(&mut self, endpoints: EndpointRegistry) {
+        let added = endpoints
+            .iter()
+            .any(|e| e.has_key() && self.endpoints.get(&e.name).is_none());
+        self.endpoints = endpoints;
+        if added {
+            self.models = None;
+        }
+    }
+
     /// The cost readout's prices.
     #[must_use]
     pub fn prices(&self) -> &PriceTable {

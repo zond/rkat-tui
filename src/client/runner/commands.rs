@@ -224,7 +224,7 @@ impl Runner {
     pub(super) fn set_classifier_model(&self, reference: &str, user: bool) {
         let switch = match super::turn::model_switch(
             reference,
-            &self.config.endpoints,
+            self.endpoints(),
             self.bench.models(),
             self.models
                 .shown

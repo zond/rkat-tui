@@ -22,6 +22,13 @@ fn rules_file_round_trip() {
         }),
         mcp: Some(super::file::McpSection {
             oauth_redirect_uri: Some("http://localhost:8976/callback".into()),
+            files: Some(vec![
+                super::file::McpFilePath::parse("~/.claude.json").unwrap(),
+                super::file::McpFilePath::parse("/opt/wrapper/mcp.json").unwrap(),
+            ]),
+            project_files: Some(true),
+            shared: Some(false),
+            oauth_servers: Some(vec!["docs".into()]),
         }),
         auto: Some(AutoSection {
             mode: Some(PermissionMode::Auto),
@@ -100,6 +107,7 @@ fn rules_file_round_trip() {
                 SkillDirectoryPath::parse("/opt/wrapper/skills").unwrap(),
             ]),
             claude_project: Some(true),
+            shared: Some(false),
         }),
         helpers: Some(HelpersSection {
             max_depth: Some(2),
@@ -117,6 +125,7 @@ fn rules_file_round_trip() {
             bell: Some(false),
             mouse: Some(false),
             checklist: Some(ChecklistView::Shown),
+            theme: Some(super::settings::ThemeName::Muted),
         }),
     };
     let text = toml::to_string_pretty(&file).unwrap();
@@ -492,6 +501,69 @@ fn write(dir: &Path, text: &str) {
 
 fn cli(text: &str) -> RulesFile {
     toml::from_str(text).unwrap()
+}
+
+/// `mcp.oauth_servers` comes from the user's own layers, which add up; a
+/// project's `.rkat/tui.toml` cannot set it (its `[mcp]` is ignored with
+/// a notice).
+#[test]
+fn mcp_oauth_servers_are_the_users_own_and_never_the_projects() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (realm, project) = (tmp.path().join("realm"), tmp.path().join("p"));
+    write(&realm, "[mcp]\noauth_servers = [\"docs\"]\n");
+    write(&project, "[mcp]\noauth_servers = [\"planted\"]\n");
+    let overlay = cli("[mcp]\noauth_servers = [\"wiki\"]\n");
+    let layered = load_layered_with(&realm, None, &project, Some(&overlay)).unwrap();
+    assert_eq!(
+        registry::mcp_oauth_servers_in_force(&layered.layers),
+        ["docs", "wiki"]
+    );
+    assert!(
+        layered
+            .notices
+            .iter()
+            .any(|notice| notice.to_string().starts_with("ignored [mcp] in")),
+        "{:?}",
+        layered.notices
+    );
+    // `/set` takes names only.
+    let setting = &registry::MCP_OAUTH_SERVERS;
+    assert!(setting.parse("docs, wiki").is_ok());
+    assert!(setting.parse("two words").is_err());
+}
+
+/// `ui.theme`: unset by default (then `default`, or `mono` under
+/// `NO_COLOR`), the workspace's beats the user's, the command line beats
+/// both; a project's `.rkat/tui.toml` may set it (as every `[ui]`
+/// setting) unless the command line did; an unknown name is refused.
+#[test]
+fn ui_theme_layers_like_the_other_ui_settings() {
+    use super::settings::ThemeName;
+    let tmp = tempfile::tempdir().unwrap();
+    let (user, realm, project) = (
+        tmp.path().join("user"),
+        tmp.path().join("realm"),
+        tmp.path().join("p"),
+    );
+    write(&realm, "");
+    write(&project, "");
+    let layered = load_layered_with(&realm, None, &project, None).unwrap();
+    assert_eq!(layered.ui.theme, None);
+    write(&user, "[ui]\ntheme = \"light\"\n");
+    let user = user.join(RULES_FILE_NAME);
+    let layered = load_layered_with(&realm, Some(&user), &project, None).unwrap();
+    assert_eq!(layered.ui.theme, Some(ThemeName::Light));
+    write(&realm, "[ui]\ntheme = \"muted\"\n");
+    let layered = load_layered_with(&realm, Some(&user), &project, None).unwrap();
+    assert_eq!(layered.ui.theme, Some(ThemeName::Muted));
+    write(&project, "[ui]\ntheme = \"colorblind\"\n");
+    let layered = load_layered_with(&realm, Some(&user), &project, None).unwrap();
+    assert_eq!(layered.ui.theme, Some(ThemeName::Colorblind));
+    let overlay = cli("[ui]\ntheme = \"mono\"\n");
+    let layered = load_layered_with(&realm, Some(&user), &project, Some(&overlay)).unwrap();
+    assert_eq!(layered.ui.theme, Some(ThemeName::Mono));
+    write(&realm, "[ui]\ntheme = \"neon\"\n");
+    assert!(load_layered_with(&realm, Some(&user), &project, None).is_err());
 }
 
 #[test]
@@ -957,7 +1029,7 @@ fn skill_directories_add_up_over_the_user_s_layers_only() {
     assert!(
         notices.iter().any(|n| n
             == &format!(
-                "ignored [skills] in {}: only your own tui.toml files (or --set) add skill directories or read a project's .claude/skills",
+                "ignored [skills] in {}: only your own tui.toml files (or --set) add skill directories, read the shared agents/skills or read a project's .claude/skills",
                 project.join(RULES_FILE_NAME).display()
             )),
         "{notices:?}"

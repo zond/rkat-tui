@@ -38,6 +38,7 @@ pub mod selection;
 mod shell;
 pub mod skill_call;
 mod skills;
+pub mod theme;
 pub mod transcript;
 mod turn_state;
 mod turns;
@@ -520,6 +521,9 @@ pub enum Msg {
     /// The daemon listed the workspace's mob: these members are seated in
     /// it (a helper of the agent's own mob it does not name has ended).
     SeatedHelpers(Vec<String>),
+    /// The names of the LLM endpoints the daemon has (`rkat/endpoints`):
+    /// what `/model` and `/auto model` complete with.
+    DaemonEndpoints(Vec<String>),
     /// A helper of this conversation ended: its line says how, and a notice
     /// says who was told and when.
     HelperEnded {
@@ -1527,7 +1531,19 @@ pub struct App {
     /// or folded ([`Self::keep_bottom`]): the next frame puts it back
     /// there ([`ScrollState::anchor_bottom`]).
     fold_anchor: Option<FoldAnchor>,
+    /// The colour theme chosen and the environment's `NO_COLOR`
+    /// ([`ThemeChoice`]).
+    theme: ThemeChoice,
     dirty: bool,
+}
+
+/// The theme the layers chose (`None`: none) and whether `NO_COLOR` asks
+/// for none; with the `/theme` picker's preview they make the theme in
+/// force ([`App::sync_theme`]).
+#[derive(Debug, Clone, Copy, Default)]
+struct ThemeChoice {
+    chosen: Option<theme::ThemeName>,
+    no_color: bool,
 }
 
 impl App {
@@ -1575,8 +1591,66 @@ impl App {
             skill_calls: skills::SkillCalls::default(),
             checklist: checklist::ChecklistPanel::default(),
             fold_anchor: None,
+            theme: ThemeChoice::default(),
             dirty: true,
         }
+    }
+
+    /// The theme the layers chose (`None`: none) and whether the
+    /// environment's `NO_COLOR` asks for no colour (then `mono`, unless a
+    /// theme was chosen).
+    #[must_use]
+    pub fn with_theme(mut self, chosen: Option<theme::ThemeName>, no_color: bool) -> Self {
+        self.theme = ThemeChoice { chosen, no_color };
+        self.sync_theme();
+        self
+    }
+
+    /// The table of the theme the screen is drawn in.
+    #[must_use]
+    pub fn theme(&self) -> &'static theme::Theme {
+        self.transcript.theme()
+    }
+
+    /// The theme chosen (or `NO_COLOR`'s `mono`, or `default`), whatever
+    /// the `/theme` picker previews.
+    #[must_use]
+    pub fn theme_in_force(&self) -> theme::ThemeName {
+        theme::ThemeName::effective(self.theme.chosen, self.theme.no_color)
+    }
+
+    /// The theme in force: the `/theme` picker's highlighted row while it
+    /// is open (a preview), else the one chosen, else `mono` under
+    /// `NO_COLOR`, else `default`. A change lays the transcript out again.
+    fn sync_theme(&mut self) {
+        let preview = match &self.modal {
+            Some(Modal::List(picker)) if picker.kind == PickerKind::Theme => picker
+                .selected()
+                .and_then(|row| row.id.as_deref())
+                .and_then(theme::ThemeName::parse),
+            _ => None,
+        };
+        let name = preview.unwrap_or_else(|| self.theme_in_force());
+        if self.transcript.set_theme(name) {
+            self.dirty = true;
+        }
+    }
+
+    /// `/theme <name>` or the picker's Enter: the theme in force at once,
+    /// and written as `[ui] theme` (to the user's own `tui.toml` with
+    /// `user`); the daemon's push of the change reaches every client.
+    pub(super) fn choose_theme(
+        &mut self,
+        name: theme::ThemeName,
+        user: bool,
+        fx: &mut Vec<Effect>,
+    ) {
+        self.theme.chosen = Some(name);
+        self.sync_theme();
+        fx.push(Effect::SetSettings {
+            changes: vec![("ui.theme".to_string(), Some(name.as_str().to_string()))],
+            user,
+        });
     }
 
     /// The workspace `@` mentions complete against (the path menu).
@@ -1665,6 +1739,10 @@ impl App {
             "ui.bell" => self.bell = value != Some("false"),
             "ui.checklist" => self.checklist.view = read(value),
             "ui.helpers" => self.transcript.set_helper_view(read(value)),
+            "ui.theme" => {
+                self.theme.chosen = value.and_then(theme::ThemeName::parse);
+                self.sync_theme();
+            }
             _ => {}
         }
     }
@@ -2034,6 +2112,11 @@ impl App {
                 );
             }
             Msg::SeatedHelpers(members) => self.transcript.seated_helpers(members),
+            Msg::DaemonEndpoints(names) => {
+                self.completion.endpoints = names;
+                // A menu that found nothing looks again.
+                self.completion.generation += 1;
+            }
             Msg::HelperEnded {
                 path,
                 ending,
@@ -2147,6 +2230,7 @@ impl App {
         self.settle_panel();
         self.status.helper_panel = !self.panel_rows.is_empty();
         self.follow_helper_picker();
+        self.sync_theme();
         self.refresh_menu(&mut fx);
         self.dirty |= dirty;
         fx

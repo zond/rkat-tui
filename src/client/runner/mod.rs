@@ -351,6 +351,9 @@ enum Report {
     /// The mobs the daemon hosts (listed once per attach and per
     /// conversation; later ones are pushed, [`protocol::MOB`]).
     Mobs(Vec<String>),
+    /// The LLM endpoints the daemon has (`rkat/endpoints`, once per
+    /// attach), or why they were not read.
+    Endpoints(Result<protocol::EndpointList, String>),
     /// A mob's stream opened, with its members' sessions; or not.
     MobOpened {
         mob: String,
@@ -751,6 +754,15 @@ impl Runner {
         Arc::clone(&self.departing.farewells)
     }
 
+    /// The endpoints `/model` resolves against: the daemon's as this
+    /// client lists them once it answered, this process's own before.
+    fn endpoints(&self) -> &crate::endpoints::EndpointRegistry {
+        self.models
+            .listed
+            .as_ref()
+            .unwrap_or(&self.config.endpoints)
+    }
+
     /// Say `text` now and again on the terminal after the UI closed.
     fn farewell(&self, level: NoticeLevel, text: String) {
         self.say().farewell(level, text);
@@ -960,6 +972,7 @@ impl Runner {
                 self.helpers.known_mobs.extend(mobs);
                 self.open_known_mobs();
             }
+            Report::Endpoints(listed) => self.daemon_endpoints(listed),
             Report::MobOpened { mob, opened } => match opened {
                 Ok(OpenedMob {
                     stream,
@@ -1126,6 +1139,20 @@ impl Runner {
     /// reports back (a [`Report`]) or tells the UI itself, so the loop
     /// always takes the next effect, Esc included.
     fn handle_effect(&mut self, effect: Effect) {
+        // What names or lists endpoints waits for the daemon's word of the
+        // ones it has (`rkat/endpoints`, asked at every attach).
+        if matches!(
+            effect,
+            Effect::SetModel(_)
+                | Effect::RequestModelPicker { .. }
+                | Effect::RequestClassifierPicker
+                | Effect::SetClassifierModel(..)
+        ) && self.models.listed.is_none()
+            && self.connection().is_some()
+        {
+            self.models.until_listed.push(effect);
+            return;
+        }
         match effect {
             Effect::StartTurn(text) => self.start_turn(&text),
             Effect::Steer { id, text } => self.steer(id, &text),

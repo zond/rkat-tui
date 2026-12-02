@@ -29,12 +29,13 @@
 //! out, over the blocks it draws, and kept with each block's layout: a
 //! block whose role changed is laid out again.
 
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use super::{Block, BlockId, ToolState, Transcript, tool_line};
 use crate::ui::markdown::{display_width, sanitize, truncate_to_width};
-use crate::ui::render::block_lines;
+use crate::ui::render::block_lines_in;
+use crate::ui::theme::Theme;
 
 /// Senders a run's line names before `and N more`.
 const MAX_RUN_NAMES: usize = 3;
@@ -311,15 +312,20 @@ impl Transcript {
     }
 }
 
-/// The lines of `block` in `role` at `width`.
-pub(super) fn role_lines(block: &Block, role: &RunRole, width: u16) -> Vec<Line<'static>> {
+/// The lines of `block` in `role` at `width`, in theme `t`.
+pub(super) fn role_lines(
+    block: &Block,
+    role: &RunRole,
+    width: u16,
+    t: &Theme,
+) -> Vec<Line<'static>> {
     match role {
-        RunRole::Alone | RunRole::Member { open: true } => block_lines(block, width),
+        RunRole::Alone | RunRole::Member { open: true } => block_lines_in(block, width, t),
         RunRole::Member { open: false } => Vec::new(),
         RunRole::Head { line, open, .. } => {
-            let mut out = vec![run_line(line, *open, usize::from(width).max(4))];
+            let mut out = vec![run_line(line, *open, usize::from(width).max(4), t)];
             if *open {
-                out.extend(block_lines(block, width));
+                out.extend(block_lines_in(block, width, t));
             } else {
                 out.push(Line::default());
             }
@@ -402,7 +408,7 @@ fn names(all: &[String]) -> String {
 
 /// A run's one line at `w` columns: folded (`▸`, with the latest
 /// message's first words when they fit) or opened (`▾`).
-fn run_line(line: &RunLine, open: bool, w: usize) -> Line<'static> {
+fn run_line(line: &RunLine, open: bool, w: usize, t: &Theme) -> Line<'static> {
     let dim = Style::default().add_modifier(Modifier::DIM);
     match line {
         RunLine::Messages {
@@ -412,7 +418,7 @@ fn run_line(line: &RunLine, open: bool, w: usize) -> Line<'static> {
             senders,
             latest,
         } => {
-            let style = Style::default().fg(Color::Magenta);
+            let style = t.agent;
             let bold = style.add_modifier(Modifier::BOLD);
             let indent = "  ".repeat(*depth);
             let lead = match tag {
@@ -452,9 +458,7 @@ fn run_line(line: &RunLine, open: bool, w: usize) -> Line<'static> {
             let text = truncate_to_width(&sanitize(text), w.saturating_sub(fixed).max(1));
             let mut spans = vec![Span::styled(
                 format!("{lead}{text}"),
-                Style::default()
-                    .fg(Color::Green)
-                    .add_modifier(Modifier::BOLD),
+                t.ok.add_modifier(Modifier::BOLD),
             )];
             if let Some(numbers) = numbers {
                 spans.push(Span::raw(numbers));

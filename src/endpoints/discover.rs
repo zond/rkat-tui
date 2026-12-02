@@ -149,6 +149,27 @@ impl EndpointRegistry {
         }
     }
 
+    /// The endpoints `daemon` names, in its order: what a client lists when
+    /// the daemon is the authority on which endpoints exist. Each is this
+    /// registry's own of the same name and dialect when this process
+    /// discovered one (its key lists the models), else the daemon's as
+    /// given (keyless: the picker says its list needs a key). An endpoint
+    /// only this process has is left out.
+    #[must_use]
+    pub fn following(&self, daemon: Vec<Endpoint>) -> Self {
+        let endpoints = daemon
+            .into_iter()
+            .map(|theirs| match self.get(&theirs.name) {
+                Some(own) if own.dialect == theirs.dialect => own.clone(),
+                _ => theirs,
+            })
+            .collect();
+        Self {
+            endpoints,
+            builtin_lists: self.builtin_lists.clone(),
+        }
+    }
+
     /// The endpoint called `name`.
     #[must_use]
     pub fn get(&self, name: &str) -> Option<&Endpoint> {

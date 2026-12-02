@@ -5645,3 +5645,281 @@ Tests: `bootstrap::skills::mirror::tests::{a_fork_skill_tells_the_agent_to_assig
 `ui::tests::skills::*`, and on the rig
 `skills::a_slash_call_of_a_listed_claude_skill_reaches_the_model`,
 `skills::a_trusted_projects_claude_skills_are_listed_and_read`.
+
+## Other tools' MCP files: `mcp.files`, `mcp.project_files` (owner decisions, 2026-12-02)
+
+Decided. The first design named harnesses (`mcp.import = ["claude",
+"cursor", "vscode"]`, each with fixed paths); the owner replaced it
+before it shipped with explicit paths, as the skills settings are:
+`mcp.files` (absolute paths, user layers only, lists add up) and
+`mcp.project_files` (bool, user layers only). A file's format is told
+from its content: a top-level `mcpServers` object (Claude Code, Cursor
+and most others) or `servers` (VS Code), plus the `mcpServers` of a
+`projects` entry for the workspace's absolute path (the shape of
+`~/.claude.json`), after the top-level ones. A listed file inside the
+workspace is skipped with a notice (`mcp_import::inside`, lexically and
+resolved), for `project_overlap`'s reason: the project's file would count
+as the user's. The project's three files are project inputs
+(`ProjectInputs::files` while the setting is on): read once and judged
+on those bytes (`read_judged`, the path `.rkat/mcp.toml` takes), shown as
+written by `/trust` (`import_runs`), recorded by digest under their
+workspace-relative paths in the trust record's existing `files` map (no
+new key: older records open unchanged), refused when the file or a
+directory on the way is a symlink, not even trusted by
+`--trust-project` (as `.rkat/mcp.toml`; `.claude/skills` refuses a
+symlinked `.claude` or `.claude/skills` the same way).
+
+Vendor formats (read 2026-12-02). Claude Code
+(https://code.claude.com/docs/en/mcp): `type` `stdio` | `http`
+(`streamable-http` an alias) | `sse` (deprecated) | `ws`; no `type` is
+stdio, and a `url` without one is a configuration error there;
+`command`, `args`, `env`, `url`, `headers`, plus `headersHelper` (a
+shell command), `oauth` (client id, callback port, scopes), `timeout`,
+`alwaysLoad`; user scope in `~/.claude.json` `mcpServers`, local scope
+under `projects["<path>"].mcpServers`, project scope `.mcp.json`;
+`${VAR}` and `${VAR:-default}` in `command`, `args`, `env`, `url`,
+`headers`, a variable set to empty counts as set, an unset one without a
+default is kept unexpanded with a warning, and `ANTHROPIC_API_KEY` /
+`ANTHROPIC_AUTH_TOKEN` read as empty in a remote `url` or `headers`.
+Cursor (https://cursor.com/docs/context/mcp, which redirected on
+2026-12-02 to https://docs.grok.com/build/agents-window/mcp, the same
+documentation under another product name): `~/.cursor/mcp.json` and
+`.cursor/mcp.json`, `mcpServers`, `command`/`args`/`env`/`envFile` or
+`url`/`headers`/`auth`, no documented `type` selector; `${env:NAME}`,
+`${userHome}`, `${workspaceFolder}`, `${workspaceFolderBasename}`,
+`${pathSeparator}`, `${/}` in `command`, `args`, `env`, `url`,
+`headers`. VS Code
+(https://code.visualstudio.com/docs/copilot/reference/mcp-configuration,
+https://code.visualstudio.com/docs/reference/variables-reference):
+`.vscode/mcp.json` `servers` and `inputs`, `type` required (`stdio`,
+`http`, `sse`), `cwd`, `envFile`, `env` values strings, numbers or
+null, `oauth`, `dev`, `sandboxEnabled` and `sandbox`; `${input:id}`
+prompts, `${env:NAME}` and the predefined variables.
+
+What we do (`bootstrap::mcp_import`). Since the format is told from the
+content, one expansion serves every file: Claude Code's `${VAR}` and
+`${VAR:-default}`, and the editors' `${env:VAR}`, `${userHome}` (the
+user config root), `${workspaceFolder}`, `${workspaceFolderBasename}`,
+`${pathSeparator}`, `${/}`, in `command`, `args`, `env`, `cwd`, `url`,
+`headers`. A predefined editor name wins over an environment variable of
+that name. An unset variable without a default leaves that server out
+with a notice naming field and variable (not Claude Code's "keep the
+text"), so an unexpanded token is never sent; a provider key in a remote
+`url` or header is refused outright where Claude Code blanks it; an
+`${input:…}` prompt, `headersHelper`, `envFile`, `oauth`/`auth`, a
+sandbox request and a `null` env value leave the server out with how to
+fix it. No `type` reads as stdio with a `command`, streamable HTTP with
+a `url` (Cursor's files have no type). The reader keeps only
+`mcpServers`, `servers` and the workspace's `projects` entry: every
+other key is skipped unparsed (`DocVisitor`, `ProjectsSeed` with
+`IgnoredAny`), a listed file is read as a stream, and a parse error is
+reported by line and column only.
+
+How `${VAR}` now differs by source: an `mcp.toml` (engine,
+`expand_env_in_string_with`) knows only `${VAR}` (a `${VAR:-x}` looks up
+a variable named `VAR:-x`), and with the trusting loader we use
+(`effective_servers_from_roots_trusting`) one unset variable fails the
+whole start; `--mcp-server` refuses any `${` (nothing expands it); an
+imported file expands as its tool documents and an unset variable
+leaves only its server out. The difference is deliberate: the import
+follows the files' own documented meaning, `mcp.toml` stays the engine's.
+
+Engine (Meerkat 0.9.19, `meerkat-core` `mcp_config.rs`): stdio,
+streamable HTTP and SSE (`McpHttpTransport::Sse`, a client in
+`meerkat-mcp` `transport/sse.rs`); no WebSocket. An imported server is
+an ordinary `McpServerConfig` built with the engine's constructors and
+`validate_access` / `validate_cwd`; it is joined after the engine's
+composed set (`LoadedMcp::with_imports`), where a name already taken
+(the realm config, either `mcp.toml`) drops the import with a notice,
+and `--mcp-server` replaces an import as any server. The vendor formats
+carry no rkat-tui OAuth marking (`oauth_account_selection`), so an
+imported HTTP server is never marked for `/mcp login`; the refusal says
+to define it in `~/.rkat/mcp.toml`, which wins over the import. A
+project file's server is confirmed by URL before a login, as a
+`.rkat/mcp.toml` server (`McpSource::is_project`). Point 7: the gate
+already protected `.mcp.json`, `.cursor/**` and `.vscode/**`
+(`paths::PROTECTED_PATTERNS`); the dialog now names them "MCP
+configuration".
+
+Tests: `bootstrap::mcp_import::tests::{a_claude_shaped_file_gives_its_servers_then_the_workspace_s, a_vscode_file_gives_its_servers_with_their_working_directory, a_cursor_file_without_types_reads_the_transport_from_its_fields, variables_expand_as_claude_code_documents_and_refuse_without_a_value, an_entry_rkat_tui_cannot_run_is_left_out_saying_why, a_file_that_is_not_an_mcp_file_says_what_was_expected, the_user_s_files_join_in_order_and_what_is_left_out_is_said, the_project_s_files_start_only_while_on_and_trusted, a_symlinked_project_file_is_never_trusted, trust_shows_the_project_s_files_as_written_while_on}`,
+`bootstrap::mcp::tests::imports_join_after_the_mcp_toml_files_and_lose_to_the_command_line`,
+`approval::policy::tests::protected_kinds_name_what_the_path_is`,
+`paths::tests::protected_patterns_match`, and on the rig
+`mcp_import::{a_listed_file_s_stdio_server_starts_and_mcp_names_the_file, an_untrusted_project_mcp_json_starts_nothing_until_trusted, the_import_settings_take_absolute_files_and_never_a_project_s}`,
+`approval_policy::protected_path_edit_asks_the_user`.
+
+### The shared config directory's `mcp/` and `agents/skills/`, read by default (owner decision, 2026-12-02)
+
+The owner added two default locations under the config directory other
+tools share, read with no setting: `GlobalDirs::shared`
+(`bootstrap::dirs::shared_config_dir_with`) is `<root>/.config` under
+`--user-config-root` (the environment is not consulted, as the cache
+directory under that flag), else `$XDG_CONFIG_HOME` when set, non-empty
+and absolute (the XDG Base Directory rule ignores a relative one), else
+`<home>/.config`; `resolve_with` never reads the environment, so no unit
+test reads the real `~/.config`, and every rig command line carries the
+root flag (`common::args_with`; `mcp_import::the_shared_mcp_directory_is_read_by_default_and_turned_off`
+asserts `scope.global.shared == <root>/.config`). rkat-tui's own config
+directory does not move.
+
+MCP: each `*.json` directly in `<shared>/mcp/`, in file-name order
+(`mcp_import::shared_files`), read as an `mcp.files` entry
+(`Imports::take_file`) after the listed files and before the project
+files; `mcp.shared` (default true, user layers only) turns it off. Two
+choices: a missing or unreadable directory says nothing (a default, not
+something the user named); and a shared file is not refused for lying in
+the workspace, unlike a listed one, because it is in the workspace only
+when the workspace holds the user's home or root (rkat-tui started in
+`~`), where `.config` is the user's own; the rig's root flag is the
+workspace itself, which this keeps working. Symlinks: followed, for the
+directory and its files, as `<config dir>/skills/` is (`reach`
+canonicalizes it; no symlink refusal applies to the user's own
+locations).
+
+Skills: `<shared>/agents/skills/` joins the user's directories after
+`skills.directories` (`skills::with_shared`, used at start and in the
+`skills.directories` hook, which `skills.shared` shares), so it is a
+listed directory in every respect: its source is `listed_source` of the
+path, it goes through the mirror, `reach` grants it read-only, `/context`
+counts it; the `.rkat/skills` and `.claude/skills` overlap rules filter
+it (`for_workspace`), with a start notice naming `skills.shared`. A
+missing directory is not added (silent; `/context` would otherwise show
+it as missing), so one made later counts from the next start or skills
+setting change.
+
+Tests: `bootstrap::dirs::tests::the_shared_config_dir_follows_the_root_flag_then_xdg_then_home`,
+`bootstrap::mcp_import::tests::the_shared_directory_s_json_files_follow_the_listed_ones`,
+on the rig `mcp_import::the_shared_mcp_directory_is_read_by_default_and_turned_off`,
+`skills::the_shared_skills_directory_is_read_by_default_and_turned_off`.
+
+## Colour themes and `/theme` (2026-12-02)
+
+Decided. One table, `src/ui/theme.rs`: a `Theme` of eleven roles, each a
+`Style` (`accent`, `warn`, `error`, `ok`, `agent`, `faint`, `highlight`,
+`user_band`, `code`, `code_block`, `link`), derived from the
+distinctions the code drew with named colours before (93 `Color::` uses
+in five files). A drawing patches the role over the modifiers it adds
+itself, so `default`'s roles are the old colours with no modifiers (the
+user band keeps its bold) and the default renders cell for cell as
+before; `mono`'s roles are modifiers only (bold for `warn`, bold
+underline for `error`, dim for `faint`, reverse for `highlight`). No
+`Color::` is left in `src/ui/` outside `theme.rs` and test modules
+(checked with `grep -rn "Color::" src/ui | grep -v theme.rs`, which lists
+only `#[cfg(test)]` lines).
+
+How the theme reaches the drawing: passed, not global. The transcript
+lays its blocks out with the theme it holds (`Transcript::set_theme`
+drops every cached layout, so a change re-draws what is drawn already);
+`render::block_lines_in`, `markdown::render_markdown_in`,
+`status_bar_fit_in`, `draw_modal` and the picker's drawing take it; the
+old names (`block_lines`, `render_markdown`, `status_bar`,
+`status_bar_fit`, `USER_BAND`) stay as test-only wrappers in the
+default theme, so the existing rendering tests run unchanged. The app
+holds the theme the layers chose and `NO_COLOR` (`ThemeChoice`);
+`App::sync_theme`, at the end of every update, makes the theme in force
+the `/theme` picker's highlighted row while it is open (the preview),
+else the chosen one, else `mono` under `NO_COLOR`, else `default`: Esc,
+or anything that closes or parks the picker, restores without a step of
+its own. `NO_COLOR` is read once, by the client's set-up
+(`client::app_setup`), never in `update`.
+
+`ui.theme` follows `ui.checklist`, the nearest cosmetic setting: a
+project's `.rkat/tui.toml` may set it (`ProjectRule::Takes`), it applies
+live (`Hook::Ui`: the daemon pushes the value in force to every client).
+Its default is unset (`Fallback::Unset`), so "no layer chose one", which
+the `NO_COLOR` rule needs, is told from `default` chosen. `/theme
+<name>` and the picker's Enter apply at once in the client and write
+through `rkat/set_setting` (`Effect::SetSettings`, the path `/set`
+takes). A choice a higher layer overrides (a project's value, or
+`--user` under a workspace value) shows in the client until its next
+start or the next push; the daemon's confirmation names the value in
+force. Argument completion did not exist; `complete::argument_word`
+adds it for `/theme`, `/model` and `/auto model` (one character typed at
+least, so Enter on `/model ` still runs the command).
+
+Tests: `ui::theme::tests::*` (every role in every theme, `mono` has no
+colour, the light theme no light text, `NO_COLOR`'s rule, the names
+match the registry's choices), `ui::tests::theme::the_same_transcript_draws_in_each_theme_with_the_same_text`,
+`…::no_color_draws_mono_unless_a_theme_is_chosen`,
+`…::a_pushed_theme_redraws_the_transcript_drawn_already`,
+`…::the_theme_picker_previews_applies_and_restores`,
+`…::the_theme_names_complete`,
+`config::tests::ui_theme_layers_like_the_other_ui_settings`, and on the
+rig `settings::a_theme_set_with_theme_persists_across_a_client_restart`.
+
+## `/model` lists the daemon's endpoints (2026-12-02)
+
+Decided. The client listed the endpoints it discovered itself plus the
+three built-ins (`add_keyless_builtins`), so a daemon started with
+exactly its configured endpoints (`--replace 'endpoints={…}'`) still
+showed `anthropic`, `openai` and `gemini`, each with "model listing needs
+an API key the TUI can read", and picking one was refused by the daemon.
+Now the daemon is the authority: `rkat/endpoints` (a local read beside
+`rkat/skills`) answers its endpoints in its order with the name, the
+dialect, whether it is a built-in, the priority and
+`endpoints.<name>.models`: no key, no key variable, no header (the rig
+test asserts the key's variable is not in the answer). The client asks
+once per attach (`link::list_endpoints`): a daemon's endpoints are fixed
+for its life (a change needs a restart, which is a new attach), so
+neither a settings push nor each picker opening needs to ask again. The
+answer replaces what the runner resolves against
+(`turn::Models::listed`, through `EndpointRegistry::following`: this
+process's own endpoint of the name and dialect where it has one, its key
+listing the models, else the daemon's keyless one; one only this process
+has is left out), the workbench's picker groups, and the names the UI
+completes `endpoint:` with (`Msg::DaemonEndpoints`). The client no longer
+calls `add_keyless_builtins`; the bootstrap's call (an LLM override: the
+tests' daemons) stays.
+
+Tests: `endpoints::tests::a_clients_endpoints_follow_the_daemons`,
+`ui::complete::tests::an_argument_completes_with_the_themes_or_the_daemons_endpoints`,
+`ui::tests::keys::model_completion_offers_the_daemons_endpoints_only`,
+and on the rig `endpoint_models::the_model_picker_lists_only_the_endpoints_the_daemon_has`.
+
+## LLM keys never reach an MCP server; `/trust` shows the headers (2026-12-02)
+
+An imported server's `url` or header naming a variable was refused only
+for Anthropic's two (Claude Code's own rule). The daemon's environment
+holds every LLM key, so the refusal now covers every variable it reads
+one from: the built-ins' as the engine's connection resolution names them
+(`credentials::builtin_key_variables`: each provider's environment
+default and fallbacks, and the realm's bindings, each with its `RKAT_`
+form; not a second hand-kept list) and every `api_key_env` of the
+layered endpoints (one skipped for a missing key included). Names only
+reach `mcp_import::Context::llm_keys`. A stdio field still expands them
+(a local server inherits the daemon's environment anyway). `/trust`'s
+line of an HTTP server names its headers and the `${…}` references of
+its URL and headers (a `${NAME:-default}` shows as `${NAME:-…}`), never
+a header's value. Tests: `bootstrap::mcp_import::tests::an_llm_key_never_reaches_a_remote_server`,
+`bootstrap::credentials::tests::the_builtin_key_variables_are_the_engines`,
+`bootstrap::project_trust::tests::a_servers_line_names_its_headers_and_variables_never_their_values`.
+
+## `/mcp login` on an imported server: `mcp.oauth_servers` (owner decision, 2026-12-02)
+
+The other tools' formats have no place for the OAuth mark, so a list
+setting names the imported servers to treat as marked `unverified`
+(`mcp.oauth_servers`, `Kind::Names`: lists add up across the user's,
+the workspace's and the command line's layers, as paths do; never a
+project's). At import a listed HTTP/SSE server gets the mark
+(`mcp_import::mark_for_oauth`), a listed stdio server or a name no
+imported server has is a notice; an unlisted server is never marked.
+
+`/mcp login` on an imported, unmarked HTTP/SSE server
+(`Local::mcp_login_start`, `McpAuth::needs_mark`): a project file's
+server answers with its URL first, as before, and nothing is written
+before the yes; then the name goes into the user's file (a file of the
+user's) or the workspace's (a project's) through `Settings::add_name`,
+the one writer, and `McpAuth::mark` holds it marked without a restart:
+the login's target is the marked configuration's
+(`McpAuth::effective`); every live session that has the server reloads
+it with the marked configuration (`McpRouterAdapter::stage_reload` with
+the config, then `apply_staged`, as `retry_on` applies); the sessions
+built later carry it marked (`McpMarks`, applied by the customizer to
+the override profile every agent and helper build carries). A session
+whose router refuses the reload (a governed server, `Mismatch`) is
+counted and the user is told it takes the mark at the daemon's next
+start. Tests: `bootstrap::mcp_import::tests::the_listed_imported_servers_are_marked_for_oauth`,
+`config::tests::mcp_oauth_servers_are_the_users_own_and_never_the_projects`,
+and on the rig `mcp_oauth::a_login_on_an_imported_server_marks_it_in_the_users_file_and_logs_in`
+(the tool reaches the running session after the login),
+`mcp_oauth::a_project_files_server_is_marked_only_after_its_url_is_confirmed`.

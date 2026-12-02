@@ -234,7 +234,7 @@ impl fmt::Display for Notice {
             ),
             Self::McpIgnored { path } => write!(
                 f,
-                "ignored [mcp] in {}: only your own tui.toml files (or --set) say where an MCP login's redirect goes",
+                "ignored [mcp] in {}: only your own tui.toml files (or --set) say where an MCP login's redirect goes, which MCP files of other tools are read and which of their servers log in",
                 path.display()
             ),
             Self::PricingInvalid { model, field } => write!(
@@ -261,7 +261,7 @@ impl fmt::Display for Notice {
             ),
             Self::ProjectSkillsIgnored { path } => write!(
                 f,
-                "ignored [skills] in {}: only your own tui.toml files (or --set) add skill directories or read a project's .claude/skills",
+                "ignored [skills] in {}: only your own tui.toml files (or --set) add skill directories, read the shared agents/skills or read a project's .claude/skills",
                 path.display()
             ),
             Self::SkillDirectorySkipped { path, why } => write!(

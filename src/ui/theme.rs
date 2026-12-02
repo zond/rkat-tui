@@ -1,0 +1,303 @@
+//! The colour themes: one [`Theme`] of named roles, each a [`Style`],
+//! and a complete table of them per [`ThemeName`]. Every colour the UI
+//! draws comes from here (the roles are patched over the modifiers a
+//! drawing adds itself: bold, dim, italic, reverse); nothing else in
+//! `src/ui/` names a colour.
+//!
+//! The roles are the distinctions the UI made before there were themes:
+//!
+//! | Role | `default` | Where |
+//! |---|---|---|
+//! | `accent` | cyan | the prompt marker, menu labels, titles, list markers, `##` headings, a diff's `@@`, queued and task messages |
+//! | `warn` | yellow | warnings, what runs or waits, questions, the unread count |
+//! | `error` | red | errors, failures, denials, a diff's removed lines, a full context |
+//! | `ok` | green | what succeeded or was allowed, a diff's added lines |
+//! | `agent` | magenta | helpers, peers' messages, thinking, background work, pasted chips, `#` headings |
+//! | `faint` | dark grey | borders, a requested tool call, code gutters, rules |
+//! | `highlight` | black on yellow | a search match, the paused auto mode |
+//! | `user_band` | white on grey 238, bold | the user's own messages |
+//! | `code` | yellow | inline code |
+//! | `code_block` | light yellow | code blocks |
+//! | `link` | blue | link text |
+//!
+//! Where colour alone carries a meaning (no glyph or word says it too):
+//! the context gauge's 70% and 90% levels, a notice's warning or error
+//! level, an outcome's failure, the `/mode` picker's refusals and outcomes.
+//! The `mono` theme marks those with bold (`warn`) and bold underline
+//! (`error`); the others keep the glyphs and words the default has (a
+//! diff's `+`/`-`, a tool call's `✓`/`✗`, a shell's exit).
+
+use ratatui::style::{Color, Modifier, Style};
+
+pub use crate::config::settings::ThemeName;
+
+/// The styles of every role (see the module doc). A role holds a colour
+/// (or, in `mono`, modifiers in its place); a drawing patches it over the
+/// modifiers it adds, so the default renders exactly as before themes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Theme {
+    pub accent: Style,
+    pub warn: Style,
+    pub error: Style,
+    pub ok: Style,
+    pub agent: Style,
+    pub faint: Style,
+    pub highlight: Style,
+    pub user_band: Style,
+    pub code: Style,
+    pub code_block: Style,
+    pub link: Style,
+}
+
+/// A role of foreground `color`.
+const fn fg(color: Color) -> Style {
+    Style::new().fg(color)
+}
+
+/// A role of the 256-colour palette's `index`.
+const fn ix(index: u8) -> Style {
+    Style::new().fg(Color::Indexed(index))
+}
+
+/// The colours rkat-tui always drew with.
+pub const DEFAULT: Theme = Theme {
+    accent: fg(Color::Cyan),
+    warn: fg(Color::Yellow),
+    error: fg(Color::Red),
+    ok: fg(Color::Green),
+    agent: fg(Color::Magenta),
+    faint: fg(Color::DarkGray),
+    highlight: Style::new().fg(Color::Black).bg(Color::Yellow),
+    user_band: Style::new()
+        .fg(Color::White)
+        .bg(Color::Indexed(238))
+        .add_modifier(Modifier::BOLD),
+    code: fg(Color::Yellow),
+    code_block: fg(Color::LightYellow),
+    link: fg(Color::Blue),
+};
+
+/// The same hues, softer: mid-tone palette colours that read on dark and
+/// light backgrounds alike, and a user band that is not bold.
+pub const MUTED: Theme = Theme {
+    accent: ix(67),
+    warn: ix(136),
+    error: ix(131),
+    ok: ix(65),
+    agent: ix(96),
+    faint: ix(244),
+    highlight: Style::new().fg(Color::Indexed(235)).bg(Color::Indexed(180)),
+    user_band: Style::new().fg(Color::Indexed(252)).bg(Color::Indexed(237)),
+    code: ix(137),
+    code_block: ix(101),
+    link: ix(67),
+};
+
+/// For a light background: dark, saturated colours; no light yellow or
+/// white text.
+pub const LIGHT: Theme = Theme {
+    accent: ix(30),
+    warn: ix(130),
+    error: ix(124),
+    ok: ix(28),
+    agent: ix(90),
+    faint: ix(244),
+    highlight: Style::new().fg(Color::Indexed(16)).bg(Color::Indexed(222)),
+    user_band: Style::new()
+        .fg(Color::Indexed(235))
+        .bg(Color::Indexed(254))
+        .add_modifier(Modifier::BOLD),
+    code: ix(94),
+    code_block: ix(58),
+    link: ix(25),
+};
+
+/// For red/green colour blindness: blue where the default has green,
+/// orange where it has red, yellow kept apart from orange by lightness.
+pub const COLORBLIND: Theme = Theme {
+    accent: fg(Color::Cyan),
+    warn: ix(220),
+    error: ix(208).add_modifier(Modifier::BOLD),
+    ok: ix(33),
+    agent: ix(175),
+    faint: fg(Color::DarkGray),
+    highlight: Style::new().fg(Color::Black).bg(Color::Indexed(220)),
+    user_band: DEFAULT.user_band,
+    code: ix(220),
+    code_block: ix(187),
+    link: ix(33),
+};
+
+/// No colour: what a colour said is bold (warnings), bold underline
+/// (errors), dim (faint text), reverse (a match) or underline (a link).
+pub const MONO: Theme = Theme {
+    accent: Style::new(),
+    warn: Style::new().add_modifier(Modifier::BOLD),
+    error: Style::new().add_modifier(Modifier::BOLD.union(Modifier::UNDERLINED)),
+    ok: Style::new(),
+    agent: Style::new(),
+    faint: Style::new().add_modifier(Modifier::DIM),
+    highlight: Style::new().add_modifier(Modifier::REVERSED.union(Modifier::BOLD)),
+    user_band: Style::new().add_modifier(Modifier::BOLD),
+    code: Style::new(),
+    code_block: Style::new(),
+    link: Style::new().add_modifier(Modifier::UNDERLINED),
+};
+
+impl Theme {
+    /// The table of `name`.
+    #[must_use]
+    pub fn of(name: ThemeName) -> &'static Self {
+        match name {
+            ThemeName::Default => &DEFAULT,
+            ThemeName::Muted => &MUTED,
+            ThemeName::Light => &LIGHT,
+            ThemeName::Colorblind => &COLORBLIND,
+            ThemeName::Mono => &MONO,
+        }
+    }
+
+    /// Every role with its name (the tests, and a check that a table
+    /// leaves none out: the destructuring names them all).
+    #[must_use]
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn roles(&self) -> [(&'static str, Style); 11] {
+        let Self {
+            accent,
+            warn,
+            error,
+            ok,
+            agent,
+            faint,
+            highlight,
+            user_band,
+            code,
+            code_block,
+            link,
+        } = *self;
+        [
+            ("accent", accent),
+            ("warn", warn),
+            ("error", error),
+            ("ok", ok),
+            ("agent", agent),
+            ("faint", faint),
+            ("highlight", highlight),
+            ("user_band", user_band),
+            ("code", code),
+            ("code_block", code_block),
+            ("link", link),
+        ]
+    }
+}
+
+/// What `/theme`'s picker says of each theme.
+#[must_use]
+pub fn about(name: ThemeName) -> &'static str {
+    match name {
+        ThemeName::Default => "the named terminal colours",
+        ThemeName::Muted => "the same hues, softer, on dark and light backgrounds",
+        ThemeName::Light => "for a terminal with a light background",
+        ThemeName::Colorblind => "blue and orange where the default has green and red",
+        ThemeName::Mono => "no colour: bold, dim, reverse and underline",
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_theme_sets_every_role() {
+        for name in ThemeName::ALL {
+            let theme = Theme::of(name);
+            for (role, style) in theme.roles() {
+                // A role that is the empty style draws as plain text: only
+                // `mono` may leave the roles of plain accents so.
+                let set = style != Style::new();
+                if name != ThemeName::Mono {
+                    assert!(set, "{} leaves {role} unset", name.as_str());
+                }
+            }
+        }
+        for role in ["warn", "error", "faint", "highlight", "user_band", "link"] {
+            let style = MONO
+                .roles()
+                .into_iter()
+                .find(|(r, _)| *r == role)
+                .unwrap()
+                .1;
+            assert_ne!(style, Style::new(), "mono marks {role} without colour");
+        }
+    }
+
+    #[test]
+    fn mono_has_no_colour() {
+        for (role, style) in MONO.roles() {
+            assert_eq!(style.fg, None, "{role}");
+            assert_eq!(style.bg, None, "{role}");
+            assert_eq!(style.underline_color, None, "{role}");
+        }
+    }
+
+    #[test]
+    fn the_themes_differ_and_the_light_one_has_no_light_text() {
+        let tables: Vec<_> = ThemeName::ALL.iter().map(|n| *Theme::of(*n)).collect();
+        for (i, a) in tables.iter().enumerate() {
+            for b in &tables[i + 1..] {
+                assert_ne!(a, b);
+            }
+        }
+        for (role, style) in LIGHT.roles() {
+            assert!(
+                !matches!(
+                    style.fg,
+                    Some(Color::White | Color::LightYellow | Color::Yellow | Color::Gray)
+                ),
+                "{role}"
+            );
+        }
+        // Colour blind: neither green nor red names the outcome.
+        for style in [COLORBLIND.ok, COLORBLIND.error] {
+            assert!(!matches!(
+                style.fg,
+                Some(Color::Green | Color::Red | Color::LightGreen | Color::LightRed)
+            ));
+        }
+        // Muted: no bold band.
+        assert!(!MUTED.user_band.add_modifier.contains(Modifier::BOLD));
+    }
+
+    #[test]
+    fn no_color_chooses_mono_unless_a_theme_was_chosen() {
+        use std::ffi::OsStr;
+        assert!(ThemeName::no_color(Some(OsStr::new("1"))));
+        assert!(!ThemeName::no_color(Some(OsStr::new(""))));
+        assert!(!ThemeName::no_color(None));
+        assert_eq!(ThemeName::effective(None, false), ThemeName::Default);
+        assert_eq!(ThemeName::effective(None, true), ThemeName::Mono);
+        assert_eq!(
+            ThemeName::effective(Some(ThemeName::Light), true),
+            ThemeName::Light
+        );
+        assert_eq!(
+            ThemeName::effective(Some(ThemeName::Default), true),
+            ThemeName::Default
+        );
+    }
+
+    #[test]
+    fn names_parse_back() {
+        for name in ThemeName::ALL {
+            assert_eq!(ThemeName::parse(name.as_str()), Some(name));
+        }
+        assert_eq!(ThemeName::parse("Muted"), None);
+        let setting = crate::config::registry::Setting::find("ui.theme").unwrap();
+        let crate::config::registry::Kind::Choice(choices) = setting.kind else {
+            panic!("ui.theme is a choice");
+        };
+        let names: Vec<&str> = ThemeName::ALL.iter().map(|n| n.as_str()).collect();
+        assert_eq!(choices, names.as_slice());
+    }
+}

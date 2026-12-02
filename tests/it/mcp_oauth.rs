@@ -834,3 +834,146 @@ fn the_redirect_setting_takes_only_a_loopback_uri_and_never_a_project_s() {
         layers.notices
     );
 }
+
+/// What each layer holds of `mcp.oauth_servers`, by the daemon's
+/// `rkat/settings`.
+async fn oauth_servers_levels(
+    daemon: &Running,
+) -> Vec<(rkat_tui::config::registry::Level, String)> {
+    let answer = daemon
+        .connect()
+        .await
+        .call("rkat/settings", serde_json::json!({}))
+        .await
+        .unwrap();
+    let list: rkat_tui::daemon::protocol::SettingsList = serde_json::from_value(answer).unwrap();
+    list.rows
+        .into_iter()
+        .find(|row| row.key == "mcp.oauth_servers")
+        .unwrap()
+        .levels
+}
+
+/// An MCP JSON file of another tool with the HTTP server `docs` at
+/// `fixture`'s protected endpoint, which the format cannot mark for OAuth.
+fn imported_docs(fixture: &McpOAuthFixture) -> String {
+    serde_json::json!({"mcpServers": {"docs": {"type": "http", "url": fixture.mcp_url()}}})
+        .to_string()
+}
+
+/// `/mcp login` on an imported HTTP server that is not marked: its name
+/// goes into `mcp.oauth_servers` of the user's own file (the file is the
+/// user's), every client is told, `/mcp` lists it as needing a login, the
+/// login completes, and its tools reach the agent's running session
+/// without a restart.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_login_on_an_imported_server_marks_it_in_the_users_file_and_logs_in() {
+    use rkat_tui::config::registry::Level;
+    let fixture = McpOAuthFixture::spawn().await.unwrap();
+    let ws = Workspace::new();
+    let credentials = ws.sibling("credentials");
+    let file = ws.sibling("tools-mcp.json");
+    std::fs::write(&file, imported_docs(&fixture)).unwrap();
+    let echo = Arc::new(parking_lot::Mutex::new("echo"));
+    let llm = llm(&echo);
+    let setup = Setup {
+        args: vec![
+            "--set".into(),
+            format!("mcp.files=[\"{}\"]", file.display()),
+        ],
+        credential_root: Some(credentials.clone()),
+        ..Setup::default()
+    };
+    let mut rig = Attached::start_with(&ws.root, &llm, setup).await;
+    assert_eq!(
+        login_of(&servers(&rig.daemon).await, "docs"),
+        McpLoginState::NotMarked
+    );
+    assert!(oauth_servers_levels(&rig.daemon).await.is_empty());
+    // A session that has the server as it was imported.
+    rig.send(Effect::StartTurn("hi".into()));
+    rig.turn_finished().await.unwrap();
+
+    let shown = login_opened(&mut rig.client, "docs").await;
+    rig.saw(|msg| {
+        matches!(msg, Msg::Notice { text, .. } if text.contains("MCP server `docs` is marked for OAuth login from now on (added to mcp.oauth_servers in your tui.toml"))
+    })
+    .await;
+    assert_eq!(
+        oauth_servers_levels(&rig.daemon).await,
+        [(Level::User, "[\"docs\"]".to_string())]
+    );
+    browse(&shown).await;
+    let (level, text) = login_closed(&mut rig.client).await;
+    assert_eq!(level, NoticeLevel::Info, "{text}");
+    assert!(text.contains("logged in to MCP server `docs`"), "{text}");
+    assert!(matches!(
+        login_of(&servers(&rig.daemon).await, "docs"),
+        McpLoginState::Authorized { .. }
+    ));
+    let name = until_echo_offered(&mut rig.client, &llm).await;
+    *echo.lock() = common::leak(name);
+    rig.send(Effect::StartTurn("CALL-ECHO".into()));
+    rig.turn_finished().await.unwrap();
+    assert!(common::tool_text(&rig.messages().await, "e1").contains(ECHO_REPLY));
+    // A second login finds it marked: nothing is written again.
+    assert_eq!(
+        oauth_servers_levels(&rig.daemon).await,
+        [(Level::User, "[\"docs\"]".to_string())]
+    );
+    rig.quit().await;
+}
+
+/// `/mcp login` on an imported server of a trusted project file asks to
+/// confirm its URL first and writes nothing before the yes; after it, the
+/// name goes into the workspace's file (never the user's: a project's
+/// server name is not marked for other workspaces) and the login
+/// completes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_project_files_server_is_marked_only_after_its_url_is_confirmed() {
+    use rkat_tui::config::registry::Level;
+    let fixture = McpOAuthFixture::spawn().await.unwrap();
+    let ws = Workspace::new();
+    let credentials = ws.sibling("credentials");
+    std::fs::write(ws.root.join(".mcp.json"), imported_docs(&fixture)).unwrap();
+    let llm = ScriptedLlmClient::new(vec![Step::Text("ok")]);
+    let setup = Setup {
+        credential_root: Some(credentials.clone()),
+        ..Setup::default()
+    };
+    let mut args = project_args(&ws, true);
+    args.set.push("mcp.project_files=true".into());
+    let daemon = Running::start_with(&args, setup.options(&ws.root, &llm)).await;
+    let mut client = Client::attach_setup(
+        &args,
+        None,
+        common::no_lists(),
+        &setup.endpoint_file(&ws.root),
+    )
+    .await;
+    client.send(Effect::McpLogin {
+        server: "docs".into(),
+        confirmed: false,
+    });
+    let asked = client
+        .wait_for(|msg| matches!(msg, Msg::McpLoginConfirm { .. }))
+        .await;
+    let Msg::McpLoginConfirm { server, url } = asked else {
+        unreachable!()
+    };
+    assert_eq!((server.as_str(), url), ("docs", fixture.mcp_url()));
+    assert!(
+        oauth_servers_levels(&daemon).await.is_empty(),
+        "written before the yes"
+    );
+    let shown = login_opened_confirmed(&mut client).await;
+    assert_eq!(
+        oauth_servers_levels(&daemon).await,
+        [(Level::Workspace, "[\"docs\"]".to_string())]
+    );
+    browse(&shown).await;
+    let (level, text) = login_closed(&mut client).await;
+    assert_eq!(level, NoticeLevel::Info, "{text}");
+    client.quit().await;
+    daemon.stop().await;
+}

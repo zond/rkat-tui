@@ -604,6 +604,8 @@ pub struct Transcript {
     /// The blocks of the runs opened by a click ([`runs`]): a run is
     /// opened while one of its blocks is here.
     open_runs: std::collections::HashSet<BlockId>,
+    /// The theme the blocks are laid out in ([`Self::set_theme`]).
+    theme: crate::ui::theme::ThemeName,
 }
 
 /// One block of the transcript and what is kept about it.
@@ -1309,6 +1311,23 @@ impl Transcript {
         Some(entry.block)
     }
 
+    /// Lay the blocks out in theme `name` from now on: the blocks already
+    /// laid out are drawn again in it. Whether it changed.
+    pub fn set_theme(&mut self, name: crate::ui::theme::ThemeName) -> bool {
+        if self.theme == name {
+            return false;
+        }
+        self.theme = name;
+        self.invalidate_all();
+        true
+    }
+
+    /// The table of the theme the blocks are laid out in.
+    #[must_use]
+    pub fn theme(&self) -> &'static crate::ui::theme::Theme {
+        crate::ui::theme::Theme::of(self.theme)
+    }
+
     /// Drop every cached layout (e.g. on resize).
     pub fn invalidate_all(&mut self) {
         self.layout.invalidate_all();
@@ -1522,6 +1541,7 @@ impl Transcript {
         self.layout.touch(self.run_start(from));
         let start = self.layout.begin(width, self.entries.len());
         let roles = self.transcript_roles(start);
+        let theme = self.theme();
         for (i, role) in (start..self.entries.len()).zip(roles) {
             let entry = &self.entries[i];
             if entry
@@ -1533,7 +1553,7 @@ impl Transcript {
                 let lines = if self.is_hidden(entry.id) {
                     Vec::new()
                 } else {
-                    role_lines(&entry.block, &role, width)
+                    role_lines(&entry.block, &role, width, theme)
                 };
                 #[cfg(test)]
                 self.layout.note_laid_out();
@@ -3393,7 +3413,7 @@ mod tests {
         });
         assert!(matches!(
             &t.blocks()[0],
-            Block::Notice { level: NoticeLevel::Warn, text } if text.contains("retry 1/3")
+            Block::Notice { level: NoticeLevel::Warn, text } if text.starts_with("⟳ attempt 2/4: ")
         ));
         assert!(matches!(
             &t.blocks()[1],

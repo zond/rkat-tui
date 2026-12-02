@@ -419,6 +419,11 @@ methods! {
     /// rows), read anew: who may start each, in the order the first of a
     /// name wins ([`crate::bootstrap::skills::SkillCatalog::callable`]).
     Skills = "rkat/skills" (Empty) -> SkillList;
+    /// The LLM endpoints this daemon has, in its order (built-ins first):
+    /// what a client's `/model` and `/auto model` pickers, its completion
+    /// and its bare-id resolution may offer. Names and what labels them,
+    /// never a key, a key's variable or a header.
+    Endpoints = "rkat/endpoints" (Empty) -> EndpointList;
     /// The configured endpoint a conversation's durable auth binding names
     /// (the status bar shows it).
     Endpoint = "rkat/endpoint" (SessionParams) -> SessionEndpoint;
@@ -582,7 +587,7 @@ pub const MCP_AUTH: &str = "rkat/mcp_auth";
 pub const MCP_REFUSED: i32 = -32020;
 
 /// Where an MCP server of the daemon's start is defined.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum McpSource {
     /// The user's `~/.rkat/mcp.toml`.
@@ -593,18 +598,31 @@ pub enum McpSource {
     Realm,
     /// `--mcp-server`.
     CommandLine,
+    /// A file of `mcp.files` (another tool's JSON, the user's own).
+    File { path: std::path::PathBuf },
+    /// One of the project's MCP files of other tools (`mcp.project_files`),
+    /// by its workspace-relative path.
+    ProjectFile { path: std::path::PathBuf },
 }
 
 impl McpSource {
     /// In words (`/mcp`).
     #[must_use]
-    pub fn words(self) -> &'static str {
+    pub fn words(&self) -> String {
         match self {
-            Self::User => "your mcp.toml",
-            Self::Project => "the project's .rkat/mcp.toml",
-            Self::Realm => "the realm config",
-            Self::CommandLine => "--mcp-server",
+            Self::User => "your mcp.toml".to_string(),
+            Self::Project => "the project's .rkat/mcp.toml".to_string(),
+            Self::Realm => "the realm config".to_string(),
+            Self::CommandLine => "--mcp-server".to_string(),
+            Self::File { path } => path.display().to_string(),
+            Self::ProjectFile { path } => format!("the project's {}", path.display()),
         }
+    }
+
+    /// Whether the project defines it (a login first shows its URL).
+    #[must_use]
+    pub fn is_project(&self) -> bool {
+        matches!(self, Self::Project | Self::ProjectFile { .. })
     }
 }
 
@@ -629,8 +647,8 @@ pub enum McpLoginState {
     /// The server refused a call with the stored credential (revoked, or
     /// its scope no longer enough): `/mcp login`.
     Refused,
-    /// A server of the project's untrusted `mcp.toml`: not started, no
-    /// login.
+    /// A server of an untrusted project file (`.rkat/mcp.toml`, or another
+    /// tool's under `mcp.project_files`): not started, no login.
     Untrusted,
     /// The state could not be read (no credential store, a store error).
     Unknown { why: String },
@@ -651,7 +669,8 @@ impl McpLoginState {
             Self::NeedsRelogin => "needs re-login".to_string(),
             Self::Refused => "needs re-login (the server refused the stored login)".to_string(),
             Self::Untrusted => {
-                "not started: the project's mcp.toml is not trusted (/trust)".to_string()
+                "not started: the project's file is not trusted (/trust, then restart the daemon)"
+                    .to_string()
             }
             Self::Unknown { why } => format!("login state unknown: {why}"),
         }
@@ -2292,6 +2311,30 @@ pub struct SessionEndpoint {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SkillList {
     pub skills: Vec<crate::bootstrap::skills::CallableSkill>,
+}
+
+/// [`method::Endpoints`]'s result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EndpointList {
+    pub endpoints: Vec<EndpointInfo>,
+}
+
+/// One endpoint of the daemon as a client may list it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EndpointInfo {
+    /// Its name (the `endpoint` of `endpoint:model`).
+    pub name: String,
+    /// `anthropic`, `openai` or `gemini`
+    /// ([`crate::endpoints::WireDialect::as_str`]).
+    pub dialect: String,
+    /// One of the built-in provider endpoints.
+    pub builtin: bool,
+    /// The tie-break among endpoints listing the same bare id.
+    pub priority: i64,
+    /// `endpoints.<name>.models`: the only models that may run there
+    /// (`None`: every one it serves).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub models: Option<Vec<String>>,
 }
 
 /// [`method::Context`]'s result.

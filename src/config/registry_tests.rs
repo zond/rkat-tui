@@ -33,6 +33,10 @@ fn samples(setting: &Setting) -> [Value; 2] {
             Value::Array(vec![text("/opt/wrapper/skills")]),
             Value::Array(vec![text("/a"), text("/b")]),
         ],
+        "mcp.files" => [
+            Value::Array(vec![text("/opt/wrapper/mcp.json")]),
+            Value::Array(vec![text("/a.json"), text("/b.json")]),
+        ],
         "agent.checkpoint_steps" => [int(40), int(250)],
         "agent.checkpoint_continues" => [int(0), int(3)],
         "shell.user_timeout_secs" => [int(30), int(300)],
@@ -40,6 +44,11 @@ fn samples(setting: &Setting) -> [Value; 2] {
         "search.max_entries" => [int(1_000), int(900_000)],
         "ui.helpers" => [text("expanded"), text("folded")],
         "ui.checklist" => [text("shown"), text("hidden")],
+        "ui.theme" => [text("muted"), text("mono")],
+        "mcp.oauth_servers" => [
+            Value::Array(vec![text("docs")]),
+            Value::Array(vec![text("wiki"), text("tracker")]),
+        ],
         "daemon.principal" => [text("alice"), text("bob")],
         "mcp.oauth_redirect_uri" => [
             text("http://localhost:8976/callback"),
@@ -122,12 +131,15 @@ fn typed_value(key: &str, layered: &Layered) -> Option<Value> {
         "agent.web_search" => to(Value::Boolean(web_search_in_force(&layered.layers))),
         "agent.web_fetch" => to(Value::Boolean(web_fetch_in_force(&layered.layers))),
         "skills.claude_project" => to(Value::Boolean(claude_project_in_force(&layered.layers))),
+        "mcp.project_files" => to(Value::Boolean(mcp_project_files_in_force(&layered.layers))),
+        "mcp.shared" => to(Value::Boolean(mcp_shared_in_force(&layered.layers))),
+        "skills.shared" => to(Value::Boolean(skills_shared_in_force(&layered.layers))),
         // Read where they apply, expanded (the samples are absolute).
-        "instructions.files" | "skills.directories" => {
-            let files = if key == "instructions.files" {
-                instruction_files_in_force(&layered.layers)
-            } else {
-                skill_directories_in_force(&layered.layers)
+        "instructions.files" | "skills.directories" | "mcp.files" => {
+            let files = match key {
+                "instructions.files" => instruction_files_in_force(&layered.layers),
+                "skills.directories" => skill_directories_in_force(&layered.layers),
+                _ => mcp_files_in_force(&layered.layers),
             };
             (!files.is_empty()).then(|| {
                 Value::Array(
@@ -145,6 +157,15 @@ fn typed_value(key: &str, layered: &Layered) -> Option<Value> {
         "ui.bell" => to(Value::Boolean(layered.ui.bell)),
         "ui.mouse" => to(Value::Boolean(layered.ui.mouse)),
         "ui.checklist" => to(Value::try_from(layered.ui.checklist).unwrap()),
+        "ui.theme" => layered
+            .ui
+            .theme
+            .map(|theme| Value::try_from(theme).unwrap()),
+        "mcp.oauth_servers" => {
+            let names = mcp_oauth_servers_in_force(&layered.layers);
+            (!names.is_empty())
+                .then(|| Value::Array(names.into_iter().map(Value::String).collect()))
+        }
         "pricing.fetch" => to(Value::Boolean(layered.pricing_fetch)),
         "daemon.principal" => layered.daemon_principal.clone().map(Value::String),
         // Read where it applies (the client's `/mcp login`), from the layers.
@@ -169,7 +190,7 @@ fn oracle(
         if let Some(layer) = layer {
             // A list of paths adds to the lower layers'.
             value = Some(match (setting.kind, value, layer) {
-                (Kind::Paths(_), Some(Value::Array(lower)), Value::Array(more)) => {
+                (Kind::Paths(_) | Kind::Names, Some(Value::Array(lower)), Value::Array(more)) => {
                     Value::Array(lower.into_iter().chain(more.iter().cloned()).collect())
                 }
                 _ => layer.clone(),

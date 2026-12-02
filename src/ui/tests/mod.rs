@@ -21,6 +21,7 @@ mod rehome;
 mod runs;
 mod shell;
 mod skills;
+mod theme;
 mod turns;
 
 fn key(code: KeyCode) -> Msg {

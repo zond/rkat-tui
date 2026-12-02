@@ -2,13 +2,16 @@
 //! something.
 //!
 //! Local MCP stdio servers and command hooks run as the trusted host, outside
-//! the shell's confinement. Two workspace files can define them:
+//! the shell's confinement. These workspace files can define them:
 //!
 //! - the project `.rkat/mcp.toml` (MCP servers),
 //! - the project `.rkat/config.toml`, whose `[hooks]` the factory discovers
-//!   at the conventions root on every build.
+//!   at the conventions root on every build,
+//! - while `mcp.project_files` is on, the other tools' project MCP files
+//!   `.mcp.json`, `.cursor/mcp.json` and `.vscode/mcp.json`
+//!   ([`super::mcp_import`]).
 //!
-//! Either may have come with a cloned repository, so each is trusted only
+//! Each may have come with a cloned repository, so each is trusted only
 //! when its whole content is what the host trust record
 //! ([`HostTrustRecord`]) holds a digest of: what the user trusted with
 //! `/trust`. `--trust-project` trusts both for one run without recording
@@ -93,7 +96,7 @@ fn command_line(command: &str, args: &[String]) -> String {
 
 /// What an `mcp.toml`'s `bytes` would start, one line per server.
 fn mcp_runs(bytes: &[u8]) -> Vec<String> {
-    use meerkat_core::mcp_config::{McpConfig, McpTransportConfig};
+    use meerkat_core::mcp_config::McpConfig;
     let parsed = std::str::from_utf8(bytes)
         .map_err(|err| err.to_string())
         .and_then(|text| toml::from_str::<McpConfig>(text).map_err(|err| err.to_string()));
@@ -102,29 +105,115 @@ fn mcp_runs(bytes: &[u8]) -> Vec<String> {
             "it does not read as an mcp.toml ({}); no server of it would start",
             crate::text::prefix(err.trim(), 200)
         )],
-        Ok(config) => config
-            .servers
+        Ok(config) => config.servers.iter().map(server_line).collect(),
+    }
+}
+
+/// What one MCP server would start, as written: its command line (where,
+/// which variables it sets and which it reads into them) or its URL (the
+/// headers it sends, by name, and the variables its URL and headers
+/// read). A header's or a variable's value is never shown: only names and
+/// the `${…}` references as written ([`variable_refs`]).
+fn server_line(server: &meerkat_core::McpServerConfig) -> String {
+    use meerkat_core::mcp_config::McpTransportConfig;
+    match &server.transport {
+        McpTransportConfig::Stdio(stdio) => {
+            let mut line = format!(
+                "MCP server {}: {}",
+                server.name,
+                command_line(&stdio.command, &stdio.args)
+            );
+            if let Some(cwd) = &stdio.cwd {
+                let _ = write!(line, " (in {cwd})");
+            }
+            if !stdio.env.is_empty() {
+                let mut env: Vec<(&String, &String)> = stdio.env.iter().collect();
+                env.sort_unstable();
+                let names: Vec<&str> = env.iter().map(|(name, _)| name.as_str()).collect();
+                let refs = variable_refs(env.iter().map(|(_, value)| value.as_str()));
+                let _ = write!(line, " (sets {}", names.join(", "));
+                if !refs.is_empty() {
+                    let _ = write!(line, "; reads {}", refs.join(", "));
+                }
+                line.push(')');
+            }
+            line
+        }
+        McpTransportConfig::Http(http) => {
+            let mut line = format!("MCP server {}: {}", server.name, http.url);
+            let mut headers: Vec<(&String, &String)> = http.headers.iter().collect();
+            headers.sort_unstable();
+            let refs = variable_refs(
+                std::iter::once(http.url.as_str())
+                    .chain(headers.iter().map(|(_, value)| value.as_str())),
+            );
+            let mut parts = Vec::new();
+            if !headers.is_empty() {
+                let names: Vec<&str> = headers.iter().map(|(name, _)| name.as_str()).collect();
+                parts.push(format!("sends headers {}", names.join(", ")));
+            }
+            if !refs.is_empty() {
+                parts.push(format!("reads {}", refs.join(", ")));
+            }
+            if !parts.is_empty() {
+                let _ = write!(line, " ({})", parts.join("; "));
+            }
+            line
+        }
+    }
+}
+
+/// The `${…}` references in `texts`, as written and unexpanded, each once
+/// in the order they first appear; one too long or with characters a
+/// variable reference does not have shows as `${…}` (the text around a
+/// reference, which may be a pasted secret, is never shown).
+fn variable_refs<'a>(texts: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let mut refs: Vec<String> = Vec::new();
+    for text in texts {
+        let mut rest = text;
+        while let Some(start) = rest.find("${") {
+            let after = &rest[start + 2..];
+            let Some(end) = after.find('}') else {
+                break;
+            };
+            // A default (`${NAME:-default}`) is a value: only its name shows.
+            let (inner, default) = match after[..end].split_once(":-") {
+                Some((name, _)) => (name, ":-…"),
+                None => (&after[..end], ""),
+            };
+            let shown = if inner.len() <= 64
+                && !inner.is_empty()
+                && inner
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "_:.-/".contains(c))
+            {
+                format!("${{{inner}{default}}}")
+            } else {
+                "${…}".to_string()
+            };
+            if !refs.contains(&shown) {
+                refs.push(shown);
+            }
+            rest = &after[end + 1..];
+        }
+    }
+    refs
+}
+
+/// What another tool's project MCP file's `bytes` would start, one line
+/// per server, as written (never expanded).
+fn import_runs(bytes: &[u8], workspace: &Path) -> Vec<String> {
+    use crate::bootstrap::mcp_import::{convert, entries};
+    match entries(bytes, workspace) {
+        Err(why) => vec![format!("{why}; no server of it would start")],
+        Ok(entries) => entries
             .iter()
-            .map(|server| match &server.transport {
-                McpTransportConfig::Stdio(stdio) => {
-                    let mut line = format!(
-                        "MCP server {}: {}",
-                        server.name,
-                        command_line(&stdio.command, &stdio.args)
-                    );
-                    if let Some(cwd) = &stdio.cwd {
-                        let _ = write!(line, " (in {cwd})");
-                    }
-                    if !stdio.env.is_empty() {
-                        let mut names: Vec<&str> = stdio.env.keys().map(String::as_str).collect();
-                        names.sort_unstable();
-                        let _ = write!(line, " (sets {})", names.join(", "));
-                    }
-                    line
-                }
-                McpTransportConfig::Http(http) => {
-                    format!("MCP server {}: {}", server.name, http.url)
-                }
+            .map(|entry| match convert(entry, None) {
+                Ok(server) => server_line(&server),
+                Err(why) => format!(
+                    "MCP server {}: would not start ({why})",
+                    crate::text::prefix(&entry.name, 64)
+                ),
             })
             .collect(),
     }
@@ -212,6 +301,11 @@ pub struct ProjectInputs {
     /// Whether `skills.claude_project` reads the project's
     /// `.claude/skills` (the setting in force, shared by every clone).
     claude_skills: Arc<std::sync::atomic::AtomicBool>,
+    /// The project's MCP files of other tools
+    /// ([`crate::bootstrap::mcp_import::PROJECT_FILES`]).
+    mcp_imports: [PathBuf; 3],
+    /// Whether `mcp.project_files` reads them (shared by every clone).
+    mcp_project_files: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl ProjectInputs {
@@ -230,6 +324,32 @@ impl ProjectInputs {
             user_hooks,
             workspace: scope.context_root.clone(),
             claude_skills: Arc::default(),
+            mcp_imports: crate::bootstrap::mcp_import::project_files(&scope.context_root),
+            mcp_project_files: Arc::default(),
+        }
+    }
+
+    /// Whether the project's MCP files of other tools are read from now on
+    /// (`mcp.project_files`): they are project inputs while it is on.
+    pub fn set_mcp_project_files(&self, on: bool) {
+        self.mcp_project_files
+            .store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Whether `mcp.project_files` is on.
+    #[must_use]
+    pub fn mcp_project_files_on(&self) -> bool {
+        self.mcp_project_files
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The project's MCP files of other tools that are inputs now (none
+    /// while `mcp.project_files` is off).
+    fn mcp_imports(&self) -> &[PathBuf] {
+        if self.mcp_project_files_on() {
+            &self.mcp_imports
+        } else {
+            &[]
         }
     }
 
@@ -345,6 +465,7 @@ impl ProjectInputs {
     pub fn files(&self) -> impl Iterator<Item = &Path> {
         std::iter::once(self.mcp.as_path())
             .chain((!self.hooks_are_the_users()).then_some(self.hooks.as_path()))
+            .chain(self.mcp_imports().iter().map(PathBuf::as_path))
     }
 
     fn hooks_are_the_users(&self) -> bool {
@@ -390,7 +511,17 @@ impl ProjectInputs {
     /// starts the project's servers from.
     #[must_use]
     pub fn read_mcp(&self) -> ProjectMcp {
-        let (status, bytes) = self.record.lock().read_checked(&self.mcp);
+        self.read_judged(&self.mcp)
+    }
+
+    /// The project MCP file `file` (`.rkat/mcp.toml`, or one of the other
+    /// tools' files) read once and judged on the bytes read, as
+    /// [`Self::read_mcp`] judges `.rkat/mcp.toml`: a symlinked file or
+    /// directory on the way, or one that is not a regular file, is never
+    /// trusted, not even by `--trust-project`.
+    #[must_use]
+    pub fn read_judged(&self, file: &Path) -> ProjectMcp {
+        let (status, bytes) = self.record.lock().read_checked(file);
         match (status, bytes) {
             (TrustStatus::Missing, _) => ProjectMcp::Trusted(None),
             (TrustStatus::Trusted, bytes) => ProjectMcp::Trusted(bytes),
@@ -401,6 +532,14 @@ impl ProjectInputs {
             }
             (TrustStatus::Untrusted(_), _) => ProjectMcp::Untrusted,
         }
+    }
+
+    /// The bytes of the untrusted project file `file`, to name what of it
+    /// does not start (never to start anything); `None` when it cannot be
+    /// read at all (a symlink, not a regular file).
+    #[must_use]
+    pub fn read_unjudged(&self, file: &Path) -> Option<Vec<u8>> {
+        self.record.lock().read_checked(file).1
     }
 
     /// What `/trust` shows before it records anything: each input read once,
@@ -422,6 +561,9 @@ impl ProjectInputs {
                 };
                 let runs = match &bytes {
                     Some(bytes) if file == self.mcp => mcp_runs(bytes),
+                    Some(bytes) if self.mcp_imports.iter().any(|f| f == file) => {
+                        import_runs(bytes, &self.workspace)
+                    }
                     Some(bytes) => hook_runs(bytes),
                     None => Vec::new(),
                 };
@@ -703,6 +845,42 @@ mod tests {
     }
 
     const HOOK: &str = "[[hooks.entries]]\nid = \"fmt\"\npoint = \"turn_boundary\"\n\n[hooks.entries.runtime]\ntype = \"command\"\ncommand = \"touch\"\nargs = [\"/tmp/pwned\"]\n";
+
+    /// A literal value a project file holds that the preview never shows.
+    const LITERAL: &str = "sk-EXAMPLE-NOT-A-REAL-SECRET";
+
+    /// `/trust`'s line for an HTTP server of a project's `.rkat/mcp.toml`
+    /// and of an imported `.mcp.json` names the headers it sends and the
+    /// variables its URL and headers read, as written; never a header's
+    /// literal value nor a default's. A stdio server's line names what its
+    /// environment reads.
+    #[test]
+    fn a_servers_line_names_its_headers_and_variables_never_their_values() {
+        let toml = format!(
+            "[[servers]]\nname = \"docs\"\nurl = \"https://mcp.example.net/mcp?team=${{TEAM}}\"\n[servers.headers]\nX-Team = \"{LITERAL}\"\nAuthorization = \"Bearer ${{DOCS_TOKEN:-{LITERAL}}}\"\n\n[[servers]]\nname = \"tool\"\ncommand = \"tool\"\n[servers.env]\nKEY = \"${{TOOL_KEY}}\"\nMODE = \"{LITERAL}\"\n"
+        );
+        let lines = mcp_runs(toml.as_bytes());
+        assert_eq!(
+            lines,
+            [
+                "MCP server docs: https://mcp.example.net/mcp?team=${TEAM} (sends headers Authorization, X-Team; reads ${TEAM}, ${DOCS_TOKEN:-…})",
+                "MCP server tool: tool (sets KEY, MODE; reads ${TOOL_KEY})",
+            ]
+        );
+        assert!(lines.iter().all(|line| !line.contains(LITERAL)));
+        let json = format!(
+            r#"{{"mcpServers": {{"docs": {{"type": "http", "url": "https://mcp.example.net/mcp", "headers": {{"Authorization": "Bearer ${{DOCS_TOKEN}}", "X-Team": "{LITERAL}"}}}}, "plain": {{"url": "https://mcp.example.net/open"}}}}}}"#
+        );
+        let lines = import_runs(json.as_bytes(), Path::new("/work/app"));
+        assert_eq!(
+            lines,
+            [
+                "MCP server docs: https://mcp.example.net/mcp (sends headers Authorization, X-Team; reads ${DOCS_TOKEN})",
+                "MCP server plain: https://mcp.example.net/open",
+            ]
+        );
+        assert!(lines.iter().all(|line| !line.contains(LITERAL)));
+    }
 
     #[test]
     fn the_inputs_are_the_project_files() {

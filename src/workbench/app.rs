@@ -26,6 +26,9 @@ pub struct AppSetup {
     pub ui: UiSettings,
     /// The workspace (`@` completion).
     pub workspace: ProjectRoot,
+    /// The environment's `NO_COLOR` is set and non-empty: with no theme
+    /// chosen, the UI draws in `mono`.
+    pub no_color: bool,
 }
 
 /// The UI on `setup`, with this status and these input histories.
@@ -41,6 +44,7 @@ pub fn build_app(
         .with_helper_view(setup.ui.helpers)
         .with_checklist_view(setup.ui.checklist)
         .with_bell(setup.ui.bell)
+        .with_theme(setup.ui.theme, setup.no_color)
         .with_workspace(setup.workspace.clone())
         .with_history(history.to_vec())
         .with_global_history(global_history.to_vec())

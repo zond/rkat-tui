@@ -164,7 +164,12 @@ impl App {
             SkillIndex::Ready(skills) => skills,
             SkillIndex::Dropped | SkillIndex::Asking(_) => &[],
         };
-        let items = complete::candidates(&word, paths, skills);
+        let items = match word.kind {
+            complete::CompletionKind::Argument(command) => {
+                complete::argument_candidates(command, &word.text, &self.completion.endpoints)
+            }
+            _ => complete::candidates(&word, paths, skills),
+        };
         #[cfg(test)]
         {
             self.completion.lookups += 1;
@@ -919,6 +924,9 @@ pub(super) struct Completion {
     /// was looked up in ([`App::index_key`]): the next refresh for the
     /// same word and indexes does not scan them again.
     pub(super) missed: Option<(complete::Word, (u64, bool, bool))>,
+    /// The names of the daemon's LLM endpoints ([`super::Msg::DaemonEndpoints`]):
+    /// what `/model` and `/auto model` complete with.
+    pub(super) endpoints: Vec<String>,
     /// How many times the candidates were computed (tests).
     #[cfg(test)]
     pub(super) lookups: usize,
@@ -933,6 +941,7 @@ impl Default for Completion {
             skill_index: SkillIndex::Dropped,
             generation: 0,
             missed: None,
+            endpoints: Vec::new(),
             #[cfg(test)]
             lookups: 0,
         }

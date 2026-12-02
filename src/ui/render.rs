@@ -4,12 +4,14 @@ use std::time::Instant;
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Position, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block as BorderBlock, Borders, Clear, Paragraph};
 
+use super::theme::Theme;
+
 use super::checklist::{Checklist, ItemState};
-use super::markdown::{display_width, render_markdown, sanitize, truncate_to_width, wrap_text};
+use super::markdown::{display_width, render_markdown_in, sanitize, truncate_to_width, wrap_text};
 use super::modal::draw_modal;
 use super::transcript::{
     Block, BlockId, DiffView, HelperFold, HelperState, NoticeLevel, Preview, ShellState, ToolState,
@@ -50,9 +52,9 @@ const PULSE: [char; 2] = ['•', '·'];
 /// Milliseconds per glyph of the waiting pulse.
 const PULSE_FRAME_MS: u128 = 800;
 /// The accent of the prompt marker (idle and spinning).
-const PROMPT_STYLE: Style = Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD);
-/// The waiting form's colour.
-const WAITING_STYLE: Style = Style::new().fg(Color::Yellow);
+fn prompt_style(t: &Theme) -> Style {
+    t.accent.add_modifier(Modifier::BOLD)
+}
 
 /// What the agent is doing, as the prompt marker and the status bar's
 /// activity segment show it (both from this one reading, so the two never
@@ -131,12 +133,12 @@ pub fn activity(status: &StatusInfo, now: Instant) -> Activity {
 /// The input's prompt marker: `›` while idle, the spinner while the agent
 /// is busy and heard from, the slow waiting pulse after a silence. One
 /// column, so the input text never moves.
-fn prompt_marker(status: &StatusInfo, now: Instant) -> Span<'static> {
+fn prompt_marker(status: &StatusInfo, now: Instant, t: &Theme) -> Span<'static> {
     match activity(status, now) {
-        Activity::Idle => Span::styled("› ", PROMPT_STYLE),
+        Activity::Idle => Span::styled("› ", prompt_style(t)),
         Activity::Busy { since } => Span::styled(
             format!("{} ", spinner_frame(Some(since), now)),
-            PROMPT_STYLE,
+            prompt_style(t),
         ),
         Activity::Quiet { heard, .. } => {
             let phase = now.saturating_duration_since(heard).as_millis() / PULSE_FRAME_MS;
@@ -144,7 +146,7 @@ fn prompt_marker(status: &StatusInfo, now: Instant) -> Span<'static> {
                 .get(phase as usize % PULSE.len())
                 .copied()
                 .unwrap_or('•');
-            Span::styled(format!("{glyph} "), WAITING_STYLE)
+            Span::styled(format!("{glyph} "), t.warn)
         }
     }
 }
@@ -188,6 +190,7 @@ pub fn draw_at(frame: &mut Frame<'_>, app: &mut App, now: Instant) {
     ])
     .areas(area);
 
+    let t = app.theme();
     match app.helper_view() {
         Some(header) => draw_helper_view(frame, app, header, transcript_area),
         None => draw_transcript(frame, app, transcript_area),
@@ -197,24 +200,25 @@ pub fn draw_at(frame: &mut Frame<'_>, app: &mut App, now: Instant) {
         draw_menu(frame, app, transcript_area, input_area);
     }
     if let Some(list) = app.checklist_panel() {
-        draw_checklist(frame, list, checklist_area);
+        draw_checklist(frame, list, checklist_area, t);
     }
     if !panel.is_empty() {
         draw_panel(frame, app, &panel, panel_area);
     }
     // The paragraph does not wrap, so an over-long status bar is clipped.
     frame.render_widget(
-        Paragraph::new(status_bar_fit(
+        Paragraph::new(status_bar_fit_in(
             &app.status,
             now,
             usize::from(status_area.width),
+            t,
         ))
         .style(Style::default().add_modifier(Modifier::REVERSED)),
         status_area,
     );
     let ignoring = app.arming.is_some_and(|arming| arming.says_ignored(now));
     if let Some(modal) = &mut app.modal {
-        draw_modal(frame, area, modal, ignoring, &app.status.prices);
+        draw_modal(frame, area, modal, ignoring, &app.status.prices, t);
     }
 }
 
@@ -348,6 +352,7 @@ fn draw_helper_view(frame: &mut Frame<'_>, app: &mut App, header: BlockId, area:
     let height = usize::from(area.height);
     app.set_viewport_height(height.saturating_sub(1));
     let w = usize::from(area.width).max(4);
+    let t = app.theme();
     let title = match app.transcript.block(header) {
         Some(Block::Helper(fold)) => {
             let esc = if fold.state.is_running() {
@@ -355,7 +360,7 @@ fn draw_helper_view(frame: &mut Frame<'_>, app: &mut App, header: BlockId, area:
             } else {
                 "  Esc back"
             };
-            helper_line(fold, &fold.view_status_text(), w, "◂ ", esc)
+            helper_line(fold, &fold.view_status_text(), w, "◂ ", esc, t)
         }
         _ => Line::default(),
     };
@@ -363,7 +368,7 @@ fn draw_helper_view(frame: &mut Frame<'_>, app: &mut App, header: BlockId, area:
     let question: Vec<Line<'static>> = app
         .stop_confirmation()
         .map(|question| {
-            let style = Style::default().fg(Color::Yellow);
+            let style = t.warn;
             let mut lines: Vec<Line<'static>> = crate::ui::markdown::wrap_text(&question, w)
                 .into_iter()
                 .map(|line| Line::styled(line, style))
@@ -429,7 +434,8 @@ fn draw_panel(frame: &mut Frame<'_>, app: &App, panel: &[BlockId], area: Rect) {
         .filter_map(|(i, id)| match app.transcript.block(*id) {
             Some(Block::Helper(fold)) => {
                 let indent = "  ".repeat(fold.depth);
-                let mut line = helper_line(fold, &fold.panel_status_text(), w, &indent, "");
+                let mut line =
+                    helper_line(fold, &fold.panel_status_text(), w, &indent, "", app.theme());
                 if !app.transcript.helper_live(fold) {
                     line = line.patch_style(Modifier::DIM);
                 }
@@ -483,7 +489,7 @@ pub fn panel_more(above: usize, below: usize, running: usize) -> String {
 /// The task checklist under the input: `… and N more` for the older
 /// items it leaves out, then one line per item, newest-updated last, its
 /// box saying pending (`☐`), in progress (`◐`) or done (`☑`).
-fn draw_checklist(frame: &mut Frame<'_>, list: &Checklist, area: Rect) {
+fn draw_checklist(frame: &mut Frame<'_>, list: &Checklist, area: Rect, t: &Theme) {
     let w = usize::from(area.width).max(4);
     let dim = Style::default().add_modifier(Modifier::DIM);
     let (items, more) = list.window();
@@ -498,9 +504,7 @@ fn draw_checklist(frame: &mut Frame<'_>, list: &Checklist, area: Rect) {
         );
         let style = match item.state {
             ItemState::Pending => Style::default(),
-            ItemState::InProgress => Style::default()
-                .fg(Color::Yellow)
-                .add_modifier(Modifier::BOLD),
+            ItemState::InProgress => t.warn.add_modifier(Modifier::BOLD),
             ItemState::Done => dim,
         };
         Line::styled(text, style)
@@ -566,7 +570,7 @@ fn draw_menu(frame: &mut Frame<'_>, app: &App, transcript: Rect, input: Rect) {
                     .style(Style::default().add_modifier(Modifier::REVERSED))
             } else {
                 Line::from(vec![
-                    Span::styled(label, Style::default().fg(Color::Cyan)),
+                    Span::styled(label, app.theme().accent),
                     Span::styled(detail, dim),
                     Span::raw(pad),
                 ])
@@ -725,9 +729,10 @@ fn draw_input(frame: &mut Frame<'_>, app: &App, area: Rect, now: Instant) {
         InputHint::PickHelper => " Ctrl+↑/↓ pick a helper · Enter opens it ".into(),
         InputHint::Nothing => String::new(),
     };
+    let t = app.theme();
     let mut block = BorderBlock::default()
         .borders(Borders::TOP)
-        .border_style(Style::default().fg(Color::DarkGray))
+        .border_style(t.faint)
         .title(title);
     // Scrolled up while output arrives: how much is below, and the way
     // back to following it.
@@ -744,7 +749,7 @@ fn draw_input(frame: &mut Frame<'_>, app: &App, area: Rect, now: Instant) {
                         "Ctrl+End"
                     }
                 ),
-                Style::default().fg(Color::Yellow),
+                t.warn,
             ))
             .right_aligned(),
         );
@@ -753,7 +758,7 @@ fn draw_input(frame: &mut Frame<'_>, app: &App, area: Rect, now: Instant) {
     frame.render_widget(block, area);
 
     if let Some((search, corpus)) = app.search() {
-        let (line, cursor_col) = search_line(search, corpus, usize::from(inner.width));
+        let (line, cursor_col) = search_line(search, corpus, usize::from(inner.width), t);
         frame.render_widget(Paragraph::new(line), inner);
         if app.modal.is_none() {
             let x = inner.x + cursor_col.min(usize::from(u16::MAX)) as u16;
@@ -770,7 +775,7 @@ fn draw_input(frame: &mut Frame<'_>, app: &App, area: Rect, now: Instant) {
     let rows = usize::from(inner.height).max(1);
     let first = cursor_vrow.saturating_sub(rows - 1);
 
-    let marker = prompt_marker(&app.status, now);
+    let marker = prompt_marker(&app.status, now, t);
     let input_lines = app.input.lines();
     let lines: Vec<Line<'static>> = layout
         .rows()
@@ -788,7 +793,7 @@ fn draw_input(frame: &mut Frame<'_>, app: &App, area: Rect, now: Instant) {
                 Span::raw("  ")
             };
             let mut spans = vec![prefix];
-            spans.extend(input_spans(&raw, app.input.chips()));
+            spans.extend(input_spans(&raw, app.input.chips(), t));
             Line::from(spans)
         })
         .collect();
@@ -804,10 +809,8 @@ fn draw_input(frame: &mut Frame<'_>, app: &App, area: Rect, now: Instant) {
 
 /// One visual row of the input as spans: its text sanitized, each
 /// pasted-text chip as its label ([`super::paste`]), set apart.
-fn input_spans(raw: &str, chips: &super::paste::Chips) -> Vec<Span<'static>> {
-    let chip_style = Style::default()
-        .fg(Color::Magenta)
-        .add_modifier(Modifier::BOLD);
+fn input_spans(raw: &str, chips: &super::paste::Chips, t: &Theme) -> Vec<Span<'static>> {
+    let chip_style = t.agent.add_modifier(Modifier::BOLD);
     let mut spans = Vec::new();
     let mut text = String::new();
     for ch in raw.chars() {
@@ -838,6 +841,7 @@ pub fn search_line(
     search: &HistorySearch,
     corpus: &[String],
     width: usize,
+    t: &Theme,
 ) -> (Line<'static>, usize) {
     let label = if search.failing() {
         "(failing reverse-i-search)`"
@@ -847,7 +851,7 @@ pub fn search_line(
     let query = flatten(&search.query);
     let cursor_col = display_width(label) + display_width(&query);
     let head = format!("{label}{query}': ");
-    let label_style = Style::default().fg(Color::Cyan);
+    let label_style = t.accent;
     let mut spans = vec![Span::styled(head.clone(), label_style)];
     let avail = width.saturating_sub(display_width(&head));
     if let Some(entry) = search.current(corpus)
@@ -877,13 +881,7 @@ pub fn search_line(
             avail.saturating_sub(display_width(&before) + display_width(&mid)),
         );
         spans.push(Span::raw(before));
-        spans.push(Span::styled(
-            mid,
-            Style::default()
-                .fg(Color::Black)
-                .bg(Color::Yellow)
-                .add_modifier(Modifier::BOLD),
-        ));
+        spans.push(Span::styled(mid, t.highlight.add_modifier(Modifier::BOLD)));
         spans.push(Span::raw(after));
     }
     (Line::from(spans), cursor_col)
@@ -916,7 +914,7 @@ pub const CONTEXT_CRITICAL_PERCENT: u64 = 90;
 
 /// The context-gauge segment: `ctx 42% (84k/200k)` (with `~` when estimated),
 /// `ctx 84k` when the window is unknown, `None` when usage is unknown.
-pub fn context_segment(status: &StatusInfo) -> Option<Span<'static>> {
+pub fn context_segment(status: &StatusInfo, t: &Theme) -> Option<Span<'static>> {
     let used = status.context_used?;
     let approx = if status.context_approx || status.window_approx {
         "~"
@@ -928,9 +926,9 @@ pub fn context_segment(status: &StatusInfo) -> Option<Span<'static>> {
     };
     let percent = used.saturating_mul(100) / window;
     let style = if percent >= CONTEXT_CRITICAL_PERCENT {
-        Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)
+        t.error.add_modifier(Modifier::BOLD)
     } else if percent >= CONTEXT_WARN_PERCENT {
-        Style::default().fg(Color::Yellow)
+        t.warn
     } else {
         Style::default()
     };
@@ -955,7 +953,7 @@ fn spinner_frame(since: Option<Instant>, now: Instant) -> char {
 
 /// The permission-mode segment: `manual`, `accept edits`, `plan`, or
 /// `auto (deny c/cm, t/tm)` (`auto: PAUSED (…)` on yellow while paused).
-fn mode_segment(status: &StatusInfo) -> Option<Span<'static>> {
+fn mode_segment(status: &StatusInfo, theme: &Theme) -> Option<Span<'static>> {
     let mode = status.mode?;
     let crate::approval::desk::Denials {
         consecutive: c,
@@ -966,9 +964,8 @@ fn mode_segment(status: &StatusInfo) -> Option<Span<'static>> {
     Some(match mode {
         PermissionMode::Auto if status.auto_paused => Span::styled(
             format!("auto: PAUSED (deny {c}/{cm}, {t}/{tm})"),
-            Style::default()
-                .fg(Color::Black)
-                .bg(Color::Yellow)
+            theme
+                .highlight
                 .add_modifier(Modifier::BOLD)
                 .remove_modifier(Modifier::REVERSED),
         ),
@@ -985,16 +982,21 @@ fn mode_segment(status: &StatusInfo) -> Option<Span<'static>> {
 /// after a silence one segment in the waiting colour saying what is waited
 /// for (`• waiting for the model's reply 34s`), with `· Esc interrupts`
 /// after a long one.
-fn activity_segments(status: &StatusInfo, activity: &Activity, now: Instant) -> Vec<Span<'static>> {
+fn activity_segments(
+    status: &StatusInfo,
+    activity: &Activity,
+    now: Instant,
+    t: &Theme,
+) -> Vec<Span<'static>> {
     let mut segs = Vec::new();
     match activity {
         Activity::Idle => {}
         Activity::Quiet { fact, long, .. } => {
-            let marker = prompt_marker(status, now).content.trim_end().to_string();
+            let marker = prompt_marker(status, now, t).content.trim_end().to_string();
             let hint = if *long { " · Esc interrupts" } else { "" };
             segs.push(Span::styled(
                 format!("{marker} {fact}{hint}"),
-                WAITING_STYLE.add_modifier(Modifier::BOLD),
+                t.warn.add_modifier(Modifier::BOLD),
             ));
         }
         Activity::Busy { .. } => {
@@ -1005,22 +1007,19 @@ fn activity_segments(status: &StatusInfo, activity: &Activity, now: Instant) -> 
                         "{frame} compacting… {}s",
                         now.saturating_duration_since(since).as_secs()
                     ),
-                    Style::default().fg(Color::Magenta),
+                    t.agent,
                 ));
             }
             if status.classifying {
                 let frame = spinner_frame(status.running_since, now);
-                segs.push(Span::styled(
-                    format!("{frame} classifying…"),
-                    Style::default().fg(Color::Magenta),
-                ));
+                segs.push(Span::styled(format!("{frame} classifying…"), t.agent));
             }
             if let Some(since) = status.running_since {
                 let elapsed = now.saturating_duration_since(since);
                 let frame = spinner_frame(Some(since), now);
                 segs.push(Span::styled(
                     format!("{frame} running {}s", elapsed.as_secs()),
-                    PROMPT_STYLE,
+                    prompt_style(t),
                 ));
             }
         }
@@ -1037,12 +1036,17 @@ const SEND_NOW_HINTS: [&str; 3] = [
     "",
 ];
 
-/// [`status_bar`] for a bar `width` cells wide: the send-now hint as long
-/// as it fits, shortened, or left out.
-pub fn status_bar_fit(status: &StatusInfo, now: Instant, width: usize) -> Line<'static> {
+/// [`status_bar`] for a bar `width` cells wide in theme `t`: the
+/// send-now hint as long as it fits, shortened, or left out.
+pub fn status_bar_fit_in(
+    status: &StatusInfo,
+    now: Instant,
+    width: usize,
+    t: &Theme,
+) -> Line<'static> {
     let mut line = Line::default();
     for hint in SEND_NOW_HINTS {
-        line = status_bar_with(status, now, hint);
+        line = status_bar_with(status, now, hint, t);
         if line.width() <= width {
             break;
         }
@@ -1050,18 +1054,24 @@ pub fn status_bar_fit(status: &StatusInfo, now: Instant, width: usize) -> Line<'
     line
 }
 
-/// The styled status bar (drawn on a reversed background), with the
-/// send-now hint in full.
+/// [`status_bar_fit_in`] in the default theme.
 #[cfg(any(test, feature = "test-support"))]
-pub fn status_bar(status: &StatusInfo, now: Instant) -> Line<'static> {
-    status_bar_with(status, now, SEND_NOW_HINTS[0])
+pub fn status_bar_fit(status: &StatusInfo, now: Instant, width: usize) -> Line<'static> {
+    status_bar_fit_in(status, now, width, &super::theme::DEFAULT)
 }
 
-fn status_bar_with(status: &StatusInfo, now: Instant, send_now: &str) -> Line<'static> {
+/// The styled status bar (drawn on a reversed background), with the
+/// send-now hint in full, in the default theme.
+#[cfg(any(test, feature = "test-support"))]
+pub fn status_bar(status: &StatusInfo, now: Instant) -> Line<'static> {
+    status_bar_with(status, now, SEND_NOW_HINTS[0], &super::theme::DEFAULT)
+}
+
+fn status_bar_with(status: &StatusInfo, now: Instant, send_now: &str, t: &Theme) -> Line<'static> {
     // What the agent is doing leads, so that a narrow terminal, which
     // clips the bar's end, cuts it last.
     let activity = activity(status, now);
-    let mut segs: Vec<Span<'static>> = activity_segments(status, &activity, now);
+    let mut segs: Vec<Span<'static>> = activity_segments(status, &activity, now, t);
     // The connection only when it is not the normal attachment; the
     // daemon's address, the agent and the conversation are `/status`'s.
     if let Some(segment) = status.connection.as_ref().and_then(|c| c.segment(now)) {
@@ -1079,12 +1089,12 @@ fn status_bar_with(status: &StatusInfo, now: Instant, send_now: &str) -> Line<'s
         fmt_tokens(status.output_tokens)
     )));
     segs.extend(crate::cost::cost_segment_text(&status.cost, &status.prices).map(Span::raw));
-    segs.extend(context_segment(status));
-    segs.extend(mode_segment(status));
+    segs.extend(context_segment(status, t));
+    segs.extend(mode_segment(status, t));
     if let Some((done, total)) = status.check {
         segs.push(Span::styled(
             format!("classifier check {done}/{total}"),
-            Style::default().fg(Color::Magenta),
+            t.agent,
         ));
     }
     if let Some(since) = status.btw_since {
@@ -1093,7 +1103,7 @@ fn status_bar_with(status: &StatusInfo, now: Instant, send_now: &str) -> Line<'s
                 "btw: asking… {}s (Esc cancels)",
                 now.saturating_duration_since(since).as_secs()
             ),
-            Style::default().fg(Color::Magenta),
+            t.agent,
         ));
     }
     if status.queued > 0 {
@@ -1119,7 +1129,7 @@ fn status_bar_with(status: &StatusInfo, now: Instant, send_now: &str) -> Line<'s
     if status.helpers > 0 {
         segs.push(Span::styled(
             crate::text::count(status.helpers, "helper"),
-            Style::default().fg(Color::Magenta),
+            t.agent,
         ));
     }
     if status.helpers > 0 || status.helper_panel {
@@ -1151,16 +1161,16 @@ pub fn status_line(status: &StatusInfo, now: Instant) -> String {
 }
 
 /// Style for one line of a unified diff.
-pub fn diff_line_style(line: &str) -> Style {
+pub fn diff_line_style(line: &str, t: &Theme) -> Style {
     let dim = Style::default().add_modifier(Modifier::DIM);
     if line.starts_with("+++") || line.starts_with("---") || line.starts_with("diff ") {
         dim.add_modifier(Modifier::BOLD)
     } else if line.starts_with("@@") {
-        dim.fg(Color::Cyan)
+        dim.patch(t.accent)
     } else if line.starts_with('+') {
-        Style::default().fg(Color::Green)
+        t.ok
     } else if line.starts_with('-') {
-        Style::default().fg(Color::Red)
+        t.error
     } else if line.starts_with('\\') || line.starts_with("index ") {
         dim
     } else {
@@ -1189,24 +1199,30 @@ fn prefixed(
     }
 }
 
-/// How the user's own message is drawn: a grey band (256-colour palette)
-/// with bright bold text, both colours set so the band reads on dark and
-/// light terminal themes alike.
-pub const USER_BAND: Style = Style::new()
-    .fg(Color::White)
-    .bg(Color::Indexed(238))
-    .add_modifier(Modifier::BOLD);
+/// How the default theme draws the user's own message: a grey band
+/// (256-colour palette) with bright bold text, both colours set so the
+/// band reads on dark and light terminal themes alike (the theme's
+/// `user_band`).
+#[cfg(any(test, feature = "test-support"))]
+pub const USER_BAND: Style = super::theme::DEFAULT.user_band;
 
-/// Lay out one block at `width` (including a trailing spacer line). The
-/// transcript's one boundary to the screen: the bidirectional controls of
-/// every span are replaced here ([`super::markdown::without_bidi`]), so a
-/// diff's path, a peer's name or a triggered run's label the agent chose
-/// cannot reorder what the terminal shows.
-pub fn block_lines(block: &Block, width: u16) -> Vec<Line<'static>> {
-    super::markdown::without_bidi(block_lines_raw(block, width))
+/// Lay out one block at `width` (including a trailing spacer line) in
+/// theme `t`. The transcript's one boundary to the screen: the
+/// bidirectional controls of every span are replaced here
+/// ([`super::markdown::without_bidi`]), so a diff's path, a peer's name or
+/// a triggered run's label the agent chose cannot reorder what the
+/// terminal shows.
+pub fn block_lines_in(block: &Block, width: u16, t: &Theme) -> Vec<Line<'static>> {
+    super::markdown::without_bidi(block_lines_raw(block, width, t))
 }
 
-fn block_lines_raw(block: &Block, width: u16) -> Vec<Line<'static>> {
+/// [`block_lines_in`] in the default theme.
+#[cfg(any(test, feature = "test-support"))]
+pub fn block_lines(block: &Block, width: u16) -> Vec<Line<'static>> {
+    block_lines_in(block, width, &super::theme::DEFAULT)
+}
+
+fn block_lines_raw(block: &Block, width: u16, t: &Theme) -> Vec<Line<'static>> {
     let w = usize::from(width).max(4);
     let dim = Style::default().add_modifier(Modifier::DIM);
     let mut out = Vec::new();
@@ -1222,21 +1238,24 @@ fn block_lines_raw(block: &Block, width: u16) -> Vec<Line<'static>> {
             // and light themes alike), so the user's own words stand out
             // when scrolling fast. The padding is trailing whitespace,
             // which a copy of the selection trims.
-            prefixed(text, w, "› ", "  ", USER_BAND, &mut out);
+            prefixed(text, w, "› ", "  ", t.user_band, &mut out);
             for line in &mut out {
                 let pad = w.saturating_sub(line.width());
                 if pad > 0 {
-                    line.spans.push(Span::styled(" ".repeat(pad), USER_BAND));
+                    line.spans.push(Span::styled(" ".repeat(pad), t.user_band));
                 }
             }
         }
         Block::Queued { text, label, .. } => {
-            let style = Style::default().fg(Color::Cyan).add_modifier(Modifier::DIM);
+            let style = t.accent.add_modifier(Modifier::DIM);
             let shown = format!("{text}  · {}", label.text());
             prefixed(&shown, w, "› ", "  ", style, &mut out);
         }
         Block::Assistant { md } => {
-            for (i, line) in render_markdown(md, (w - 2) as u16).into_iter().enumerate() {
+            for (i, line) in render_markdown_in(md, (w - 2) as u16, t)
+                .into_iter()
+                .enumerate()
+            {
                 let p = if i == 0 { "• " } else { "  " };
                 let mut spans = vec![Span::raw(p)];
                 spans.extend(line.spans);
@@ -1249,10 +1268,10 @@ fn block_lines_raw(block: &Block, width: u16) -> Vec<Line<'static>> {
                 let n = text.chars().count();
                 out.push(Line::styled(
                     truncate_to_width(&format!("✻ thinking ({n} chars, Ctrl-O to expand)"), w),
-                    style.fg(Color::Magenta),
+                    style.patch(t.agent),
                 ));
             } else {
-                out.push(Line::styled("✻ thinking", style.fg(Color::Magenta)));
+                out.push(Line::styled("✻ thinking", style.patch(t.agent)));
                 prefixed(text, w, "  ", "  ", style, &mut out);
             }
         }
@@ -1273,10 +1292,10 @@ fn block_lines_raw(block: &Block, width: u16) -> Vec<Line<'static>> {
             let indent = "  ".repeat(*depth);
             let parts = tool_line::Parts::of(head, state, outcome, *ticked, diff.as_ref());
             let color = match parts.mark {
-                tool_line::Mark::Requested => Color::DarkGray,
-                tool_line::Mark::Running => Color::Yellow,
-                tool_line::Mark::Done => Color::Green,
-                tool_line::Mark::Failed | tool_line::Mark::Denied => Color::Red,
+                tool_line::Mark::Requested => t.faint,
+                tool_line::Mark::Running => t.warn,
+                tool_line::Mark::Done => t.ok,
+                tool_line::Mark::Failed | tool_line::Mark::Denied => t.error,
             };
             let foldable = super::transcript::foldable(block);
             let fold = match (foldable, *collapsed) {
@@ -1311,13 +1330,13 @@ fn block_lines_raw(block: &Block, width: u16) -> Vec<Line<'static>> {
                 parts.mark,
                 tool_line::Mark::Failed | tool_line::Mark::Denied
             ) {
-                Style::default().fg(Color::Red)
+                t.error
             } else {
                 Style::default()
             };
             let mut spans = vec![Span::styled(
                 format!("{lead}{head_text}"),
-                Style::default().fg(color).add_modifier(Modifier::BOLD),
+                color.add_modifier(Modifier::BOLD),
             )];
             if let Some(o) = outcome_text {
                 spans.push(Span::styled(o, outcome_style));
@@ -1338,14 +1357,7 @@ fn block_lines_raw(block: &Block, width: u16) -> Vec<Line<'static>> {
             if !*collapsed {
                 let body_prefix = format!("{indent}  │ ");
                 if let ToolState::Denied { reason } = state {
-                    prefixed(
-                        reason,
-                        w,
-                        &body_prefix,
-                        &body_prefix,
-                        Style::default().fg(Color::Red),
-                        &mut out,
-                    );
+                    prefixed(reason, w, &body_prefix, &body_prefix, t.error, &mut out);
                 }
                 if let Some(args) = tool_line::expanded_args(tool, args) {
                     let args_prefix = format!("{indent}  ┊ ");
@@ -1357,6 +1369,7 @@ fn block_lines_raw(block: &Block, width: u16) -> Vec<Line<'static>> {
                     diff.as_ref(),
                     w,
                     &mut out,
+                    t,
                 );
             }
         }
@@ -1367,31 +1380,29 @@ fn block_lines_raw(block: &Block, width: u16) -> Vec<Line<'static>> {
             reason,
         } => {
             let (marker, verb, color) = if *allowed {
-                ("✓", "allowed", Color::Green)
+                ("✓", "allowed", t.ok)
             } else {
-                ("⊘", "blocked", Color::Red)
+                ("⊘", "blocked", t.error)
             };
             let mut text = format!("{marker} {verb} {tool} [{tier}]");
             if let Some(r) = reason {
                 text.push_str(": ");
                 text.push_str(r);
             }
-            prefixed(&text, w, "", "  ", Style::default().fg(color), &mut out);
+            prefixed(&text, w, "", "  ", color, &mut out);
         }
         Block::Notice { level, text } => {
             let style = match level {
                 NoticeLevel::Info => dim,
-                NoticeLevel::Warn => Style::default().fg(Color::Yellow),
-                NoticeLevel::Error => Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+                NoticeLevel::Warn => t.warn,
+                NoticeLevel::Error => t.error.add_modifier(Modifier::BOLD),
             };
             prefixed(text, w, "", "", style, &mut out);
         }
-        Block::Helper(fold) => out.push(helper_header(fold, w)),
+        Block::Helper(fold) => out.push(helper_header(fold, w, t)),
         Block::Task { label, text } => {
             out.push(Line::styled(truncate_to_width(&sanitize(label), w), dim));
-            let style = Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD);
+            let style = t.accent.add_modifier(Modifier::BOLD);
             prefixed(text, w, "› ", "  ", style, &mut out);
         }
         Block::Peer {
@@ -1400,7 +1411,7 @@ fn block_lines_raw(block: &Block, width: u16) -> Vec<Line<'static>> {
             collapsed,
             to,
         } => {
-            let style = Style::default().fg(Color::Magenta);
+            let style = t.agent;
             // A helper's: its indent and tag, as its tool lines have.
             let (head, body_lead) = match to {
                 Some(to) => {
@@ -1466,7 +1477,7 @@ fn block_lines_raw(block: &Block, width: u16) -> Vec<Line<'static>> {
             // How the helper ended, then (folded) its answer's first line,
             // as a tool call's line is; a click or Ctrl-O shows the note.
             use crate::daemon::agents::endings::NoteKind;
-            let style = Style::default().fg(Color::Magenta);
+            let style = t.agent;
             let icon = if *failed {
                 "✗"
             } else if matches!(
@@ -1524,7 +1535,7 @@ fn block_lines_raw(block: &Block, width: u16) -> Vec<Line<'static>> {
         }
         Block::Triggered { cause, label, text } => {
             use crate::daemon::protocol::TriggerCause;
-            let style = Style::default().fg(Color::Cyan);
+            let style = t.accent;
             let icon = match cause {
                 TriggerCause::Watch => "◉",
                 TriggerCause::Approval => "✓",
@@ -1545,14 +1556,14 @@ fn block_lines_raw(block: &Block, width: u16) -> Vec<Line<'static>> {
             state,
             output,
             collapsed,
-        } => shell_lines(command, state, output.as_ref(), *collapsed, w, &mut out),
+        } => shell_lines(command, state, output.as_ref(), *collapsed, w, &mut out, t),
         Block::Outcome {
             header,
             md,
             failed,
             collapsed,
             ..
-        } => outcome_lines(header, md, *failed, *collapsed, w, &mut out),
+        } => outcome_lines(header, md, *failed, *collapsed, w, &mut out, t),
     }
     out.push(Line::default());
     out
@@ -1571,20 +1582,21 @@ fn outcome_lines(
     collapsed: bool,
     w: usize,
     out: &mut Vec<Line<'static>>,
+    t: &Theme,
 ) {
-    let color = if failed {
-        Color::Yellow
-    } else {
-        Color::Magenta
-    };
+    let color = if failed { t.warn } else { t.agent };
     out.push(Line::styled(
         truncate_to_width(&format!("⚙ {}", sanitize(header)), w),
-        Style::default().fg(color).add_modifier(Modifier::BOLD),
+        color.add_modifier(Modifier::BOLD),
     ));
     if md.is_empty() {
         return;
     }
-    let lines = render_markdown(md, u16::try_from(w.saturating_sub(2)).unwrap_or(u16::MAX));
+    let lines = render_markdown_in(
+        md,
+        u16::try_from(w.saturating_sub(2)).unwrap_or(u16::MAX),
+        t,
+    );
     let total = lines.len();
     let shown = if collapsed {
         OUTCOME_PREVIEW_LINES.min(total)
@@ -1619,22 +1631,19 @@ fn shell_lines(
     collapsed: bool,
     w: usize,
     out: &mut Vec<Line<'static>>,
+    t: &Theme,
 ) {
     let (mut status, color) = match state {
-        ShellState::Running { .. } => (" · running…".to_string(), Color::Yellow),
+        ShellState::Running { .. } => (" · running…".to_string(), t.warn),
         ShellState::Done { exit, duration_ms } => (
             format!(
                 " · {} {exit} ({duration_ms}ms)",
                 if exit.success() { "✓" } else { "✗" }
             ),
-            if exit.success() {
-                Color::Green
-            } else {
-                Color::Red
-            },
+            if exit.success() { t.ok } else { t.error },
         ),
-        ShellState::Cancelled => (" · cancelled".to_string(), Color::Yellow),
-        ShellState::Failed(reason) => (format!(" · could not run: {reason}"), Color::Red),
+        ShellState::Cancelled => (" · cancelled".to_string(), t.warn),
+        ShellState::Failed(reason) => (format!(" · could not run: {reason}"), t.error),
     };
     if output.is_some() {
         status.push_str(&tool_toggle_hint(collapsed, output, None));
@@ -1646,30 +1655,25 @@ fn shell_lines(
     out.push(Line::from(vec![
         Span::styled(
             truncate_to_width(&sanitize(&header), header_w),
-            Style::default()
-                .fg(Color::Magenta)
-                .add_modifier(Modifier::BOLD),
+            t.agent.add_modifier(Modifier::BOLD),
         ),
-        Span::styled(
-            truncate_to_width(&sanitize(&status), w),
-            Style::default().fg(color),
-        ),
+        Span::styled(truncate_to_width(&sanitize(&status), w), color),
     ]));
     for line in lines {
         out.push(Line::styled(
             truncate_to_width(&sanitize(&format!("  {line}")), w),
-            Style::default().fg(Color::Magenta),
+            t.agent,
         ));
     }
     if !collapsed {
-        tool_body("", output.map(|preview| &**preview), None, w, out);
+        tool_body("", output.map(|preview| &**preview), None, w, out, t);
     }
 }
 
 /// A helper's one-line header in the transcript: `▸ [scout · model] ⠋
 /// running · 4 tool calls · grep "fn resolve"` (`▾` when expanded), cut to
 /// the width.
-fn helper_header(fold: &HelperFold, w: usize) -> Line<'static> {
+fn helper_header(fold: &HelperFold, w: usize, t: &Theme) -> Line<'static> {
     let indent = "  ".repeat(fold.depth.saturating_sub(1));
     let marker = if fold.expanded { "▾ " } else { "▸ " };
     helper_line(
@@ -1678,19 +1682,26 @@ fn helper_header(fold: &HelperFold, w: usize) -> Line<'static> {
         w,
         &format!("{indent}{marker}"),
         "",
+        t,
     )
 }
 
 /// A helper's header text after `lead`: its tag, then its status, then
 /// `tail` (dim), cut to the width.
-fn helper_line(fold: &HelperFold, status: &str, w: usize, lead: &str, tail: &str) -> Line<'static> {
+fn helper_line(
+    fold: &HelperFold,
+    status: &str,
+    w: usize,
+    lead: &str,
+    tail: &str,
+    t: &Theme,
+) -> Line<'static> {
     let head = format!("{lead}{} ", sanitize(&fold.tag()));
     let status = sanitize(status);
     let status_style = match fold.state {
-        HelperState::Running => Style::default().fg(Color::Yellow),
-        HelperState::Done => Style::default().fg(Color::Green),
-        HelperState::Failed => Style::default().fg(Color::Red),
-        HelperState::Cancelled => Style::default().fg(Color::Yellow),
+        HelperState::Running | HelperState::Cancelled => t.warn,
+        HelperState::Done => t.ok,
+        HelperState::Failed => t.error,
     };
     let head = truncate_to_width(&head, w);
     let rest = w.saturating_sub(display_width(&head));
@@ -1698,12 +1709,7 @@ fn helper_line(fold: &HelperFold, status: &str, w: usize, lead: &str, tail: &str
     let status = truncate_to_width(&status, rest.saturating_sub(display_width(tail)).max(1));
     let rest = rest.saturating_sub(display_width(&status));
     Line::from(vec![
-        Span::styled(
-            head,
-            Style::default()
-                .fg(Color::Magenta)
-                .add_modifier(Modifier::BOLD),
-        ),
+        Span::styled(head, t.agent.add_modifier(Modifier::BOLD)),
         Span::styled(status, status_style),
         Span::styled(
             truncate_to_width(tail, rest),
@@ -1746,6 +1752,7 @@ fn tool_body(
     diff: Option<&DiffView>,
     w: usize,
     out: &mut Vec<Line<'static>>,
+    t: &Theme,
 ) {
     let dim = Style::default().add_modifier(Modifier::DIM);
     let body_prefix = format!("{indent}  │ ");
@@ -1764,7 +1771,7 @@ fn tool_body(
         for l in d.unified.lines().take(MAX_DIFF_LINES) {
             out.push(Line::styled(
                 truncate_to_width(&sanitize(&format!("{indent}  {l}")), w),
-                diff_line_style(l),
+                diff_line_style(l, t),
             ));
         }
         if total > MAX_DIFF_LINES {
@@ -1780,6 +1787,7 @@ fn tool_body(
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
+    use ratatui::style::Color;
 
     /// The input hint's priority: with every fact true the first hint
     /// shows, and each hint shows once the facts before it no longer hold.

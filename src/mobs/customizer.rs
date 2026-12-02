@@ -174,6 +174,10 @@ pub struct HelperCustomizer {
     /// `agent.web_search` in force: read at every build of an agent or a
     /// helper.
     web_search: WebSearch,
+    /// The imported MCP servers `/mcp login` marked for OAuth while the
+    /// daemon runs: put on the profile every build carries
+    /// ([`Self::mark_mcp`]).
+    mcp_marks: Option<Arc<crate::daemon::mcp_auth::McpMarks>>,
 }
 
 /// `agent.web_search` in force, shared by the customizer and the daemon's
@@ -252,6 +256,24 @@ impl HelperCustomizer {
             helper_persona: HELPER_PERSONA.to_string(),
             instruction_files: crate::bootstrap::instructions::SharedFiles::default(),
             web_search: WebSearch::default(),
+            mcp_marks: None,
+        }
+    }
+
+    /// Build agents and helpers with the MCP servers `marks` holds marked
+    /// for OAuth (shared: `/mcp login` adds to it).
+    #[must_use]
+    pub fn with_mcp_marks(mut self, marks: Arc<crate::daemon::mcp_auth::McpMarks>) -> Self {
+        self.mcp_marks = Some(marks);
+        self
+    }
+
+    /// Mark the MCP servers of the profile `spec` builds from as
+    /// [`Self::mcp_marks`] says (a spec with no override profile builds
+    /// from the mob's stored one, which a later start's marks reach).
+    fn mark_mcp(&self, spec: &mut SpawnMemberSpec) {
+        if let (Some(marks), Some(profile)) = (&self.mcp_marks, spec.override_profile.as_mut()) {
+            marks.apply(&mut profile.tools.mcp_servers);
         }
     }
 
@@ -1121,6 +1143,7 @@ impl SpawnMemberCustomizer for HelperCustomizer {
                 give_scratch(spec, &dir, fresh);
             }
             self.bind_policy(spec);
+            self.mark_mcp(spec);
             return Ok(());
         }
         // A fork-derived member's rebuild asks with `Resume`: it keeps the
@@ -1151,7 +1174,9 @@ impl SpawnMemberCustomizer for HelperCustomizer {
             .filter(|_| fresh)
             .map(|asked| (asked, self.seat(ctx, spec)));
         let kind = fresh.then(|| kind_of(ctx, self.registry.take_intent(&key)));
-        self.admit(key, &owner, spec, None, kind, asked)
+        self.admit(key, &owner, spec, None, kind, asked)?;
+        self.mark_mcp(spec);
+        Ok(())
     }
 
     fn customize_resume(
@@ -1196,10 +1221,13 @@ impl SpawnMemberCustomizer for HelperCustomizer {
                 spec.resume_provider_params = Some(params.unwrap_or_default());
             }
             self.bind_policy(spec);
+            self.mark_mcp(spec);
             return Ok(());
         }
         let owner = self.persisted_owner(&key)?;
-        self.admit(key, &owner, spec, Some(&durable.session_id), None, None)
+        self.admit(key, &owner, spec, Some(&durable.session_id), None, None)?;
+        self.mark_mcp(spec);
+        Ok(())
     }
 }
 

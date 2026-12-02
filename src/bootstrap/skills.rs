@@ -368,6 +368,23 @@ pub fn for_workspace(
         .collect()
 }
 
+/// `listed` (the `skills.directories` in force) with the shared skills
+/// directory `shared` (`<shared config dir>/agents/skills`, while
+/// `skills.shared` is on) after them, when it is a directory: a default
+/// location, so a missing one is not mentioned (one made later counts
+/// from the next build of this list: the daemon's start or a change of a
+/// skills setting). A symlinked one is followed, as `<config dir>/skills/`
+/// is. Once, when `listed` names it already.
+#[must_use]
+pub fn with_shared(mut listed: Vec<PathBuf>, shared: Option<PathBuf>) -> Vec<PathBuf> {
+    if let Some(dir) = shared.filter(|dir| dir.is_dir())
+        && !listed.iter().any(|seen| same_dir(seen, &dir))
+    {
+        listed.push(dir);
+    }
+    listed
+}
+
 /// Why the `skills.directories` entry `dir` lists no skill (`None`: it is
 /// a directory): what the start-up notice says.
 #[must_use]

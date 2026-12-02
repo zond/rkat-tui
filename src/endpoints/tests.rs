@@ -31,6 +31,51 @@ fn r(endpoint: &str, model: &str) -> EndpointRef {
     EndpointRef::new(endpoint, model)
 }
 
+/// What a client lists follows the daemon's endpoints, in the daemon's
+/// order: its own endpoint of a name (with its key, so its models list)
+/// where it has one of the same dialect, else the daemon's keyless one;
+/// an endpoint only this process discovered is left out, and so is a
+/// built-in the daemon lacks.
+#[test]
+fn a_clients_endpoints_follow_the_daemons() {
+    let own = EndpointRegistry::from_endpoints(vec![
+        ep("anthropic", WireDialect::Anthropic, true),
+        ep("local", WireDialect::OpenAi, false),
+        ep("gateway", WireDialect::Anthropic, false),
+    ]);
+    let keyless = |name: &str, dialect| {
+        Endpoint::configured(
+            name,
+            dialect,
+            None,
+            SecretString::default(),
+            String::new(),
+            5,
+            ApiStyle::default(),
+        )
+    };
+    let listed = own.following(vec![
+        keyless("gateway", WireDialect::OpenAi),
+        Endpoint::builtin(WireDialect::Anthropic, None, SecretString::default()),
+        keyless("proxy", WireDialect::Gemini),
+    ]);
+    assert_eq!(listed.names(), ["gateway", "anthropic", "proxy"]);
+    assert!(
+        listed.get("anthropic").unwrap().has_key(),
+        "this process's own"
+    );
+    let gateway = listed.get("gateway").unwrap();
+    assert_eq!(
+        gateway.dialect,
+        WireDialect::OpenAi,
+        "another dialect: the daemon's"
+    );
+    assert!(!gateway.has_key());
+    assert_eq!(listed.get("proxy").unwrap().priority, 5);
+    assert!(listed.get("local").is_none() && listed.get("openai").is_none());
+    assert!(own.following(Vec::new()).is_empty());
+}
+
 #[test]
 fn dialects_come_from_the_catalog_never_from_a_prefix() {
     assert_eq!(

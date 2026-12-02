@@ -760,6 +760,8 @@ impl Runner {
             config.user_shell.clone(),
             config.endpoints.clone(),
         );
+        // The other workspace's daemon is asked at its attach.
+        self.models.listed = None;
         self.send(Msg::Rerooted {
             workspace: config.scope.project_root.clone(),
             realm,

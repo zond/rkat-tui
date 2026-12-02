@@ -21,6 +21,9 @@ pub enum CompletionKind {
     Command,
     /// A workspace path after `@`.
     Path,
+    /// The argument of the command named (`/theme`'s theme, `/model`'s
+    /// and `/auto model`'s endpoint).
+    Argument(&'static str),
 }
 
 /// The word under the cursor a menu completes.
@@ -105,6 +108,9 @@ impl Menu {
             CompletionKind::Path => self.current().is_some_and(|item| {
                 !item.keep_open && item.insert.strip_prefix('@') == Some(self.word.text.as_str())
             }),
+            CompletionKind::Argument(_) => {
+                self.items.iter().any(|item| item.insert == self.word.text)
+            }
         }
     }
 
@@ -127,7 +133,100 @@ impl Menu {
 /// the input; `a@b` is not one).
 #[must_use]
 pub fn word_at(lines: &[String], cursor: (usize, usize)) -> Option<Word> {
-    command_word(lines, cursor).or_else(|| mention_word(lines, cursor))
+    command_word(lines, cursor)
+        .or_else(|| mention_word(lines, cursor))
+        .or_else(|| argument_word(lines, cursor))
+}
+
+/// The commands whose argument completes: their name, and the words
+/// that may come between the name and the argument.
+const ARGUMENT_COMMANDS: [(&str, &[&str]); 3] = [
+    ("theme", &["--user", "--global"]),
+    ("model", &[]),
+    ("auto", &["model", "--user", "--global"]),
+];
+
+/// The argument of a `/theme`, `/model` or `/auto model` line the cursor
+/// ends: a one-line input, the command's name, its flags, then the word
+/// up to the cursor (with nothing after the cursor on the line).
+fn argument_word(lines: &[String], (row, col): (usize, usize)) -> Option<Word> {
+    let [line] = lines else {
+        return None;
+    };
+    let chars: Vec<char> = line.chars().collect();
+    if row != 0 || col != chars.len() {
+        return None;
+    }
+    let body = line.strip_prefix('/')?;
+    let mut words = body.split_whitespace();
+    let name = words.next()?;
+    let spec = commands::spec(name)?;
+    let (command, between) = ARGUMENT_COMMANDS
+        .iter()
+        .find(|(command, _)| *command == spec.name)?;
+    // Nothing typed of the argument yet opens no menu: Enter on `/model `
+    // still runs the command.
+    if chars.last().is_none_or(|c| c.is_whitespace()) {
+        return None;
+    }
+    let mut rest: Vec<&str> = words.collect();
+    let text = rest.pop()?.to_string();
+    // `/auto` completes only after `model`.
+    if *command == "auto" && rest.first() != Some(&"model") {
+        return None;
+    }
+    if !rest.iter().all(|word| between.contains(word)) {
+        return None;
+    }
+    let start = col - text.chars().count();
+    Some(Word {
+        kind: CompletionKind::Argument(command),
+        row,
+        start,
+        end: col,
+        text,
+    })
+}
+
+/// The rows the argument `text` of `command` completes to: a theme's
+/// name, or an endpoint's `name:` of `endpoints` (the daemon's) and
+/// `/model`'s `refresh`.
+#[must_use]
+pub fn argument_candidates(command: &str, text: &str, endpoints: &[String]) -> Vec<Candidate> {
+    match command {
+        "theme" => crate::ui::theme::ThemeName::ALL
+            .into_iter()
+            .filter(|name| name.as_str().starts_with(text))
+            .map(|name| Candidate {
+                insert: name.as_str().to_string(),
+                label: name.as_str().to_string(),
+                detail: crate::ui::theme::about(name).to_string(),
+                keep_open: false,
+            })
+            .collect(),
+        "model" | "auto" if !text.contains(':') => {
+            let mut rows: Vec<Candidate> = endpoints
+                .iter()
+                .filter(|name| name.starts_with(text))
+                .map(|name| Candidate {
+                    insert: format!("{name}:"),
+                    label: format!("{name}:"),
+                    detail: "an endpoint of the daemon's; type the model after it".to_string(),
+                    keep_open: true,
+                })
+                .collect();
+            if command == "model" && "refresh".starts_with(text) && !text.is_empty() {
+                rows.push(Candidate {
+                    insert: "refresh".to_string(),
+                    label: "refresh".to_string(),
+                    detail: "fetch the model lists again".to_string(),
+                    keep_open: false,
+                });
+            }
+            rows
+        }
+        _ => Vec::new(),
+    }
 }
 
 fn mention_word(lines: &[String], (row, col): (usize, usize)) -> Option<Word> {
@@ -235,6 +334,8 @@ pub fn candidates(word: &Word, paths: &[PathEntry], skills: &[CallableSkill]) ->
             })
             .chain(skill_rows(&word.text, skills))
             .collect(),
+        // The caller completes an argument ([`argument_candidates`]).
+        CompletionKind::Argument(_) => Vec::new(),
     }
 }
 
@@ -245,6 +346,45 @@ mod tests {
 
     fn line(s: &str) -> Vec<String> {
         vec![s.to_string()]
+    }
+
+    /// The argument of `/theme`, `/model` and `/auto model` completes
+    /// once a character of it is typed, at the end of the line: a theme's
+    /// name, an endpoint of the daemon's (`name:`, the menu kept open for
+    /// the model), `/model`'s `refresh`. Nothing else completes there.
+    #[test]
+    fn an_argument_completes_with_the_themes_or_the_daemons_endpoints() {
+        let endpoints = ["gateway".to_string(), "gemini".to_string()];
+        let rows = |input: &str| -> Vec<String> {
+            let chars = input.chars().count();
+            match word_at(&line(input), (0, chars)) {
+                Some(Word {
+                    kind: CompletionKind::Argument(command),
+                    text,
+                    ..
+                }) => argument_candidates(command, &text, &endpoints)
+                    .into_iter()
+                    .map(|c| c.insert)
+                    .collect(),
+                _ => Vec::new(),
+            }
+        };
+        assert_eq!(rows("/theme li"), ["light"]);
+        assert_eq!(rows("/theme --user c"), ["colorblind"]);
+        assert_eq!(rows("/model g"), ["gateway:", "gemini:"]);
+        assert_eq!(rows("/model ga"), ["gateway:"]);
+        assert_eq!(rows("/model re"), ["refresh"]);
+        assert!(rows("/model a").is_empty(), "no built-in the daemon lacks");
+        assert!(rows("/model gateway:m").is_empty());
+        assert_eq!(rows("/auto model --user g"), ["gateway:", "gemini:"]);
+        assert!(rows("/auto o").is_empty());
+        // Nothing typed of it: Enter runs the command.
+        assert!(rows("/model ").is_empty());
+        assert!(rows("/theme ").is_empty());
+        assert!(rows("/mode p").is_empty());
+        let word = word_at(&line("/model ga"), (0, 9)).unwrap();
+        let menu = Menu::open(word, argument_candidates("model", "ga", &endpoints)).unwrap();
+        assert!(menu.items[0].keep_open && !menu.is_complete());
     }
 
     #[test]

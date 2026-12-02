@@ -479,6 +479,49 @@ async fn a_listed_directory_s_skill_is_listed_and_read_over_the_projects() {
     rig.quit().await;
 }
 
+/// The shared config directory's `agents/skills/` (under the rig's root
+/// flag `<root>/.config`, never the developer's `~/.config`) is one more
+/// of the user's directories with no setting, its Claude-format skill
+/// converted and listed under its source; `skills.shared = false` leaves
+/// it out while the user's own directory is still listed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_shared_skills_directory_is_read_by_default_and_turned_off() {
+    use rkat_tui::bootstrap::skills::listed_source;
+    // One workspace each (a daemon outlives its client's quit).
+    let workspace = || {
+        let ws = Workspace::new();
+        let shared = ws.root.join(".config/agents/skills");
+        let dir = shared.join("shared-review");
+        std::fs::create_dir_all(&dir).unwrap();
+        // Claude's format: no `name`, a key the engine does not know.
+        std::fs::write(
+            dir.join("SKILL.md"),
+            "---\ndescription: SHARED-REVIEW-SKILL\nallowed-tools: Read\n---\n\nBody.\n",
+        )
+        .unwrap();
+        skill(
+            &common::config_dir_for(&ws.root).join("skills"),
+            "own",
+            "OWN-SKILL",
+        );
+        (ws, shared)
+    };
+    let (ws, shared) = workspace();
+    let system = first_prompt(&ws.root, Setup::default()).await;
+    assert!(
+        system.contains(&format!(
+            "<skill source_uuid=\"{}\" skill_name=\"shared-review\">",
+            listed_source(&shared)
+        )),
+        "{system}"
+    );
+    assert!(system.contains("SHARED-REVIEW-SKILL"), "{system}");
+    let (off, _) = workspace();
+    let system = first_prompt(&off.root, Setup::args(&["--set", "skills.shared=false"])).await;
+    assert!(system.contains("OWN-SKILL"), "{system}");
+    assert!(!system.contains("SHARED-REVIEW-SKILL"), "{system}");
+}
+
 /// A skill written for Claude in a listed directory (a key the engine does
 /// not know, no `name`, a multi-line description) is listed under the
 /// directory's source and read with `skill_read`, the author's settings

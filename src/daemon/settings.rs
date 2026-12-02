@@ -273,6 +273,32 @@ impl Settings {
         })
     }
 
+    /// Add `name` to the list `setting` (a [`crate::config::registry::Kind::Names`])
+    /// holds at `level` (the user's or the workspace's), unless that
+    /// level's list has it, through [`Self::write_value`]. Blocking file
+    /// I/O. `None`: it was there already.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::write`].
+    pub fn add_name(
+        &self,
+        setting: &'static Setting,
+        name: &str,
+        level: Level,
+    ) -> Result<Option<Written>, String> {
+        let mut names = match setting.at(&self.layers(), level) {
+            Some(Value::Array(items)) => items,
+            _ => Vec::new(),
+        };
+        if names.iter().any(|known| known.as_str() == Some(name)) {
+            return Ok(None);
+        }
+        names.push(Value::String(name.to_string()));
+        let value = setting.check(&Value::Array(names))?;
+        self.write_value(setting, Some(value), level).map(Some)
+    }
+
     /// A rule, grant or statement was written to `level`'s file: hold its
     /// sections as the file has them now (its scalar settings stay as
     /// held: a change of one there is the next sync's).

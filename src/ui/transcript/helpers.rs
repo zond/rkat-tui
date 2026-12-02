@@ -637,6 +637,7 @@ impl Transcript {
         let ids = self.helper_view_blocks(header);
         let indices: Vec<usize> = ids.iter().filter_map(|id| self.index_of(*id)).collect();
         let roles = self.run_roles(&indices);
+        let theme = self.theme();
         let mut lines = Vec::new();
         let mut blocks = Vec::new();
         for (index, role) in indices.into_iter().zip(roles) {
@@ -652,7 +653,7 @@ impl Transcript {
             {
                 entry.view_layout = Some(CachedLayout {
                     width,
-                    lines: role_lines(&entry.block, &role, width),
+                    lines: role_lines(&entry.block, &role, width, theme),
                 });
                 entry.view_role = role;
             }

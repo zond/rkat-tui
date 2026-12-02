@@ -942,6 +942,9 @@ fn protected_kind(relative: &std::path::Path) -> &'static str {
         "Cargo configuration"
     } else if file.starts_with("rust-toolchain") {
         "toolchain"
+    } else if file == ".mcp.json" || (file == "mcp.json" && (under(".cursor") || under(".vscode")))
+    {
+        "MCP configuration"
     } else if file.starts_with("AGENTS") || under(".claude") {
         "agent instructions"
     } else if file == "tui.toml" {
@@ -1678,6 +1681,9 @@ mod tests {
             ("tui.toml", "TUI configuration"),
             (".gitmodules", "git configuration"),
             (".vscode/tasks.json", "editor tasks"),
+            (".mcp.json", "MCP configuration"),
+            (".cursor/mcp.json", "MCP configuration"),
+            (".vscode/mcp.json", "MCP configuration"),
         ] {
             assert_eq!(protected_kind(Path::new(path)), kind, "{path}");
         }

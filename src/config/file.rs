@@ -1,7 +1,9 @@
 //! The `tui.toml` schema: [`RulesFile`] and its sections, and the settings
 //! they layer into (see [`super::layers`]).
 
-use super::settings::{ChecklistView, CompactMode, CompactionPolicy, HelperView, PrepareAt};
+use super::settings::{
+    ChecklistView, CompactMode, CompactionPolicy, HelperView, PrepareAt, ThemeName,
+};
 use crate::approval::mode::PermissionMode;
 use crate::approval::rules::{Rule, RuleKind, RuleOrigin, RulesError};
 use crate::bootstrap::confinement::ConfinementSection;
@@ -191,6 +193,10 @@ pub struct SkillsSection {
     /// as project skills.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claude_project: Option<bool>,
+    /// `skills.shared`: read the shared config directory's
+    /// `agents/skills/`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared: Option<bool>,
 }
 
 /// The list setting a [`ListedPath`] is an entry of.
@@ -218,6 +224,18 @@ impl PathList for SkillDirectories {
     const KEY: &'static str = super::registry::SKILL_DIRECTORIES.key;
     const WHAT: &'static str = "directory";
 }
+
+/// [`ListedPath`]s of `mcp.files`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct McpFiles;
+
+impl PathList for McpFiles {
+    const KEY: &'static str = super::registry::MCP_FILES.key;
+    const WHAT: &'static str = "file";
+}
+
+/// One `mcp.files` entry.
+pub type McpFilePath = ListedPath<McpFiles>;
 
 /// One `instructions.files` entry.
 pub type InstructionPath = ListedPath<InstructionFiles>;
@@ -352,6 +370,9 @@ pub struct UiSection {
     /// See [`UiSettings::checklist`] (`"hidden"` or `"shown"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checklist: Option<ChecklistView>,
+    /// See [`UiSettings::theme`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme: Option<ThemeName>,
 }
 
 /// `[ui]` settings after layering (deserialized as [`AutoSettings`] is).
@@ -369,6 +390,10 @@ pub struct UiSettings {
     /// Whether the task checklist shows under the input (Ctrl+T toggles
     /// it and records the choice; default hidden).
     pub checklist: ChecklistView,
+    /// The colour theme (`None`: no layer chose one, so `default`, or
+    /// `mono` when `NO_COLOR` is set; [`ThemeName::effective`]).
+    #[serde(default)]
+    pub theme: Option<ThemeName>,
 }
 
 /// One `[[allow]]` / `[[deny]]` entry.
@@ -636,13 +661,28 @@ pub struct RulesFile {
 }
 
 /// `[mcp]` section of a rules file: how `/mcp login` receives the
-/// authorization server's redirect. User layers only.
+/// authorization server's redirect, and which other tools' MCP files are
+/// read. User layers only.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct McpSection {
     /// The loopback redirect URI (`mcp.oauth_redirect_uri`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oauth_redirect_uri: Option<String>,
+    /// `mcp.files`: each layer's list adds to the lower ones'.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<Vec<McpFilePath>>,
+    /// `mcp.project_files`: read the project's MCP files of other tools
+    /// while trusted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_files: Option<bool>,
+    /// `mcp.shared`: read the shared config directory's `mcp/*.json`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared: Option<bool>,
+    /// `mcp.oauth_servers`: imported servers to treat as marked for
+    /// OAuth; each layer's list adds to the lower ones'.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oauth_servers: Option<Vec<String>>,
 }
 
 /// `[daemon]` section of a rules file: how the `rkat-tui-mob` daemon of

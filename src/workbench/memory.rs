@@ -290,6 +290,7 @@ mod tests {
         let global = GlobalDirs {
             config: tmp.path().join("config"),
             cache: tmp.path().join("cache"),
+            shared: None,
         };
         // The workspace file is the one /remember writes: AGENTS.md, else
         // an existing .rkat/AGENTS.md.
@@ -348,6 +349,7 @@ mod tests {
         let global = GlobalDirs {
             config: tmp.path().join("config"),
             cache: tmp.path().join("cache"),
+            shared: None,
         };
         let mut picker = memory_picker(&ws, Some(&global), None);
         let texts: Vec<&str> = picker.rows.iter().map(|r| r.text.as_str()).collect();

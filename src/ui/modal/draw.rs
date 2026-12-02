@@ -7,9 +7,11 @@ use std::ops::Range;
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block as BorderBlock, Borders, Clear, Paragraph};
+
+use crate::ui::theme::Theme;
 
 use super::{
     ENTER_NEEDS_A_ROW, EscalationDialog, HelpDialog, HelpView, MAX_ARGS_LINES, Modal, ModelPicker,
@@ -90,6 +92,7 @@ pub fn draw_modal(
     modal: &mut Modal,
     ignoring: bool,
     prices: &PriceTable,
+    t: &Theme,
 ) {
     let width = area.width.saturating_sub(4).clamp(20, 80);
     let inner_w = usize::from(width.saturating_sub(2));
@@ -108,7 +111,7 @@ pub fn draw_modal(
             let room = usize::from(area.height)
                 .saturating_sub(16)
                 .max(MAX_ARGS_LINES);
-            (title, escalation_lines(prompt, dialog, inner_w, room))
+            (title, escalation_lines(prompt, dialog, inner_w, room, t))
         }
         Modal::Resume(picker) => (
             " Resume session ".to_string(),
@@ -120,11 +123,12 @@ pub fn draw_modal(
             } else {
                 " Select model ".to_string()
             },
-            model_picker_lines(
+            model_picker_lines_in(
                 picker,
                 prices,
                 inner_w,
                 usize::from(area.height.saturating_sub(4)),
+                t,
             ),
         ),
         Modal::List(picker) => {
@@ -132,13 +136,13 @@ pub fn draw_modal(
             let steady = picker.steady_lines(inner_w, room);
             (
                 picker.title(),
-                list_picker_lines_padded(picker, inner_w, room, steady),
+                list_picker_lines_padded(picker, inner_w, room, steady, t),
             )
         }
-        Modal::PlanReady(dialog) => (" Plan ready ".to_string(), plan_lines(*dialog, inner_w)),
-        Modal::Quit(dialog) => (" Quit ".to_string(), quit_lines(dialog, inner_w)),
+        Modal::PlanReady(dialog) => (" Plan ready ".to_string(), plan_lines(*dialog, inner_w, t)),
+        Modal::Quit(dialog) => (" Quit ".to_string(), quit_lines(dialog, inner_w, t)),
         Modal::McpLogin(dialog) => {
-            let (mut lines, link) = mcp_login_lines(dialog, inner_w);
+            let (mut lines, link) = mcp_login_lines(dialog, inner_w, t);
             if ignoring {
                 lines.push(Line::styled(
                     truncate_to_width(crate::ui::KEYS_IGNORED, inner_w),
@@ -146,7 +150,7 @@ pub fn draw_modal(
                 ));
             }
             let height = (lines.len() as u16).saturating_add(2);
-            draw_box(frame, area, width, " MCP login ", lines);
+            draw_box(frame, area, width, " MCP login ", lines, t);
             if let Some(link) = link {
                 let rect = centered(area, width, height);
                 hyperlink_rows(frame.buffer_mut(), rect, &link);
@@ -157,8 +161,13 @@ pub fn draw_modal(
             // Wider than the other dialogs: the help's columns.
             let width = area.width.saturating_sub(2).clamp(20, 104);
             let inner_w = usize::from(width.saturating_sub(2));
-            let lines = help_lines(dialog, inner_w, usize::from(area.height.saturating_sub(2)));
-            return draw_box(frame, area, width, " Help ", lines);
+            let lines = help_lines(
+                dialog,
+                inner_w,
+                usize::from(area.height.saturating_sub(2)),
+                t,
+            );
+            return draw_box(frame, area, width, " Help ", lines, t);
         }
     };
     let mut lines = lines;
@@ -168,21 +177,28 @@ pub fn draw_modal(
             Style::default().add_modifier(Modifier::DIM),
         ));
     }
-    draw_box(frame, area, width, &title, lines);
+    draw_box(frame, area, width, &title, lines, t);
 }
 
 /// A bordered box of `lines`, `width` wide, centered over `area`: every
 /// dialog's one boundary to the screen, where the bidirectional controls of
 /// its spans are replaced ([`crate::ui::markdown::without_bidi`]), whatever
 /// agent-derived text a row holds.
-fn draw_box(frame: &mut Frame<'_>, area: Rect, width: u16, title: &str, lines: Vec<Line<'static>>) {
+fn draw_box(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    width: u16,
+    title: &str,
+    lines: Vec<Line<'static>>,
+    t: &Theme,
+) {
     let lines = crate::ui::markdown::without_bidi(lines);
     let height = (lines.len() as u16).saturating_add(2);
     let rect = centered(area, width, height);
     frame.render_widget(Clear, rect);
     let block = BorderBlock::default()
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(Color::Yellow))
+        .border_style(t.warn)
         .title(title.to_string());
     frame.render_widget(Paragraph::new(lines).block(block), rect);
 }
@@ -194,7 +210,7 @@ const HELP_DESC_COL: usize = 33;
 /// of the view's wrapped text at the dialog's scroll, and the keys (with
 /// where the window is when the text does not fit). It records how far the
 /// text can scroll and a page's length at this size.
-fn help_lines(dialog: &mut HelpDialog, width: usize, room: usize) -> Vec<Line<'static>> {
+fn help_lines(dialog: &mut HelpDialog, width: usize, room: usize, t: &Theme) -> Vec<Line<'static>> {
     let dim = Style::default().add_modifier(Modifier::DIM);
     let text = help_text_lines(dialog.view.text(), width);
     let total = text.len();
@@ -228,9 +244,7 @@ fn help_lines(dialog: &mut HelpDialog, width: usize, room: usize) -> Vec<Line<'s
     let mut tabs = Vec::new();
     for view in [HelpView::Commands, HelpView::Keys] {
         let style = if view == dialog.view {
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD | Modifier::REVERSED)
+            t.accent.add_modifier(Modifier::BOLD | Modifier::REVERSED)
         } else {
             dim
         };
@@ -307,18 +321,14 @@ fn escalation_lines(
     dialog: &mut EscalationDialog,
     width: usize,
     room: usize,
+    t: &Theme,
 ) -> Vec<Line<'static>> {
     let dim = Style::default().add_modifier(Modifier::DIM);
     let mut lines = Vec::new();
     if let Some(agent) = &prompt.agent {
         lines.push(Line::from(vec![
             Span::styled("Helper: ", dim),
-            Span::styled(
-                agent.clone(),
-                Style::default()
-                    .fg(Color::Magenta)
-                    .add_modifier(Modifier::BOLD),
-            ),
+            Span::styled(agent.clone(), t.agent.add_modifier(Modifier::BOLD)),
         ]));
     }
     lines.push(Line::from(vec![
@@ -381,7 +391,7 @@ fn escalation_lines(
         lines.extend(
             wrap_text(&format!("Policy: {reason}"), width)
                 .into_iter()
-                .map(|l| Line::styled(l, Style::default().fg(Color::Yellow))),
+                .map(|l| Line::styled(l, t.warn)),
         );
     }
     if let Some(hint) = &prompt.classifier_hint {
@@ -389,7 +399,7 @@ fn escalation_lines(
         lines.extend(
             wrap_text(&format!("Classifier: {hint}"), width)
                 .into_iter()
-                .map(|l| Line::styled(l, Style::default().fg(Color::Yellow))),
+                .map(|l| Line::styled(l, t.warn)),
         );
     }
     lines.push(Line::default());
@@ -407,9 +417,7 @@ fn escalation_lines(
         rule,
         "No, and tell the agent what to do instead (Esc)".to_string(),
     ];
-    let highlight = Style::default()
-        .fg(Color::Cyan)
-        .add_modifier(Modifier::BOLD);
+    let highlight = t.accent.add_modifier(Modifier::BOLD);
     for (i, choice) in choices.iter().enumerate() {
         let (mark, style) = if i == dialog.cursor {
             ("❯ ", highlight)
@@ -427,7 +435,7 @@ fn escalation_lines(
             lines.extend(
                 wrap_text(ENTER_NEEDS_A_ROW, width)
                     .into_iter()
-                    .map(|l| Line::styled(l, Style::default().fg(Color::Yellow))),
+                    .map(|l| Line::styled(l, t.warn)),
             );
         }
         let hint = match (prompt.args_full.is_some(), prompt.agent.is_some()) {
@@ -464,11 +472,9 @@ fn escalation_lines(
     lines
 }
 
-fn quit_lines(dialog: &QuitDialog, width: usize) -> Vec<Line<'static>> {
+fn quit_lines(dialog: &QuitDialog, width: usize, t: &Theme) -> Vec<Line<'static>> {
     let dim = Style::default().add_modifier(Modifier::DIM);
-    let highlight = Style::default()
-        .fg(Color::Cyan)
-        .add_modifier(Modifier::BOLD);
+    let highlight = t.accent.add_modifier(Modifier::BOLD);
     let mut lines: Vec<Line<'static>> = wrap_text(
         &format!(
             "The agent runs in this workspace's daemon ({}). Keep it running, or stop it?",
@@ -525,11 +531,10 @@ fn url_chunks(url: &str, width: usize) -> Vec<String> {
 fn mcp_login_lines(
     dialog: &super::McpLoginDialog,
     width: usize,
+    t: &Theme,
 ) -> (Vec<Line<'static>>, Option<LinkRows>) {
     let dim = Style::default().add_modifier(Modifier::DIM);
-    let url_style = Style::default()
-        .fg(Color::Cyan)
-        .add_modifier(Modifier::UNDERLINED);
+    let url_style = t.accent.add_modifier(Modifier::UNDERLINED);
     let wrapped = |text: &str| -> Vec<Line<'static>> {
         wrap_text(text, width).into_iter().map(Line::from).collect()
     };
@@ -585,7 +590,7 @@ fn mcp_login_lines(
                 lines.extend(
                     wrap_text(note, width)
                         .into_iter()
-                        .map(|line| Line::styled(line, Style::default().fg(Color::Yellow))),
+                        .map(|line| Line::styled(line, t.warn)),
                 );
             }
             lines.push(Line::default());
@@ -612,7 +617,7 @@ fn mcp_login_lines(
                 lines.extend(
                     wrap_text(why, width)
                         .into_iter()
-                        .map(|line| Line::styled(line, Style::default().fg(Color::Red))),
+                        .map(|line| Line::styled(line, t.error)),
                 );
             }
             lines.push(Line::default());
@@ -668,11 +673,9 @@ fn hyperlink_rows(buffer: &mut ratatui::buffer::Buffer, rect: Rect, link: &LinkR
     }
 }
 
-fn plan_lines(dialog: PlanDialog, width: usize) -> Vec<Line<'static>> {
+fn plan_lines(dialog: PlanDialog, width: usize, t: &Theme) -> Vec<Line<'static>> {
     let dim = Style::default().add_modifier(Modifier::DIM);
-    let highlight = Style::default()
-        .fg(Color::Cyan)
-        .add_modifier(Modifier::BOLD);
+    let highlight = t.accent.add_modifier(Modifier::BOLD);
     let mut lines: Vec<Line<'static>> = wrap_text(
         "The agent answered in plan mode. Proceed with its plan?",
         width,
@@ -697,7 +700,7 @@ fn plan_lines(dialog: PlanDialog, width: usize) -> Vec<Line<'static>> {
         lines.extend(
             wrap_text(ENTER_NEEDS_A_ROW, width)
                 .into_iter()
-                .map(|l| Line::styled(l, Style::default().fg(Color::Yellow))),
+                .map(|l| Line::styled(l, t.warn)),
         );
     }
     lines.push(Line::styled(
@@ -783,11 +786,12 @@ fn price_width(picker: &ModelPicker, prices: &PriceTable) -> Option<usize> {
 /// (each with its price from `prices` in a column of its own, when any
 /// is known), then a key hint. At most `max_lines` lines; the list
 /// scrolls to keep the selection visible.
-fn model_picker_lines(
+fn model_picker_lines_in(
     picker: &ModelPicker,
     prices: &PriceTable,
     width: usize,
     max_lines: usize,
+    t: &Theme,
 ) -> Vec<Line<'static>> {
     let dim = Style::default().add_modifier(Modifier::DIM);
     let mut head = vec![if picker.filter.is_empty() {
@@ -837,13 +841,13 @@ fn model_picker_lines(
         }
         body.push(Line::styled(
             truncate_to_width(&group_header(group), width),
-            Style::default().fg(Color::Cyan),
+            t.accent,
         ));
         if let Some(warning) = &group.warning {
             body.extend(
                 wrap_text(warning, width)
                     .into_iter()
-                    .map(|l| Line::styled(l, Style::default().fg(Color::Yellow))),
+                    .map(|l| Line::styled(l, t.warn)),
             );
         } else if matching.is_empty() {
             body.push(Line::styled("no models", dim));
@@ -884,6 +888,17 @@ fn model_picker_lines(
 }
 
 /// `── litellm (openai dialect, http://localhost:4000) ──`.
+/// [`model_picker_lines_in`] in the default theme.
+#[cfg(test)]
+fn model_picker_lines(
+    picker: &ModelPicker,
+    prices: &PriceTable,
+    width: usize,
+    max_lines: usize,
+) -> Vec<Line<'static>> {
+    model_picker_lines_in(picker, prices, width, max_lines, &crate::ui::theme::DEFAULT)
+}
+
 fn group_header(group: &ModelGroup) -> String {
     format!(
         "── {} ({}) ──",

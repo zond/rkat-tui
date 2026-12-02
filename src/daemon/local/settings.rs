@@ -8,6 +8,62 @@ use crate::daemon::settings::Written;
 use crate::endpoints::EndpointRef;
 
 impl Local {
+    /// `rkat/mcp_login_start`. On an imported HTTP or SSE server that is
+    /// not marked for OAuth, first (after a project server's URL was
+    /// confirmed: nothing is written before) its name goes into
+    /// `mcp.oauth_servers` of the user's own file (a file of the user's)
+    /// or the workspace's (a project's), through the one settings path,
+    /// and the daemon holds it marked from then on
+    /// ([`crate::daemon::mcp_auth::McpAuth::mark`]); then the login runs
+    /// as for any marked server.
+    pub(super) async fn mcp_login_start(
+        &self,
+        params: crate::daemon::protocol::McpLoginStartParams,
+    ) -> Result<crate::daemon::protocol::McpLoginStarted, Refusal> {
+        let auth = &self.parts.mcp_auth;
+        if let Some(plan) = auth.needs_mark(&params.server) {
+            if plan.project && !params.confirmed {
+                return Ok(crate::daemon::protocol::McpLoginStarted::Confirm { url: plan.url });
+            }
+            let settings = Arc::clone(&self.core.settings);
+            let name = params.server.clone();
+            let level = plan.level;
+            let written = tokio::task::spawn_blocking(move || {
+                settings.add_name(&crate::config::registry::MCP_OAUTH_SERVERS, &name, level)
+            })
+            .await
+            .map_err(|err| err.to_string())
+            .and_then(|written| written)
+            .map_err(|why| {
+                Refusal::new(
+                    crate::daemon::protocol::MCP_REFUSED,
+                    format!(
+                        "MCP server `{}` was not marked for its login: {why}",
+                        params.server
+                    ),
+                )
+            })?;
+            if let Some(written) = &written {
+                self.audit_setting(written);
+            }
+            let refused = auth.mark(&params.server).await;
+            let file = level.file_words();
+            let mut text = format!(
+                "MCP server `{}` is marked for OAuth login from now on (added to mcp.oauth_servers in {file}; /mcp logout leaves it there)",
+                params.server
+            );
+            if refused > 0 {
+                text.push_str(&format!(
+                    "; {} could not reload it and get{} it at the daemon's next start (/daemon stop, then start rkat-tui again)",
+                    crate::text::count(refused, "running session"),
+                    if refused == 1 { "s" } else { "" }
+                ));
+            }
+            auth.tell_marked(&params.server, &text);
+        }
+        auth.login_start(params).await
+    }
+
     /// `rkat/settings`: every setting as `/settings` lists it.
     pub(super) fn settings_rows(&self) -> SettingsList {
         self.core.settings.rows()
@@ -90,6 +146,7 @@ impl Local {
             | Hook::InstructionFiles
             | Hook::SkillDirectories
             | Hook::ClaudeProject
+            | Hook::McpProjectFiles
             | Hook::WebSearch
             | Hook::WebFetch => {
                 return Ok(());
@@ -266,6 +323,18 @@ impl Local {
                     (!warnings.is_empty()).then(|| warnings.join("\n")),
                 )
             }
+            Hook::McpProjectFiles => {
+                let on = crate::config::registry::mcp_project_files_in_force(
+                    &self.core.settings.layers(),
+                );
+                self.parts.project.set_mcp_project_files(on);
+                let line = if on {
+                    "/trust now shows the project's .mcp.json, .cursor/mcp.json and .vscode/mcp.json; their servers start from the next daemon start while you trust them as they are"
+                } else {
+                    "the project's .mcp.json, .cursor/mcp.json and .vscode/mcp.json are not read from the next daemon start"
+                };
+                (vec![line.to_string()], None)
+            }
             Hook::SkillDirectories => self.apply_skill_directories(),
             Hook::WebSearch => {
                 let on = crate::config::registry::web_search_in_force(&self.core.settings.layers());
@@ -337,7 +406,20 @@ impl Local {
                 },
             )
             .collect();
-        let directories = skills::for_workspace(directories, &project, claude.as_deref());
+        let layers = self.core.settings.layers();
+        let shared = crate::config::registry::skills_shared_in_force(&layers)
+            .then(|| {
+                self.parts
+                    .realm_config
+                    .global()
+                    .and_then(crate::bootstrap::GlobalDirs::shared_skills_dir)
+            })
+            .flatten();
+        let directories = skills::for_workspace(
+            skills::with_shared(directories, shared),
+            &project,
+            claude.as_deref(),
+        );
         let count = directories.len();
         self.parts.realm_config.set_skill_directories(directories);
         (

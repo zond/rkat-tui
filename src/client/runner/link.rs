@@ -232,6 +232,9 @@ impl Runner {
         self.seed_usage(usage, queued);
         // The mobs there are now; the daemon pushes the ones to come.
         self.list_mobs();
+        // The endpoints it has (fixed for its life: a daemon started
+        // again is attached again, and asked again).
+        self.list_endpoints();
         self.refresh_tasks();
         if new_daemon {
             self.startup_notices();
@@ -679,6 +682,83 @@ impl Runner {
                 .unwrap_or_default();
             reports.send(Report::Mobs(mobs));
         });
+    }
+
+    /// Ask the daemon which LLM endpoints it has (`rkat/endpoints`): the
+    /// pickers, completion and bare ids follow its answer
+    /// ([`Self::daemon_endpoints`]).
+    pub(super) fn list_endpoints(&self) {
+        let Some(connection) = self.connection() else {
+            return;
+        };
+        let reports = self.reporter();
+        tokio::spawn(async move {
+            let listed = bounded(
+                CALL_TIMEOUT,
+                remote::call::<protocol::method::Endpoints>(&connection, &protocol::Empty {}),
+            )
+            .await
+            .map_err(|err| err.to_string());
+            reports.send(Report::Endpoints(listed));
+        });
+    }
+
+    /// The daemon's endpoints: what this client lists from now on, each
+    /// its own of the name where it has one (its key lists the models),
+    /// else keyless; the UI completes `/model` with their names. An
+    /// unanswered read keeps this process's own and says so.
+    pub(super) fn daemon_endpoints(&mut self, listed: Result<protocol::EndpointList, String>) {
+        let list = match listed {
+            Ok(list) => list,
+            Err(why) => {
+                self.notice(
+                    NoticeLevel::Warn,
+                    format!(
+                        "the daemon's endpoints could not be read ({why}): /model lists this rkat-tui's own; attach again to read them"
+                    ),
+                );
+                self.models.listed = Some(self.config.endpoints.clone());
+                self.run_until_listed();
+                return;
+            }
+        };
+        let theirs = list
+            .endpoints
+            .into_iter()
+            .filter_map(|info| {
+                let dialect = crate::endpoints::WireDialect::parse(&info.dialect)?;
+                let endpoint = if info.builtin {
+                    crate::endpoints::Endpoint::builtin(
+                        dialect,
+                        None,
+                        crate::endpoints::SecretString::default(),
+                    )
+                } else {
+                    crate::endpoints::Endpoint::configured(
+                        info.name,
+                        dialect,
+                        None,
+                        crate::endpoints::SecretString::default(),
+                        String::new(),
+                        info.priority,
+                        crate::endpoints::ApiStyle::default(),
+                    )
+                };
+                Some(endpoint.with_models(info.models))
+            })
+            .collect();
+        let listed = self.config.endpoints.following(theirs);
+        self.send(Msg::DaemonEndpoints(listed.names()));
+        self.bench.set_endpoints(listed.clone());
+        self.models.listed = Some(listed);
+        self.run_until_listed();
+    }
+
+    /// Run what waited for the daemon's endpoints, in order.
+    fn run_until_listed(&mut self) {
+        for effect in std::mem::take(&mut self.models.until_listed) {
+            self.handle_effect(effect);
+        }
     }
 
     /// The daemon listed the helpers seated for this conversation now

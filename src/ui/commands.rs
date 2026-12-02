@@ -286,6 +286,13 @@ pub enum Command {
     /// `/mode [default|accept-edits|plan|auto]`: show (`None`) or set the
     /// permission mode.
     Mode(Option<PermissionMode>),
+    /// `/theme [--user] [name]`: open the theme picker, or set the theme.
+    Theme {
+        /// The theme to set (`None`: the picker).
+        name: Option<crate::ui::theme::ThemeName>,
+        /// Written to the user's own `tui.toml` (`--user`).
+        user: bool,
+    },
     /// `/model [id | refresh]`.
     Model(ModelCommand),
     /// `/help`.
@@ -650,7 +657,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         summary: "trust the project's MCP and config files as they are now",
         help: &[(
             "/trust",
-            "trust the project's .rkat/mcp.toml and .rkat/config.toml as\nthey are now (their MCP servers and hooks run from the next\nsession; rkat-tui --trust-project trusts them for one run\nwithout recording)",
+            "trust the project's .rkat/mcp.toml and .rkat/config.toml as\nthey are now (with mcp.project_files on, its .mcp.json,\n.cursor/mcp.json and .vscode/mcp.json too); their MCP servers\nand hooks run from the next session; rkat-tui --trust-project\ntrusts them for one run without recording",
         )],
         parse: |rest| arg_free(rest, Command::TrustProject),
     },
@@ -691,6 +698,23 @@ pub static COMMANDS: &[CommandSpec] = &[
             ),
         ],
         parse: parse_mode,
+    },
+    CommandSpec {
+        name: "theme",
+        aliases: &[],
+        usage: "[[--user] default | muted | light | colorblind | mono]",
+        summary: "pick or set the colour theme",
+        help: &[
+            (
+                "/theme",
+                "open a list of the themes, the current one marked: the\nhighlighted one previews as you move, Enter applies it, Esc\nkeeps the theme before",
+            ),
+            (
+                "/theme [--user] <name>",
+                "set it: default, muted (softer), light (light terminals),\ncolorblind (blue/orange for green/red) or mono (no colour);\nrecorded for this workspace, with --user in your own tui.toml",
+            ),
+        ],
+        parse: parse_theme,
     },
     CommandSpec {
         name: "auto",
@@ -1061,6 +1085,19 @@ fn parse_mode(rest: &str) -> Option<Command> {
         ([name], true) => PermissionMode::parse(name).map(|mode| Command::Set {
             changes: vec![("auto.mode".to_string(), Some(mode.name().to_string()))],
             user: true,
+        }),
+        _ => None,
+    }
+}
+
+/// `/theme [--user] [name]`.
+fn parse_theme(rest: &str) -> Option<Command> {
+    let (rest, user) = split_user(rest);
+    match words(&rest).as_slice() {
+        [] => Some(Command::Theme { name: None, user }),
+        [name] => crate::ui::theme::ThemeName::parse(name).map(|name| Command::Theme {
+            name: Some(name),
+            user,
         }),
         _ => None,
     }
@@ -1536,7 +1573,7 @@ mod tests {
         // alias left behind.
         assert!(super::spec("approve").is_none());
         assert!(!help_text().contains("/approve"), "{}", help_text());
-        assert_eq!(seen.len(), 38);
+        assert_eq!(seen.len(), 39);
         // `/help`'s "Commands:" rows come from the specs, in their order.
         let commands = HelpView::Commands.text();
         let mut at = 0;

@@ -307,6 +307,25 @@ impl Local {
         })
     }
 
+    /// `rkat/endpoints`: the endpoints this daemon has, in its order, with
+    /// what labels them; no key, no key's variable, no header.
+    pub(super) fn endpoint_list(&self) -> protocol::EndpointList {
+        protocol::EndpointList {
+            endpoints: self
+                .parts
+                .endpoints
+                .iter()
+                .map(|endpoint| protocol::EndpointInfo {
+                    name: endpoint.name.clone(),
+                    dialect: endpoint.dialect.as_str().to_string(),
+                    builtin: endpoint.is_builtin(),
+                    priority: endpoint.priority,
+                    models: endpoint.allowed_models().map(<[String]>::to_vec),
+                })
+                .collect(),
+        }
+    }
+
     /// `rkat/report`: the daemon's side of `/status` (`agent`: the caller's
     /// agent, whose watches it lists).
     pub(super) fn report(&self, agent: Option<&str>) -> Report {

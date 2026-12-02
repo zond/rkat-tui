@@ -1114,6 +1114,10 @@ mod tests {
             "sub/.gitmodules",
             ".vscode/tasks.json",
             ".idea/workspace.xml",
+            // Other tools' project MCP files (`mcp.project_files`).
+            ".mcp.json",
+            ".cursor/mcp.json",
+            ".vscode/mcp.json",
             "build.rs",
             "crates/x/build.rs",
             "AGENTS.md",

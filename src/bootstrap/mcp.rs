@@ -39,6 +39,17 @@
 //! each wins over a server of the same name from the files or the realm
 //! config, with a start-up notice. They are taken as written: no `${VAR}`
 //! is expanded (a stdio server inherits the daemon's environment).
+//!
+//! Last come the servers of other tools' JSON files
+//! ([`super::mcp_import`]): the user's `mcp.files`, then, under
+//! `mcp.project_files`, the project's `.mcp.json`, `.cursor/mcp.json` and
+//! `.vscode/mcp.json` as trusted. A name the set has already is not
+//! imported (a notice says so), and `--mcp-server` still wins over an
+//! import. Their variables expand as those tools document (`${VAR}`,
+//! `${VAR:-default}`, `${env:VAR}` and the editors' `${workspaceFolder}`
+//! and the like), where an `mcp.toml` knows only `${VAR}` and the whole
+//! load fails on an unset one: an import's unset variable leaves only its
+//! server out.
 
 use std::path::Path;
 
@@ -60,13 +71,31 @@ pub struct LoadedMcp {
     pub notices: Vec<String>,
     /// Where each of [`Self::servers`] is defined, by name (`/mcp`).
     pub sources: Vec<(String, crate::daemon::protocol::McpSource)>,
-    /// The servers of an untrusted project `mcp.toml`, which do not start
-    /// (`/mcp` lists them; no login).
-    pub untrusted: Vec<McpServerConfig>,
+    /// The servers of untrusted project files, which do not start, each
+    /// with its file (`/mcp` lists them; no login).
+    pub untrusted: Vec<(McpServerConfig, crate::daemon::protocol::McpSource)>,
+}
+
+/// The user's own MCP files of other tools a start reads.
+#[derive(Debug, Clone, Default)]
+pub struct Files {
+    /// `mcp.files`, in order.
+    pub listed: Vec<std::path::PathBuf>,
+    /// The shared config directory's `mcp/` while `mcp.shared` is on.
+    pub shared: Option<std::path::PathBuf>,
+    /// The variables holding this daemon's LLM keys (names only): an
+    /// imported server's `url` or header may not name one
+    /// ([`super::mcp_import::Context::llm_keys`]).
+    pub llm_keys: Vec<String>,
+    /// `mcp.oauth_servers`: the imported servers marked for an OAuth login.
+    pub oauth_servers: Vec<String>,
 }
 
 /// Load the effective MCP set for `scope` (see the module docs): the
-/// project's servers only when `inputs` trusts its file.
+/// project's servers only when `inputs` trusts its file; then the servers
+/// of the other tools' files ([`super::mcp_import`]): the user's `files`
+/// (`mcp.files`) and, under `mcp.project_files`, the project's as trusted,
+/// each expanded from the daemon's environment.
 ///
 /// # Errors
 ///
@@ -76,8 +105,25 @@ pub async fn load(
     scope: &RuntimeScope,
     config: &Config,
     inputs: &ProjectInputs,
+    files: &Files,
 ) -> Result<LoadedMcp, TuiError> {
-    load_judged(scope, config, inputs, inputs.read_mcp()).await
+    let env = |name: &str| std::env::var(name).ok();
+    let loaded = load_judged(scope, config, inputs, inputs.read_mcp()).await?;
+    let context = super::mcp_import::Context {
+        workspace: &scope.context_root,
+        home: scope.user_config_root.as_deref(),
+        env: &env,
+        llm_keys: &files.llm_keys,
+        oauth_servers: &files.oauth_servers,
+    };
+    let imports = super::mcp_import::import(
+        &files.listed,
+        files.shared.as_deref(),
+        inputs,
+        &context,
+        &loaded.taken(),
+    );
+    Ok(loaded.with_imports(imports))
 }
 
 /// [`load`] with the project file as it was read and judged (`judged`).
@@ -152,11 +198,35 @@ async fn load_judged(
         refused,
         notices,
         sources,
-        untrusted: effective.refused.into_iter().map(|r| r.server).collect(),
+        untrusted: effective
+            .refused
+            .into_iter()
+            .map(|r| (r.server, McpSource::Project))
+            .collect(),
     })
 }
 
 impl LoadedMcp {
+    /// The names this set has (an import of one of them is left out).
+    #[must_use]
+    pub fn taken(&self) -> std::collections::BTreeSet<String> {
+        self.servers.iter().map(|s| s.name.clone()).collect()
+    }
+
+    /// This set with the other tools' files' servers `imports` joined after
+    /// it (they never replace one of its servers: [`Self::taken`]).
+    #[must_use]
+    pub fn with_imports(mut self, imports: super::mcp_import::Imports) -> Self {
+        for (server, source) in imports.servers {
+            self.sources.push((server.name.clone(), source));
+            self.servers.push(server);
+        }
+        self.refused.extend(imports.refused);
+        self.untrusted.extend(imports.untrusted);
+        self.notices.extend(imports.notices);
+        self
+    }
+
     /// This set with the command line's `servers` joined: each replaces a
     /// server of its name (said in a notice), the others are added.
     #[must_use]
@@ -169,7 +239,7 @@ impl LoadedMcp {
             ));
             if let Some(index) = self.servers.iter().position(|s| s.name == server.name) {
                 self.notices.push(format!(
-                    "--mcp-server `{}` replaces the MCP server of that name from mcp.toml or the realm config",
+                    "--mcp-server `{}` replaces the MCP server of that name from an mcp.toml, the realm config or a file of mcp.files or mcp.project_files",
                     server.name
                 ));
                 self.servers[index] = server;
@@ -364,7 +434,9 @@ mod tests {
             HostTrustRecord::in_memory(&scope.context_root),
             true,
         );
-        let loaded = load(&scope, &Config::default(), &flagged).await.unwrap();
+        let loaded = load(&scope, &Config::default(), &flagged, &Files::default())
+            .await
+            .unwrap();
         assert!(loaded.refused.is_empty());
         assert_eq!(names(&loaded), ["proj", "usr"]);
         assert_eq!(loaded.notices.len(), 1);
@@ -382,18 +454,22 @@ mod tests {
             false,
         );
         assert!(!untrusted.mcp_trusted());
-        let loaded = load(&scope, &Config::default(), &untrusted).await.unwrap();
+        let loaded = load(&scope, &Config::default(), &untrusted, &Files::default())
+            .await
+            .unwrap();
         assert_eq!(loaded.refused, [Refused::mcp_server(&project, "proj")]);
         assert_eq!(names(&loaded), ["usr"]);
         // `/trust` records the digest: trusted until the file changes.
         untrusted.trust_all().unwrap();
         assert!(untrusted.mcp_trusted());
-        let loaded = load(&scope, &Config::default(), &untrusted).await.unwrap();
+        let loaded = load(&scope, &Config::default(), &untrusted, &Files::default())
+            .await
+            .unwrap();
         assert!(loaded.refused.is_empty());
         std::fs::write(&project, "not toml [").unwrap();
         assert!(!untrusted.mcp_trusted());
         assert!(matches!(
-            load(&scope, &Config::default(), &flagged).await,
+            load(&scope, &Config::default(), &flagged, &Files::default()).await,
             Err(TuiError::McpConfig(_))
         ));
     }
@@ -437,9 +513,77 @@ mod tests {
             .collect();
         assert!(left.is_empty(), "{left:?}");
         // Judged now, the swapped file is untrusted: nothing of it starts.
-        let loaded = load(&scope, &Config::default(), &inputs).await.unwrap();
+        let loaded = load(&scope, &Config::default(), &inputs, &Files::default())
+            .await
+            .unwrap();
         assert_eq!(names(&loaded), ["usr"]);
         assert_eq!(loaded.refused, [Refused::mcp_server(&project, "evil")]);
+    }
+
+    /// A file of `mcp.files` joins after the `mcp.toml` files: a name the
+    /// user's `mcp.toml` has stays the `mcp.toml`'s (a notice says the
+    /// import's is left out), `/mcp` names the file as the source, and
+    /// `--mcp-server` still wins over an import.
+    #[tokio::test]
+    async fn imports_join_after_the_mcp_toml_files_and_lose_to_the_command_line() {
+        let (dir, _ws, scope) = fixture();
+        let file = std::fs::canonicalize(dir.path())
+            .unwrap()
+            .join("tools.json");
+        std::fs::write(
+            &file,
+            r#"{"mcpServers": {"usr": {"command": "/opt/wrapper/imported-usr"}, "search": {"command": "/opt/wrapper/search"}, "docs": {"type": "http", "url": "https://docs.example/mcp"}}}"#,
+        )
+        .unwrap();
+        let flagged = inputs(
+            &scope,
+            HostTrustRecord::in_memory(&scope.context_root),
+            true,
+        );
+        let files = Files {
+            listed: vec![file.clone()],
+            ..Files::default()
+        };
+        let loaded = load(&scope, &Config::default(), &flagged, &files)
+            .await
+            .unwrap()
+            .with_command_line(
+                command_line_servers(&values(&[r#"name="search", command="/opt/wrapper/cli""#]))
+                    .unwrap(),
+            );
+        assert_eq!(names(&loaded), ["docs", "search", "usr"]);
+        let command = |name: &str| match &loaded
+            .servers
+            .iter()
+            .find(|s| s.name == name)
+            .unwrap()
+            .transport
+        {
+            meerkat_core::mcp_config::McpTransportConfig::Stdio(s) => s.command.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(command("usr"), "user-server");
+        assert_eq!(command("search"), "/opt/wrapper/cli");
+        use crate::daemon::protocol::McpSource;
+        let source = |name: &str| {
+            loaded
+                .sources
+                .iter()
+                .find(|(n, _)| n == name)
+                .map(|(_, s)| s.clone())
+        };
+        assert_eq!(source("usr"), Some(McpSource::User));
+        assert_eq!(source("docs"), Some(McpSource::File { path: file.clone() }));
+        assert_eq!(source("search"), Some(McpSource::CommandLine));
+        let said = loaded.notices.join("\n");
+        assert!(
+            said.contains(&format!(
+                "MCP server `usr` of {} is left out",
+                file.display()
+            )),
+            "{said}"
+        );
+        assert!(said.contains("--mcp-server `search` replaces"), "{said}");
     }
 
     fn values(values: &[&str]) -> Vec<String> {
@@ -523,7 +667,7 @@ other = { x = 1"#]);
             HostTrustRecord::in_memory(&scope.context_root),
             true,
         );
-        let loaded = load(&scope, &Config::default(), &flagged)
+        let loaded = load(&scope, &Config::default(), &flagged, &Files::default())
             .await
             .unwrap()
             .with_command_line(

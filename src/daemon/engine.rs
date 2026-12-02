@@ -446,6 +446,9 @@ pub fn compose(
     // in turn. Clients see the helpers' events on the mobs' own streams.
     let (spawning, spawning_rx) = mpsc::unbounded_channel();
     let profiles = Arc::new(crate::mobs::profiles::MobProfiles::default());
+    // The imported MCP servers `/mcp login` marks while the daemon runs:
+    // the sessions built from then on carry them marked.
+    let mcp_marks = Arc::new(super::mcp_auth::McpMarks::default());
     let customizer = HelperCustomizer::new(
         Arc::clone(&registry),
         Arc::clone(&approval.engine),
@@ -460,6 +463,7 @@ pub fn compose(
     .with_instruction_files(Arc::clone(&instruction_files))
     .with_web_search(web_search.clone())
     .with_profiles(Arc::clone(&profiles))
+    .with_mcp_marks(Arc::clone(&mcp_marks))
     .with_realm_config(realm_config.path().to_path_buf())
     .with_helper_persona(
         super::instructions::helper_sections(memory)
@@ -547,6 +551,7 @@ pub fn compose(
         mcp_untrusted,
         adapters,
         Arc::clone(&decisions),
+        mcp_marks,
     ));
     let diffs_task = Decisions::forward_diffs(&decisions, diff_rx);
     let ledger = ledger(&decisions, &realm_root, summaries);

@@ -70,6 +70,39 @@ pub fn resolve_builtin(
     })
 }
 
+/// The environment variables the built-in provider endpoints read their
+/// keys from, as the engine's connection resolution names them (the
+/// synthetic environment default of each provider and the variables of
+/// `realm`'s bindings for it), each also as `RKAT_<name>`: names, never
+/// values. What an MCP server's URL or header may not name
+/// ([`super::mcp_import`]).
+#[must_use]
+pub fn builtin_key_variables(config: &Config, realm: Option<&RealmId>) -> Vec<String> {
+    let mut names = Vec::new();
+    for provider in [Provider::Anthropic, Provider::OpenAI, Provider::Gemini] {
+        for chain in [None, realm] {
+            let Ok(target) =
+                resolve_auth_binding_or_default_for_provider(config, provider, None, chain, true)
+            else {
+                continue;
+            };
+            if let CredentialSourceSpec::Env { env, fallback } = &target.auth_profile.source {
+                for name in std::iter::once(env).chain(fallback) {
+                    let prefixed = if name.starts_with("RKAT_") {
+                        None
+                    } else {
+                        Some(format!("RKAT_{name}"))
+                    };
+                    names.extend(std::iter::once(name.clone()).chain(prefixed));
+                }
+            }
+        }
+    }
+    names.sort();
+    names.dedup();
+    names
+}
+
 /// `RKAT_<name>`, else `<name>`, ignoring blank values.
 fn env_value(env: &dyn Fn(&str) -> Option<String>, name: &str) -> Option<String> {
     let prefixed = (!name.starts_with("RKAT_")).then(|| format!("RKAT_{name}"));
@@ -123,5 +156,22 @@ mod tests {
             Some("g-key")
         );
         assert!(resolve_builtin(&config, Provider::Anthropic, None, &|_| None).is_none());
+    }
+
+    /// The variables the built-ins read their keys from, as the engine
+    /// names them, each with its `RKAT_` form.
+    #[test]
+    fn the_builtin_key_variables_are_the_engines() {
+        let names = builtin_key_variables(&Config::default(), None);
+        for name in [
+            "ANTHROPIC_API_KEY",
+            "OPENAI_API_KEY",
+            "GEMINI_API_KEY",
+            "GOOGLE_API_KEY",
+            "RKAT_OPENAI_API_KEY",
+            "RKAT_GOOGLE_API_KEY",
+        ] {
+            assert!(names.iter().any(|n| n == name), "{name} in {names:?}");
+        }
     }
 }

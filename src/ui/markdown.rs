@@ -7,24 +7,32 @@
 //! output and tolerates partial input (unclosed fences, emphasis, tables).
 
 use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
+use super::theme::Theme;
 
 /// Number of spaces a tab expands to.
 const TAB_WIDTH: usize = 4;
 
-/// Markdown element styles. Kept as constants/functions so a theme can replace them later.
+/// Markdown element styles: the plain ones as constants, the coloured
+/// ones from a [`Theme`]'s roles.
 pub mod style {
-    use super::{Color, HeadingLevel, Modifier, Style};
+    use super::{HeadingLevel, Modifier, Style, Theme};
 
     /// Plain paragraph text.
     pub const TEXT: Style = Style::new();
-    pub const H1: Style = Style::new()
-        .fg(Color::Magenta)
-        .add_modifier(Modifier::BOLD)
-        .add_modifier(Modifier::UNDERLINED);
-    pub const H2: Style = Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD);
+    /// `#` headings.
+    pub const fn h1(t: &Theme) -> Style {
+        t.agent
+            .add_modifier(Modifier::BOLD)
+            .add_modifier(Modifier::UNDERLINED)
+    }
+    /// `##` headings.
+    pub const fn h2(t: &Theme) -> Style {
+        t.accent.add_modifier(Modifier::BOLD)
+    }
     /// Level 3+ headings.
     pub const H3: Style = Style::new().add_modifier(Modifier::BOLD);
     /// `*emphasis*`.
@@ -33,35 +41,40 @@ pub mod style {
     pub const STRONG: Style = Style::new().add_modifier(Modifier::BOLD);
     /// `~~strikethrough~~`.
     pub const STRIKETHROUGH: Style = Style::new().add_modifier(Modifier::CROSSED_OUT);
-    /// `` `inline code` ``.
-    pub const INLINE_CODE: Style = Style::new().fg(Color::Yellow);
-    /// Code block contents.
-    pub const CODE_BLOCK: Style = Style::new().fg(Color::LightYellow);
-    /// Code block left gutter.
-    pub const CODE_GUTTER: Style = Style::new().fg(Color::DarkGray).add_modifier(Modifier::DIM);
+    /// Code block left gutter, the block-quote `│` bar and a rule.
+    pub const fn faint(t: &Theme) -> Style {
+        t.faint.add_modifier(Modifier::DIM)
+    }
     /// Text inside a block quote (patched over the inline style).
     pub const QUOTE: Style = Style::new().add_modifier(Modifier::DIM);
-    /// Block-quote `│` bar.
-    pub const QUOTE_BAR: Style = Style::new().fg(Color::DarkGray).add_modifier(Modifier::DIM);
     /// Link text.
-    pub const LINK: Style = Style::new()
-        .fg(Color::Blue)
-        .add_modifier(Modifier::UNDERLINED);
+    pub const fn link(t: &Theme) -> Style {
+        t.link.add_modifier(Modifier::UNDERLINED)
+    }
     /// The ` (url)` suffix after link text.
     pub const LINK_URL: Style = Style::new().add_modifier(Modifier::DIM);
-    /// List bullets and numbers.
-    pub const LIST_MARKER: Style = Style::new().fg(Color::Cyan);
-    pub const RULE: Style = Style::new().fg(Color::DarkGray).add_modifier(Modifier::DIM);
     /// Table header row.
     pub const TABLE_HEADER: Style = Style::new().add_modifier(Modifier::BOLD);
     /// Table header separator.
     pub const TABLE_SEPARATOR: Style = Style::new().add_modifier(Modifier::DIM);
 
+    /// The default theme's styles, as the tests compare them.
+    #[cfg(test)]
+    pub const H1: Style = h1(&crate::ui::theme::DEFAULT);
+    #[cfg(test)]
+    pub const H2: Style = h2(&crate::ui::theme::DEFAULT);
+    #[cfg(test)]
+    pub const INLINE_CODE: Style = crate::ui::theme::DEFAULT.code;
+    #[cfg(test)]
+    pub const CODE_BLOCK: Style = crate::ui::theme::DEFAULT.code_block;
+    #[cfg(test)]
+    pub const LINK: Style = link(&crate::ui::theme::DEFAULT);
+
     /// Style for a heading of `level`.
-    pub const fn heading(level: HeadingLevel) -> Style {
+    pub const fn heading(level: HeadingLevel, t: &Theme) -> Style {
         match level {
-            HeadingLevel::H1 => H1,
-            HeadingLevel::H2 => H2,
+            HeadingLevel::H1 => h1(t),
+            HeadingLevel::H2 => h2(t),
             _ => H3,
         }
     }
@@ -83,13 +96,20 @@ const TABLE_SEP: &str = " │ ";
 /// Code blocks are never wrapped; over-long lines are clipped by ratatui. Partial
 /// markdown (as seen while streaming) renders as well as it parses and never fails.
 /// Always returns at least one line.
-pub fn render_markdown(md: &str, width: u16) -> Vec<Line<'static>> {
+/// The colours are theme `t`'s.
+pub fn render_markdown_in(md: &str, width: u16, t: &Theme) -> Vec<Line<'static>> {
     let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
-    let mut r = Renderer::new(usize::from(width));
+    let mut r = Renderer::new(usize::from(width), *t);
     for event in Parser::new_ext(md, opts) {
         r.event(event);
     }
     r.finish()
+}
+
+/// [`render_markdown_in`] in the default theme.
+#[cfg(test)]
+pub fn render_markdown(md: &str, width: u16) -> Vec<Line<'static>> {
+    render_markdown_in(md, width, &super::theme::DEFAULT)
 }
 
 /// A styled fragment of one word.
@@ -140,11 +160,14 @@ struct Renderer {
     /// Emit a blank separator line before the next output line, with the prefix
     /// of the first `n` containers.
     pending_blank: Option<usize>,
+    /// The colours.
+    theme: Theme,
 }
 
 impl Renderer {
-    fn new(width: usize) -> Self {
+    fn new(width: usize, theme: Theme) -> Self {
         Self {
+            theme,
             width,
             out: Vec::new(),
             containers: Vec::new(),
@@ -195,7 +218,10 @@ impl Renderer {
             Event::Rule => {
                 self.flush_inline();
                 let avail = self.avail();
-                self.emit_line(vec![Span::styled("─".repeat(avail), style::RULE)]);
+                self.emit_line(vec![Span::styled(
+                    "─".repeat(avail),
+                    style::faint(&self.theme),
+                )]);
                 self.mark_blank();
             }
             Event::TaskListMarker(done) => self.text(if done { "[x] " } else { "[ ] " }),
@@ -207,7 +233,7 @@ impl Renderer {
             Tag::Paragraph | Tag::HtmlBlock => self.flush_inline(),
             Tag::Heading { level, .. } => {
                 self.flush_inline();
-                self.inline.push(style::heading(level));
+                self.inline.push(style::heading(level, &self.theme));
             }
             Tag::BlockQuote(_) => {
                 self.flush_inline();
@@ -267,7 +293,7 @@ impl Renderer {
             Tag::Strong => self.inline.push(style::STRONG),
             Tag::Strikethrough => self.inline.push(style::STRIKETHROUGH),
             Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. } => {
-                self.inline.push(style::LINK);
+                self.inline.push(style::link(&self.theme));
                 let start = self.toks.len();
                 self.links.push((dest_url.into_string(), start));
             }
@@ -398,7 +424,7 @@ impl Renderer {
             cell.push_str(code);
             return;
         }
-        let st = self.current_style().patch(style::INLINE_CODE);
+        let st = self.current_style().patch(self.theme.code);
         // Spaces inside a code span do not break lines.
         for ch in code.chars() {
             self.push_char(ch, st);
@@ -480,8 +506,8 @@ impl Renderer {
         for raw in body.split('\n') {
             let clean = sanitize(raw);
             self.emit_line(vec![
-                Span::styled(CODE_GUTTER, style::CODE_GUTTER),
-                Span::styled(clean, style::CODE_BLOCK),
+                Span::styled(CODE_GUTTER, style::faint(&self.theme)),
+                Span::styled(clean, self.theme.code_block),
             ]);
         }
     }
@@ -664,7 +690,7 @@ impl Renderer {
                     if !pad.is_empty() {
                         spans.push(Span::raw(std::mem::take(&mut pad)));
                     }
-                    spans.push(Span::styled(QUOTE_BAR, style::QUOTE_BAR));
+                    spans.push(Span::styled(QUOTE_BAR, style::faint(&self.theme)));
                 }
                 Container::List { .. } => {}
                 Container::Item {
@@ -677,7 +703,7 @@ impl Renderer {
                         if !pad.is_empty() {
                             spans.push(Span::raw(std::mem::take(&mut pad)));
                         }
-                        let mut st = style::LIST_MARKER;
+                        let mut st = self.theme.accent;
                         if quote {
                             st = st.patch(style::QUOTE);
                         }

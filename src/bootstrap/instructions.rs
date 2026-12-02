@@ -446,6 +446,7 @@ mod tests {
         let global = GlobalDirs {
             config: base.join("config"),
             cache: base.join("cache"),
+            shared: None,
         };
         write(&global.agents_md(), "global rules\n");
         Tree {

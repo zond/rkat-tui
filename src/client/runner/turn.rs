@@ -59,6 +59,14 @@ pub(super) struct Models {
     /// until it is answered (a `/model` that waited for a turn's end goes
     /// before the message typed after it).
     pub(super) switching: bool,
+    /// The endpoints the daemon has (`rkat/endpoints`, read at every
+    /// attach), as this client lists them: its own of a name where it has
+    /// one, else keyless ([`crate::endpoints::EndpointRegistry::following`]).
+    /// `None` until the daemon answered: this process's own meanwhile.
+    pub(super) listed: Option<crate::endpoints::EndpointRegistry>,
+    /// `/model`, `/auto model` and their pickers asked for before the
+    /// daemon answered which endpoints it has: run once it did.
+    pub(super) until_listed: Vec<crate::ui::Effect>,
 }
 
 impl Runner {
@@ -1205,7 +1213,7 @@ impl Runner {
     pub(super) fn set_model(&mut self, reference: &str) {
         match model_switch(
             reference,
-            &self.config.endpoints,
+            self.endpoints(),
             self.bench.models(),
             self.models
                 .shown

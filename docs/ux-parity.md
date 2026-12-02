@@ -66,7 +66,7 @@ official tables name, then niche features.
 | 49 | Markdown rendering | yes | yes; wide tables wrap their cells instead of being cut off | same |
 | 50 | Spinner / elapsed / status | spinner + status | a spinner while the agent works; after 20 s of silence a yellow pulse, and the status bar says what is waited for ([Working or waiting](manual.md#working-or-waiting)) | differs (tells activity from silence) |
 | 51 | Close dialogs | `Esc` | `Esc` (and `q` in lists); a list stays open after an action ([List dialogs](manual.md#list-dialogs)) | differs (lists stay open) |
-| 52 | `/mcp` | `/mcp`: list, reconnect, enable, disable | none; `/trust` trusts the project's `.rkat/mcp.toml` | missing |
+| 52 | `/mcp` | `/mcp`: list, reconnect, enable, disable; servers from `~/.claude.json` and the project's `.mcp.json` | `/mcp` lists the servers, their source and login state, `/mcp login`/`logout`; `/trust` trusts the project's `.rkat/mcp.toml`; `mcp.files` reads `~/.claude.json` and other tools' files, `mcp.project_files` the project's `.mcp.json`, `.cursor/mcp.json` and `.vscode/mcp.json` while trusted | partial (no reconnect, enable or disable) |
 | 53 | `/status` | `/status`: version, model, account | `/status`: version, model, session, workspace, confinement, mode, classifier, trust | same |
 | 54 | `/config` | `/config [key=value]` | `/settings` lists every setting to edit; `/set` and `/unset` change one ([Settings](manual.md#settings)) | same |
 | 55 | `/export` | `/export [file]` | `/export [file]` | same |
@@ -87,6 +87,7 @@ official tables name, then niche features.
 | 70 | Commands during a turn | slash commands typed while the agent works are queued with the messages | `/model`, `/clear`, `/resume`, `/init`, `/agents <name>` and `/rehome <ref>` wait for the turn's end, in order with the messages ([Commands during a turn](manual.md#commands-during-a-turn)) | same |
 | 71 | List dialogs' confirm step | a question with yes/no choices | a question naming what happens; only `y`, `n` or `Esc` answer it | same |
 | 72 | The user's message in the transcript | on a light grey background, so it stands out when scrolling | `› ` and the message on a grey band across the width | same |
+| 73 | Colour theme | `/theme`: a list of dark and light themes, colour-blind-friendly and ANSI-only variants, previewed as you move | `/theme [[--user] <name>]`: `default`, `muted`, `light`, `colorblind`, `mono`, previewed as you move; `NO_COLOR` without a choice is `mono` ([Themes](manual.md#themes)) | differs (other themes; one light theme) |
 
 rkat-tui has these with no CC counterpart:
 

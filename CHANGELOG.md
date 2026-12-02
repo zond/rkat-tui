@@ -2,6 +2,79 @@
 
 ## [Unreleased]
 
+### Added
+
+- MCP servers from other coding tools' JSON files. `mcp.files` (your
+  own `tui.toml`, the workspace's or `--set`; a list of absolute paths,
+  for example `["~/.claude.json"]`) reads each file's `mcpServers` or
+  `servers` object, and in a file shaped like `~/.claude.json` this
+  workspace's `projects` entry too; nothing else of the file is read.
+  `mcp.project_files = true` reads the project's `.mcp.json`,
+  `.cursor/mcp.json` and `.vscode/mcp.json`, each only while you trust
+  it as it is (`/trust` shows what it would run; `--trust-project` for
+  one run). Variables expand as those tools document (`${VAR}`,
+  `${VAR:-default}`, `${env:VAR}`, `${workspaceFolder}` and the like); a
+  server whose variable is not set, or that needs what rkat-tui does not
+  do (a `ws` server, a `headersHelper`, an `envFile`, OAuth client
+  settings, an `${input:…}` prompt), is left out with a notice. Your
+  `mcp.toml` files, the realm config and `--mcp-server` win a name they
+  share; `/mcp` names each imported server's file.
+- Two shared locations are read by default, under `$XDG_CONFIG_HOME`
+  (when set to an absolute path, else `~/.config`): every `*.json` file
+  in its `mcp/`, as entries of `mcp.files` after them, and its
+  `agents/skills/` as one more of your skill directories after
+  `skills.directories`. A missing directory is not mentioned;
+  `mcp.shared = false` and `skills.shared = false` (your own `tui.toml`
+  or `--set`) turn them off.
+- A file-tool write to `.mcp.json`, `.cursor/mcp.json` or
+  `.vscode/mcp.json` is asked as "MCP configuration" (they were already
+  protected).
+- Colour themes. `/theme` lists them and previews the highlighted one on
+  the whole screen as you move (Enter applies it, Esc keeps the one
+  before); `/theme <name>` sets one, `/theme --user <name>` in your own
+  `tui.toml`. `default` is the colours as before, `muted` the same hues
+  softer, `light` for a light terminal, `colorblind` blue and orange
+  where the default has green and red, `mono` no colour at all. The
+  setting is `ui.theme` (your `tui.toml`, the workspace's, `--set`, a
+  project's `.rkat/tui.toml` as every `[ui]` setting); a change applies
+  at once, to what is drawn already too, in every attached client. With
+  `NO_COLOR` set and no theme chosen, the theme is `mono`.
+- `/theme`'s, `/model`'s and `/auto model`'s argument completes: a
+  theme's name, an endpoint of the daemon's (`gateway:`).
+- `/mcp login` works on an HTTP or SSE server imported from another
+  tool's file, whose format has no place for the OAuth mark: the name
+  goes into the new `mcp.oauth_servers` (your own `tui.toml` for a file
+  of yours, the workspace's for a project's, after you confirmed its
+  URL), the daemon holds the server marked from then on, and the login
+  runs, all without a restart. `mcp.oauth_servers` (your `tui.toml`, the
+  workspace's or `--set`, never a project's) marks the servers it names
+  at every start; a server not listed connects without a login.
+
+### Changed
+
+- The retry notice counts attempts with the original call: the first
+  retry reads `⟳ attempt 2/4: <why> (<delay>ms)`, where it read `⟳ retry
+  1/3`.
+- `/model` and `/auto model` list only the endpoints the daemon has (it
+  says which at every attach), where they listed the three built-in
+  endpoints whatever the daemon had, each with "model listing needs an
+  API key the TUI can read". An endpoint the daemon has and this client
+  holds no key for still shows, with that line; one only this client
+  could reach does not. A bare model id resolves among the daemon's.
+- `/trust` shows, for an HTTP MCP server, the names of the headers it
+  sends and the `${…}` variables its URL and headers read (never a
+  header's value), and for a stdio server the variables its environment
+  reads.
+
+### Fixed
+
+- An imported MCP server's URL or header that names any LLM key the
+  daemon reads (`OPENAI_API_KEY`, `GEMINI_API_KEY`, `GOOGLE_API_KEY`,
+  each also as `RKAT_<name>`, or a configured endpoint's `api_key_env`)
+  leaves the server out with a notice, as Anthropic's keys already did:
+  rkat-tui never sends an LLM key to an MCP server. A stdio server may
+  still name one.
+
 ## [0.1.11] - 2026-11-30
 
 ### Added

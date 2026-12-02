@@ -35,7 +35,7 @@ refused.
 | `notes/<slug>.md` | Markdown, one user-scope note each (`memory::NoteStore`) | daemon (`note_save`, `note_forget`), the user | user data |
 | `notes/MEMORY.md` | Markdown index of the notes | daemon, atomic | nothing (rebuilt on every note write) |
 | `history` | text, one escaped prompt per line, at most 1000 (`ui::history`) | client: appends (0600), rewrites atomically | prompt history |
-| `trust/<key>.toml` | TOML, `bootstrap::trust::RecordFile { workspace, files: path → sha256 }` (the key `.claude/skills`, unreleased, holds the digest of that directory's skills as `/trust` showed them, `bootstrap::skills::mirror::digest`); `<key>` = first 32 hex digits of the SHA-256 of the SHA-256 digest of `realm\0<id>` | daemon (`/trust`), atomic Private | project trust (`/trust` again) |
+| `trust/<key>.toml` | TOML, `bootstrap::trust::RecordFile { workspace, files: path → sha256 }` (the key `.claude/skills`, unreleased, holds the digest of that directory's skills as `/trust` showed them, `bootstrap::skills::mirror::digest`; the keys `.mcp.json`, `.cursor/mcp.json` and `.vscode/mcp.json`, unreleased, hold those files' SHA-256 as any project input under `mcp.project_files`, `bootstrap::mcp_import`: new entries of the same `files` map, so a record of an older build opens unchanged); `<key>` = first 32 hex digits of the SHA-256 of the SHA-256 digest of `realm\0<id>` | daemon (`/trust`), atomic Private | project trust (`/trust` again) |
 | `workspaces/` | one realm per workspace (below) | both | everything below |
 | `workspaces/.lock` | empty file, exclusive `flock` while realms are created or re-homed | both | nothing |
 
@@ -138,6 +138,8 @@ that reaches the directory.
 rkat-tui reads, never writes on its own: `.rkat/tui.toml` (the project
 layer: deny rules and `[auto]` only), `.rkat/mcp.toml` and
 `.rkat/config.toml` (run only when their digest is in the trust record),
+under `mcp.project_files` the other tools' `.mcp.json`,
+`.cursor/mcp.json` and `.vscode/mcp.json` (likewise),
 `AGENTS.md` / `.rkat/AGENTS.md` up the tree and `AGENTS.local.md`, and
 `.git/config` (the remote recorded in the manifest). `/remember` appends a
 line to the workspace's `AGENTS.md` (user data). A `.rkat/tui/` directory

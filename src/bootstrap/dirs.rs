@@ -23,6 +23,13 @@
 //! 4. `<platform cache dir>/rkat-tui` (`~/.cache` on Linux, `~/Library/Caches`
 //!    on macOS)
 //! 5. `<config>/cache` when no cache directory resolves
+//!
+//! The config directory other tools share ([`GlobalDirs::shared`]), whose
+//! `mcp/` and `agents/skills/` rkat-tui reads by default:
+//!
+//! 1. `<--user-config-root>/.config` (the environment is not consulted)
+//! 2. `$XDG_CONFIG_HOME` when set, non-empty and absolute
+//! 3. `<home>/.config`
 
 use std::path::{Path, PathBuf};
 
@@ -39,6 +46,11 @@ pub struct GlobalDirs {
     pub config: PathBuf,
     /// The user cache directory (re-creatable data).
     pub cache: PathBuf,
+    /// The config directory other tools share
+    /// ([`shared_config_dir_with`]): rkat-tui reads its `mcp/` and
+    /// `agents/skills/` by default, never writes it. `None` when nothing
+    /// resolves.
+    pub shared: Option<PathBuf>,
 }
 
 /// `<root>/.rkat/tui`.
@@ -69,6 +81,9 @@ impl GlobalDirs {
         ) {
             resolved.cache = cache;
         }
+        let xdg_config = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
+        resolved.shared =
+            shared_config_dir_with(user_config_root, xdg_config.as_deref(), home.as_deref());
         Some(resolved)
     }
 
@@ -84,7 +99,28 @@ impl GlobalDirs {
             None => default_config_dir(user_config_root.or(home)?),
         };
         let cache = config.join("cache");
-        Some(Self { config, cache })
+        let shared = shared_config_dir_with(user_config_root, None, home);
+        Some(Self {
+            config,
+            cache,
+            shared,
+        })
+    }
+
+    /// The shared MCP directory, `<shared>/mcp`: every `*.json` file in it
+    /// is read as an `mcp.files` entry (`mcp.shared`).
+    #[must_use]
+    pub fn shared_mcp_dir(&self) -> Option<PathBuf> {
+        self.shared.as_ref().map(|dir| dir.join("mcp"))
+    }
+
+    /// The shared skills directory, `<shared>/agents/skills`: read as one
+    /// more of the user's skill directories (`skills.shared`).
+    #[must_use]
+    pub fn shared_skills_dir(&self) -> Option<PathBuf> {
+        self.shared
+            .as_ref()
+            .map(|dir| dir.join("agents").join("skills"))
     }
 
     /// Global approval rules file (`tui.toml`).
@@ -152,10 +188,64 @@ pub fn cache_dir_with(
     }
 }
 
+/// The config directory other tools share (see the module docs), `None`
+/// when nothing resolves: `<user_config_root>/.config` under
+/// `--user-config-root` (the environment is not consulted, as for the
+/// cache), else `$XDG_CONFIG_HOME` when it is set, non-empty and absolute
+/// (the XDG Base Directory rule: a relative one is ignored), else
+/// `<home>/.config`.
+#[must_use]
+pub fn shared_config_dir_with(
+    user_config_root: Option<&Path>,
+    xdg_config_home: Option<&Path>,
+    home: Option<&Path>,
+) -> Option<PathBuf> {
+    if let Some(root) = user_config_root {
+        Some(root.join(".config"))
+    } else if let Some(xdg) = xdg_config_home.filter(|p| p.is_absolute()) {
+        Some(xdg.to_path_buf())
+    } else {
+        home.map(|home| home.join(".config"))
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// The shared config directory: the root flag's `.config` whatever the
+    /// environment says, else an absolute `$XDG_CONFIG_HOME`, else the
+    /// home's `.config` (an empty or relative variable is ignored).
+    #[test]
+    fn the_shared_config_dir_follows_the_root_flag_then_xdg_then_home() {
+        let shared = |root: Option<&str>, xdg: Option<&str>, home: Option<&str>| {
+            shared_config_dir_with(root.map(p), xdg.map(p), home.map(p))
+        };
+        assert_eq!(
+            shared(Some("/r"), Some("/x"), Some("/h")),
+            Some(PathBuf::from("/r/.config"))
+        );
+        assert_eq!(
+            shared(None, Some("/x"), Some("/h")),
+            Some(PathBuf::from("/x"))
+        );
+        for ignored in ["", "relative/config"] {
+            assert_eq!(
+                shared(None, Some(ignored), Some("/h")),
+                Some(PathBuf::from("/h/.config")),
+                "{ignored:?}"
+            );
+        }
+        assert_eq!(shared(None, None, None), None);
+        // `resolve_with` never reads the environment.
+        let dirs = GlobalDirs::resolve_with(Some(p("/f")), Some(p("/r")), Some(p("/h"))).unwrap();
+        assert_eq!(dirs.shared_mcp_dir(), Some(PathBuf::from("/r/.config/mcp")));
+        assert_eq!(
+            dirs.shared_skills_dir(),
+            Some(PathBuf::from("/r/.config/agents/skills"))
+        );
+    }
 
     fn p(s: &str) -> &Path {
         Path::new(s)
@@ -213,7 +303,9 @@ mod tests {
         let dirs = GlobalDirs {
             config: PathBuf::from("/c"),
             cache: PathBuf::from("/k"),
+            shared: None,
         };
+        assert_eq!(dirs.shared_mcp_dir(), None);
         assert_eq!(dirs.rules_file(), PathBuf::from("/c/tui.toml"));
         assert_eq!(dirs.agents_md(), PathBuf::from("/c/AGENTS.md"));
         assert_eq!(dirs.system_md(), PathBuf::from("/c/SYSTEM.md"));

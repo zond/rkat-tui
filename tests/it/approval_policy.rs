@@ -138,6 +138,8 @@ fn protected_path_edit_asks_the_user() {
         (".envrc", false),
         (".cargo/config.toml", false),
         (".mcp.json", false),
+        (".cursor/mcp.json", false),
+        (".vscode/mcp.json", false),
     ] {
         let decision = h.decide(
             "edit_file",

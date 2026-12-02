@@ -142,6 +142,52 @@ async fn set_writes_either_file_keeps_the_rest_and_applies_at_once() {
     daemon.stop().await;
 }
 
+/// `/theme muted` as the UI sends it: it is in force at once, written to
+/// the workspace's file, pushed to every attached client, and a client
+/// started afterwards draws in it (its layers give it before it attaches).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_theme_set_with_theme_persists_across_a_client_restart() {
+    use rkat_tui::ui::theme::{self, ThemeName};
+    use rkat_tui::ui::{App, StatusInfo};
+    let ws = Workspace::new();
+    let llm = ScriptedLlmClient::new(vec![]);
+    let mut rig = Attached::start(&ws.root, &llm).await;
+    let mut other = rig::Client::attach(&ws.root).await;
+    let mut app = App::new(StatusInfo::default());
+    for c in "/theme muted".chars() {
+        app.update(Msg::Key(ratatui::crossterm::event::KeyEvent::from(
+            ratatui::crossterm::event::KeyCode::Char(c),
+        )));
+    }
+    let fx = app.update(Msg::Key(ratatui::crossterm::event::KeyEvent::from(
+        ratatui::crossterm::event::KeyCode::Enter,
+    )));
+    assert_eq!(app.theme(), &theme::MUTED, "in force at once");
+    for effect in fx {
+        rig.send(effect);
+    }
+    rig.saw(|msg| {
+        matches!(msg, Msg::Notice { text, .. } if text.starts_with("ui.theme = muted: written to this workspace's tui.toml"))
+    })
+    .await;
+    other
+        .saw(|msg| matches!(msg, Msg::Setting { key, value } if key == "ui.theme" && value.as_deref() == Some("muted")))
+        .await;
+    other.quit().await;
+    rig.quit().await;
+    // A client started afterwards.
+    let config = rkat_tui::client::configure(
+        &common::args_for(&ws.root),
+        rkat_tui::cli::AttachTarget::Existing,
+    )
+    .await
+    .unwrap();
+    let setup = rkat_tui::client::app_setup(&config);
+    assert_eq!(setup.ui.theme, Some(ThemeName::Muted));
+    let app = rkat_tui::workbench::build_app(&setup, StatusInfo::default(), &[], &[]);
+    assert_eq!(app.theme(), &theme::MUTED);
+}
+
 /// The client's `/settings` picker lists every setting with its value and
 /// layer; its change (`u`'s field, then Enter) writes the user's file and
 /// the list comes again with the new value and the picker's filter; a live
@@ -166,6 +212,7 @@ async fn the_settings_picker_shows_and_changes_a_setting() {
             "ui.bell  true  (default)",
             "ui.mouse  true  (default)",
             "ui.checklist  hidden  (default)",
+            "ui.theme  `default` (`mono` when `NO_COLOR` is set)  (default)",
         ]
     );
     rig.send(Effect::PickedSetting {
@@ -199,6 +246,7 @@ async fn the_settings_picker_shows_and_changes_a_setting() {
             "ui.bell  true  (default)",
             "ui.mouse  true  (default)",
             "ui.checklist  shown  (user)",
+            "ui.theme  `default` (`mono` when `NO_COLOR` is set)  (default)",
         ]
     );
     let refreshed = picker.at(3).refreshed(fresh);

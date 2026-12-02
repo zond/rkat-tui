@@ -36,6 +36,7 @@ pub mod credentials;
 pub mod dirs;
 pub mod instructions;
 pub mod mcp;
+pub mod mcp_import;
 pub mod persona;
 pub mod project_trust;
 pub mod realm_config;
@@ -167,6 +168,34 @@ pub struct BootstrapOptions {
     pub credential_root: Option<PathBuf>,
 }
 
+/// The names of the variables holding this daemon's LLM keys: the
+/// built-in providers' ([`credentials::builtin_key_variables`]), every
+/// `api_key_env` the layered `[endpoints.<name>]` give (one skipped for a
+/// missing key included), and every key variable an endpoint in force
+/// reads. Names only, sorted, each once.
+fn llm_key_variables(
+    config: &Config,
+    realm: Option<&RealmId>,
+    configured: &std::collections::BTreeMap<String, crate::config::LayeredEndpoint>,
+    endpoints: &EndpointRegistry,
+) -> Vec<String> {
+    let mut names = credentials::builtin_key_variables(config, realm);
+    names.extend(
+        configured
+            .values()
+            .filter_map(|layered| layered.section.api_key_env.clone()),
+    );
+    names.extend(
+        endpoints
+            .iter()
+            .filter_map(|e| e.key_env().map(str::to_string)),
+    );
+    names.retain(|name| !name.is_empty());
+    names.sort();
+    names.dedup();
+    names
+}
+
 /// The shell's extra grants: the command line's `--confinement-read`/
 /// `--confinement-write`, then the `[confinement]` grants of the user's own
 /// `tui.toml` layers (which yield to the flags, see
@@ -289,7 +318,7 @@ pub struct Assembled {
     /// servers that do not start (`/mcp`).
     pub mcp_sources: (
         Vec<(String, crate::daemon::protocol::McpSource)>,
-        Vec<McpServerConfig>,
+        Vec<(McpServerConfig, crate::daemon::protocol::McpSource)>,
     ),
     /// The workspace files that make the host run something, and their trust.
     pub project_inputs: project_trust::ProjectInputs,
@@ -471,12 +500,39 @@ pub async fn assemble(
     project_inputs.set_claude_skills(crate::config::registry::claude_project_in_force(
         &layered.layers,
     ));
+    project_inputs.set_mcp_project_files(crate::config::registry::mcp_project_files_in_force(
+        &layered.layers,
+    ));
+    let mcp_files = mcp::Files {
+        listed: crate::config::registry::mcp_files_in_force(&layered.layers),
+        shared: crate::config::registry::mcp_shared_in_force(&layered.layers)
+            .then(|| scope.global.shared_mcp_dir())
+            .flatten(),
+        llm_keys: llm_key_variables(&config, realm.as_ref(), &layered.endpoints, &endpoints),
+        oauth_servers: crate::config::registry::mcp_oauth_servers_in_force(&layered.layers),
+    };
     let claude = project_inputs
         .claude_skills_on()
         .then(|| project_inputs.claude_skills_dir());
+    let project_skills = scope.context_root.join(".rkat").join("skills");
+    let shared_skills = crate::config::registry::skills_shared_in_force(&layered.layers)
+        .then(|| scope.global.shared_skills_dir())
+        .flatten();
+    let mut skill_notices_early = Vec::new();
+    if let Some(dir) = shared_skills.as_deref().filter(|dir| dir.is_dir())
+        && let Some(why) = skills::skipped(dir, &project_skills, claude.as_deref())
+    {
+        skill_notices_early.push(format!(
+            "skills.shared: {} is skipped ({why}); set skills.shared = false to stop reading it",
+            dir.display()
+        ));
+    }
     realm_config.set_skill_directories(skills::for_workspace(
-        crate::config::registry::skill_directories_in_force(&layered.layers),
-        &scope.context_root.join(".rkat").join("skills"),
+        skills::with_shared(
+            crate::config::registry::skill_directories_in_force(&layered.layers),
+            shared_skills,
+        ),
+        &project_skills,
         claude.as_deref(),
     ));
     project_endpoints(realm_config.runtime(), endpoints.as_slice()).await?;
@@ -609,7 +665,7 @@ pub async fn assemble(
         &options.approval,
     )
     .await?;
-    let mcp = mcp::load(&scope, &config, &project_inputs)
+    let mcp = mcp::load(&scope, &config, &project_inputs, &mcp_files)
         .await?
         .with_command_line(mcp::command_line_servers(&args.mcp_server)?);
     let mut refused = mcp.refused;
@@ -619,6 +675,7 @@ pub async fn assemble(
             refused.push(item);
         }
     }
+    notices.extend(skill_notices_early);
     notices.extend(project_inputs.notice(&refused));
     notices.extend(project_inputs.claude_skills_notice());
     // A skill of a trusted project `.claude/skills` that is left out is

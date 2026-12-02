@@ -198,7 +198,14 @@ pub enum Kind {
     /// An `http` loopback redirect URI with an explicit port and a path
     /// ([`crate::client::mcp_login::LoopbackRedirect`]).
     LoopbackRedirect,
+    /// A list of names (each non-empty, without whitespace, at most
+    /// [`NAME_MAX`] characters); the lists of the user's file, the
+    /// workspace's and the command line add up, as [`Self::Paths`] do.
+    Names,
 }
+
+/// The most characters one name of a [`Kind::Names`] list has.
+pub const NAME_MAX: usize = 128;
 
 impl Kind {
     /// What the kind takes, in words (refusals, the manual).
@@ -224,11 +231,17 @@ impl Kind {
             Self::Paths(PathsOf::Files) => {
                 "a list of absolute file paths, `~` expanded (`[\"~/notes.md\"]`; `/set` also takes `a, b`); the user's, the workspace's and the command line's lists add up".to_string()
             }
+            Self::Paths(PathsOf::McpFiles) => {
+                "a list of absolute file paths, `~` expanded (`[\"~/.claude.json\"]`; `/set` also takes `a, b`); the user's, the workspace's and the command line's lists add up".to_string()
+            }
             Self::Paths(PathsOf::Directories) => {
                 "a list of absolute directory paths, `~` expanded (`[\"~/skills\"]`; `/set` also takes `a, b`); the user's, the workspace's and the command line's lists add up".to_string()
             }
             Self::LoopbackRedirect => {
                 "an `http` loopback URI with an explicit port and a path (`http://127.0.0.1:8976/callback`, `http://localhost:…`, `http://[::1]:…`)".to_string()
+            }
+            Self::Names => {
+                "a list of names (`[\"docs\"]`; `/set` also takes `a, b`); the user's, the workspace's and the command line's lists add up".to_string()
             }
         }
     }
@@ -241,6 +254,8 @@ pub enum PathsOf {
     Files,
     /// Directories ([`super::file::SkillDirectoryPath`]).
     Directories,
+    /// Other tools' MCP files ([`super::file::McpFilePath`]).
+    McpFiles,
 }
 
 /// A setting's value when no layer sets it.
@@ -365,6 +380,10 @@ pub enum Hook {
     /// The conversations and helpers built from then on read the
     /// project's `.claude/skills` (`skills.claude_project`), or not.
     ClaudeProject,
+    /// `/trust` shows the project's MCP files of other tools
+    /// (`mcp.project_files`), or not; their servers follow at the next
+    /// start.
+    McpProjectFiles,
     /// The conversations and helpers built from then on take
     /// `agent.web_search`.
     WebSearch,
@@ -704,8 +723,12 @@ impl Setting {
         for level in [Level::User, Level::Workspace, Level::CommandLine] {
             if let Some(value) = read(level) {
                 let value = match (self.kind, resolved.value.take(), value) {
-                    // A list of paths adds to the lower layers'.
-                    (Kind::Paths(_), Some(Value::Array(mut lower)), Value::Array(more)) => {
+                    // A list of paths or names adds to the lower layers'.
+                    (
+                        Kind::Paths(_) | Kind::Names,
+                        Some(Value::Array(mut lower)),
+                        Value::Array(more),
+                    ) => {
                         lower.extend(more);
                         Value::Array(lower)
                     }
@@ -791,6 +814,7 @@ impl Setting {
                         PathsOf::Directories => {
                             super::file::SkillDirectoryPath::parse(text).map(drop)?;
                         }
+                        PathsOf::McpFiles => super::file::McpFilePath::parse(text).map(drop)?,
                     }
                 }
                 Ok(value.clone())
@@ -799,6 +823,23 @@ impl Setting {
                 crate::client::mcp_login::LoopbackRedirect::parse(text)
                     .map(|_| value.clone())
                     .map_err(|why| format!("{}: {why}", self.key))
+            }
+            (Kind::Names, Value::Array(items)) => {
+                for item in items {
+                    match item {
+                        Value::String(name)
+                            if !name.is_empty()
+                                && !name.contains(char::is_whitespace)
+                                && name.chars().count() <= NAME_MAX => {}
+                        _ => {
+                            return Err(format!(
+                                "{}: the entry {item} is not a name (a string without whitespace, at most {NAME_MAX} characters)",
+                                self.key
+                            ));
+                        }
+                    }
+                }
+                Ok(value.clone())
             }
             _ => Err(bad()),
         }
@@ -831,7 +872,7 @@ impl Setting {
             Kind::Choice(_) | Kind::Model | Kind::LoopbackRedirect => {
                 Value::String(unquote(text).to_string())
             }
-            Kind::Patterns | Kind::Paths(_) => super::helper_models::list_value(text),
+            Kind::Patterns | Kind::Paths(_) | Kind::Names => super::helper_models::list_value(text),
         };
         self.check(&value)
     }
@@ -1317,6 +1358,7 @@ pub static SETTINGS: &[Setting] = &[
     WEB_FETCH,
     INSTRUCTION_FILES,
     SKILL_DIRECTORIES,
+    SKILLS_SHARED,
     CLAUDE_PROJECT,
     Setting {
         key: "shell.user_timeout_secs",
@@ -1412,6 +1454,17 @@ pub static SETTINGS: &[Setting] = &[
         hook: Hook::Ui,
     },
     Setting {
+        key: "ui.theme",
+        kind: Kind::Choice(&["default", "muted", "light", "colorblind", "mono"]),
+        default: Fallback::Unset("`default` (`mono` when `NO_COLOR` is set)"),
+        project: ProjectRule::Takes,
+        applies: Applies::Live,
+        about: "The colour theme: `default`, `muted` (softer), `light` (light terminals), `colorblind` (blue/orange for green/red), `mono` (no colour).",
+        flags: &[],
+        command: Some("`/theme`"),
+        hook: Hook::Ui,
+    },
+    Setting {
         key: "pricing.fetch",
         kind: Kind::Bool,
         default: Fallback::Bool(true),
@@ -1438,7 +1491,144 @@ pub static SETTINGS: &[Setting] = &[
         hook: Hook::None,
     },
     MCP_OAUTH_REDIRECT,
+    MCP_FILES,
+    MCP_SHARED,
+    MCP_PROJECT_FILES,
+    MCP_OAUTH_SERVERS,
 ];
+
+/// `mcp.shared`: read the shared config directory's `mcp/*.json`
+/// ([`crate::bootstrap::dirs::GlobalDirs::shared_mcp_dir`]) by default.
+/// User layers only.
+pub const MCP_SHARED: Setting = Setting {
+    key: "mcp.shared",
+    kind: Kind::Bool,
+    default: Fallback::Bool(true),
+    project: ProjectRule::Never,
+    applies: Applies::NextStart,
+    about: "Read every `*.json` file in the config directory other tools share, `$XDG_CONFIG_HOME/mcp/` (else `~/.config/mcp/`), in file-name order, each as an entry of `mcp.files` is read, after `mcp.files`; a missing directory is not mentioned. `false` turns this default off.",
+    flags: &[],
+    command: None,
+    hook: Hook::None,
+};
+
+/// `skills.shared`: read the shared config directory's `agents/skills/`
+/// ([`crate::bootstrap::dirs::GlobalDirs::shared_skills_dir`]) by
+/// default. User layers only.
+pub const SKILLS_SHARED: Setting = Setting {
+    key: "skills.shared",
+    kind: Kind::Bool,
+    default: Fallback::Bool(true),
+    project: ProjectRule::Never,
+    applies: Applies::NextConversation,
+    about: "Read the skills of the directory other tools share, `$XDG_CONFIG_HOME/agents/skills/` (else `~/.config/agents/skills/`), as one more of your skill directories, after `skills.directories`; a missing directory is not mentioned. `false` turns this default off.",
+    flags: &[],
+    command: None,
+    hook: Hook::SkillDirectories,
+};
+
+/// [`MCP_SHARED`] in force over `layers`.
+#[must_use]
+pub fn mcp_shared_in_force(layers: &Layers) -> bool {
+    bool_in_force(&MCP_SHARED, layers)
+}
+
+/// [`SKILLS_SHARED`] in force over `layers`.
+#[must_use]
+pub fn skills_shared_in_force(layers: &Layers) -> bool {
+    bool_in_force(&SKILLS_SHARED, layers)
+}
+
+/// A `true`/`false` setting's value in force over `layers` (its default
+/// when no layer holds a bool, which the layering refuses before).
+fn bool_in_force(setting: &Setting, layers: &Layers) -> bool {
+    let default = matches!(setting.default, Fallback::Bool(true));
+    setting
+        .resolve(layers)
+        .value
+        .as_ref()
+        .and_then(Value::as_bool)
+        .unwrap_or(default)
+}
+
+/// Other tools' MCP files of the user's own ([`crate::bootstrap::mcp_import`]),
+/// read at the daemon's start after the `mcp.toml` files, the realm config
+/// and `--mcp-server`. User layers only: a cloned repository must not
+/// name a file whose commands run as the user's.
+pub const MCP_FILES: Setting = Setting {
+    key: "mcp.files",
+    kind: Kind::Paths(PathsOf::McpFiles),
+    default: Fallback::Unset("none"),
+    project: ProjectRule::Never,
+    applies: Applies::NextStart,
+    about: "Other tools' MCP files whose servers the agents get (`[\"~/.claude.json\"]`, `[\"/opt/wrapper/mcp.json\"]`): JSON with a top-level `mcpServers` (Claude Code, Cursor) or `servers` (VS Code) object, plus a `projects` entry for this workspace's path (as `~/.claude.json` keeps them). Your own files, no trust question; a file inside the workspace is skipped (`mcp.project_files` reads the project's). On a shared name the `mcp.toml` files, the realm config and `--mcp-server` win, then the files in list order.",
+    flags: &[],
+    command: None,
+    hook: Hook::None,
+};
+
+/// `mcp.project_files`: read the project's `.mcp.json`, `.cursor/mcp.json`
+/// and `.vscode/mcp.json` while trusted. User layers only: a project may
+/// not opt itself in.
+pub const MCP_PROJECT_FILES: Setting = Setting {
+    key: "mcp.project_files",
+    kind: Kind::Bool,
+    default: Fallback::Bool(false),
+    project: ProjectRule::Never,
+    applies: Applies::NextStart,
+    about: "Read the project's `.mcp.json`, `.cursor/mcp.json` and `.vscode/mcp.json` (in that order, after `mcp.files`) for MCP servers, only while you trust each as it is (`/trust` shows what they would run; `--trust-project` for one run); a file changed since does not start until you trust it again.",
+    flags: &[],
+    command: None,
+    hook: Hook::McpProjectFiles,
+};
+
+/// `mcp.oauth_servers`: the imported HTTP/SSE servers to treat as marked
+/// for OAuth (`oauth_account_selection = "unverified"`), which the other
+/// tools' formats have no place for. User layers and the command line
+/// only: a cloned repository must not opt a server into a login. `/mcp
+/// login` on an imported unmarked server adds its name.
+pub const MCP_OAUTH_SERVERS: Setting = Setting {
+    key: "mcp.oauth_servers",
+    kind: Kind::Names,
+    default: Fallback::Unset("none"),
+    project: ProjectRule::Never,
+    applies: Applies::NextStart,
+    about: "The servers of `mcp.files`, `mcp.shared` and `mcp.project_files` (HTTP or SSE) to log into with `/mcp login`, as an `mcp.toml` entry marked `oauth_account_selection = \"unverified\"` is (`[\"docs\"]`); `/mcp login` on such a server adds it for you (your tui.toml for a file of yours, the workspace's for a project's). A server not listed connects without a login.",
+    flags: &[],
+    command: Some("`/mcp login <server>`"),
+    hook: Hook::None,
+};
+
+/// [`MCP_OAUTH_SERVERS`] in force over `layers`, the layers' lists added
+/// up in order.
+#[must_use]
+pub fn mcp_oauth_servers_in_force(layers: &Layers) -> Vec<String> {
+    let Some(Value::Array(items)) = MCP_OAUTH_SERVERS.resolve(layers).value else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect()
+}
+
+/// [`MCP_FILES`] in force over `layers`, expanded.
+#[must_use]
+pub fn mcp_files_in_force(layers: &Layers) -> Vec<std::path::PathBuf> {
+    paths_in_force::<super::file::McpFiles>(&MCP_FILES, layers)
+}
+
+/// [`MCP_PROJECT_FILES`] in force over `layers`.
+#[must_use]
+pub fn mcp_project_files_in_force(layers: &Layers) -> bool {
+    MCP_PROJECT_FILES
+        .resolve(layers)
+        .value
+        .as_ref()
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
 
 /// The redirect an MCP server's OAuth login sends the browser back to
 /// (`/mcp login`): the whole loopback URI, host spelling, port and path, so

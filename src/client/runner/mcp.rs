@@ -109,7 +109,7 @@ impl Runner {
             match answer {
                 Ok(list) if list.servers.is_empty() => vec![(
                     NoticeLevel::Info,
-                    "no MCP servers are configured (~/.rkat/mcp.toml, the project's .rkat/mcp.toml, the realm config, --mcp-server)".to_string(),
+                    "no MCP servers are configured (~/.rkat/mcp.toml, the project's .rkat/mcp.toml, the realm config, --mcp-server, mcp.files, mcp.project_files)".to_string(),
                 )],
                 Ok(list) => {
                     let mut lines = vec!["MCP servers:".to_string()];

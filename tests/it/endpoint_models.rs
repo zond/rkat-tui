@@ -348,3 +348,102 @@ async fn a_stored_model_now_outside_the_list_is_refused_at_its_next_request() {
     assert_eq!(turns[1].body["model"], ALLOWED);
     rig.quit().await;
 }
+
+/// The built-in endpoints a daemon of this environment has: those whose
+/// key the environment holds (a fresh realm binds none).
+fn builtins_here() -> Vec<String> {
+    rkat_tui::endpoints::EndpointRegistry::discover(
+        &meerkat_core::Config::default(),
+        None,
+        &std::collections::BTreeMap::new(),
+    )
+    .unwrap()
+    .0
+    .names()
+}
+
+/// The endpoint names the daemon told the client it has, and the
+/// `/model` picker's groups' endpoints.
+async fn listed_and_picked(rig: &mut Attached) -> (Vec<String>, Vec<rkat_tui::models::ModelGroup>) {
+    let Msg::DaemonEndpoints(names) = rig.saw(|m| matches!(m, Msg::DaemonEndpoints(_))).await
+    else {
+        unreachable!()
+    };
+    rig.send(Effect::RequestModelPicker { refresh: false });
+    let Msg::ShowModelPicker(groups) = rig.wait_for(|m| matches!(m, Msg::ShowModelPicker(_))).await
+    else {
+        unreachable!()
+    };
+    (names, groups)
+}
+
+/// The daemon is the authority on which endpoints `/model` lists: one
+/// started with exactly one configured endpoint (and the engine's own
+/// clients, no test override) lists that one and no built-in it does not
+/// have (a key in this environment would give it one, and then it lists
+/// that too, as the daemon has it); its names are what the client
+/// completes `endpoint:` with. A daemon that has the built-ins (the
+/// rig's scripted client gives it each, keyless) lists them, each with
+/// the warning that this client holds no key to list its models where
+/// it holds none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_model_picker_lists_only_the_endpoints_the_daemon_has() {
+    let fake = FakeEndpoint::start(models(), vec![Reply::Text("hi")]).await;
+    let ws = Workspace::new();
+    let llm = ScriptedLlmClient::new(Vec::new());
+    let mut rig = Attached::start_with(
+        &ws.root,
+        &llm,
+        setup(&fake, &[ALLOWED], &["--model", "gateway:local-coder"]),
+    )
+    .await;
+    let mut expected = builtins_here();
+    expected.push("gateway".to_string());
+    let (names, groups) = listed_and_picked(&mut rig).await;
+    assert_eq!(names, expected);
+    let mut picked: Vec<String> = groups.iter().map(|g| g.endpoint.clone()).collect();
+    picked.sort();
+    let mut sorted = expected.clone();
+    sorted.sort();
+    assert_eq!(picked, sorted, "{groups:?}");
+    let answer = rig
+        .daemon
+        .connect()
+        .await
+        .call("rkat/endpoints", json!({}))
+        .await
+        .unwrap();
+    let daemon: rkat_tui::daemon::protocol::EndpointList = serde_json::from_value(answer).unwrap();
+    let gateway = daemon
+        .endpoints
+        .iter()
+        .find(|e| e.name == "gateway")
+        .unwrap();
+    assert_eq!(
+        (gateway.dialect.as_str(), gateway.builtin),
+        ("openai", false)
+    );
+    assert_eq!(gateway.models.as_deref(), Some(&[ALLOWED.to_string()][..]));
+    // Names and labels only: no key, no key's variable.
+    let text = serde_json::to_string(&daemon).unwrap();
+    assert!(!text.contains(KEY_ENV), "{text}");
+    rig.quit().await;
+
+    let ws = Workspace::new();
+    let llm = ScriptedLlmClient::new(Vec::new());
+    let mut rig = Attached::start(&ws.root, &llm).await;
+    let (names, groups) = listed_and_picked(&mut rig).await;
+    let here = builtins_here();
+    for builtin in ["anthropic", "openai", "gemini"] {
+        assert!(names.iter().any(|n| n == builtin), "{names:?}");
+        let group = groups.iter().find(|g| g.endpoint == builtin).unwrap();
+        if !here.iter().any(|n| n == builtin) {
+            assert_eq!(
+                group.warning.as_deref(),
+                Some("model listing needs an API key the TUI can read"),
+                "{group:?}"
+            );
+        }
+    }
+    rig.quit().await;
+}

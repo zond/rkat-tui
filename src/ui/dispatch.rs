@@ -259,6 +259,14 @@ impl App {
                 fx.push(Effect::ClassifierCheck(selection));
             }
             Command::Mode(Some(mode)) => fx.push(Effect::SetMode(mode)),
+            Command::Theme {
+                name: Some(name),
+                user,
+            } => self.choose_theme(name, user, fx),
+            Command::Theme { name: None, user } => {
+                let current = self.theme_in_force();
+                self.show_modal(Modal::List(super::picker::theme_picker(current, user)));
+            }
             Command::Rules(RulesCommand::Pick(section)) => {
                 fx.push(Effect::RequestPermissions(section));
             }

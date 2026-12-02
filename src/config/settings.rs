@@ -461,6 +461,72 @@ impl ChecklistView {
     }
 }
 
+/// The colour theme the client draws with (`tui.toml` `[ui] theme`;
+/// [`crate::ui::theme`] holds each one's table).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeName {
+    /// The named ANSI colours rkat-tui always drew with.
+    #[default]
+    Default,
+    /// The same hues, softer (256-colour palette, no bold colour bands).
+    Muted,
+    /// For a terminal with a light background.
+    Light,
+    /// Blue and orange where the default has green and red.
+    Colorblind,
+    /// No colour: bold, dim, reverse and underline only.
+    Mono,
+}
+
+impl ThemeName {
+    /// Every theme, in the order `/theme` lists them.
+    pub const ALL: [Self; 5] = [
+        Self::Default,
+        Self::Muted,
+        Self::Light,
+        Self::Colorblind,
+        Self::Mono,
+    ];
+
+    /// Its name as the setting and `/theme` take it.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Muted => "muted",
+            Self::Light => "light",
+            Self::Colorblind => "colorblind",
+            Self::Mono => "mono",
+        }
+    }
+
+    /// The theme called `name` (exactly, as [`Self::as_str`] spells it).
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|theme| theme.as_str() == name)
+    }
+
+    /// The theme in force: the one chosen, else `mono` when `no_color`
+    /// (the environment's `NO_COLOR` is set and non-empty), else
+    /// `default`. An explicit choice wins over `NO_COLOR`.
+    #[must_use]
+    pub fn effective(chosen: Option<Self>, no_color: bool) -> Self {
+        match chosen {
+            Some(theme) => theme,
+            None if no_color => Self::Mono,
+            None => Self::Default,
+        }
+    }
+
+    /// Whether `value` (the environment's `NO_COLOR`) asks for no colour:
+    /// set and non-empty.
+    #[must_use]
+    pub fn no_color(value: Option<&std::ffi::OsStr>) -> bool {
+        value.is_some_and(|value| !value.is_empty())
+    }
+}
+
 /// How helper headers start: folded to one line (the default) or showing the
 /// helper's nested blocks (`tui.toml` `[ui] helpers`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
