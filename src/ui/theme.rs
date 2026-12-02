@@ -28,6 +28,7 @@
 //! diff's `+`/`-`, a tool call's `✓`/`✗`, a shell's exit).
 
 use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
 
 pub use crate::config::settings::ThemeName;
 
@@ -191,6 +192,49 @@ impl Theme {
     }
 }
 
+impl Theme {
+    /// One sample of every role, packed into lines of at most `width`
+    /// columns: what `/theme`'s picker shows under its rows, so a theme
+    /// can be judged without provoking each kind of output.
+    #[must_use]
+    pub fn samples(&self, width: usize) -> Vec<Line<'static>> {
+        let items: [(&'static str, Style); 11] = [
+            ("/command, tool call", self.accent),
+            ("⚠ warning", self.warn),
+            ("✗ error", self.error),
+            ("✓ done", self.ok),
+            ("agent or helper", self.agent),
+            ("secondary text", self.faint),
+            (" selection ", self.highlight),
+            (" your message ", self.user_band),
+            ("`inline code`", self.code),
+            ("code block", self.code_block),
+            ("link", self.link),
+        ];
+        const GAP: &str = "   ";
+        let mut lines = Vec::new();
+        let mut spans: Vec<Span<'static>> = Vec::new();
+        let mut used = 0;
+        for (text, style) in items {
+            let len = text.chars().count();
+            if !spans.is_empty() && used + GAP.len() + len > width {
+                lines.push(Line::from(std::mem::take(&mut spans)));
+                used = 0;
+            }
+            if !spans.is_empty() {
+                spans.push(Span::raw(GAP));
+                used += GAP.len();
+            }
+            spans.push(Span::styled(text, style));
+            used += len;
+        }
+        if !spans.is_empty() {
+            lines.push(Line::from(spans));
+        }
+        lines
+    }
+}
+
 /// What `/theme`'s picker says of each theme.
 #[must_use]
 pub fn about(name: ThemeName) -> &'static str {
@@ -207,6 +251,28 @@ pub fn about(name: ThemeName) -> &'static str {
 #[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
     use super::*;
+
+    /// The samples show every role in its own style, in every theme, and
+    /// fit the width they are given.
+    #[test]
+    fn the_samples_show_every_role_in_its_style() {
+        for name in ThemeName::ALL {
+            let theme = Theme::of(name);
+            let lines = theme.samples(40);
+            assert!(lines.len() > 1, "{name:?}");
+            for line in &lines {
+                assert!(line.width() <= 40, "{name:?}: {line:?}");
+            }
+            let styles: Vec<Style> = lines
+                .iter()
+                .flat_map(|line| line.spans.iter())
+                .filter(|span| !span.content.trim().is_empty())
+                .map(|span| span.style)
+                .collect();
+            let roles: Vec<Style> = theme.roles().iter().map(|(_, style)| *style).collect();
+            assert_eq!(styles, roles, "{name:?}");
+        }
+    }
 
     #[test]
     fn every_theme_sets_every_role() {

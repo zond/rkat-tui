@@ -31,7 +31,8 @@
   protected).
 - Colour themes. `/theme` lists them and previews the highlighted one on
   the whole screen as you move (Enter applies it, Esc keeps the one
-  before); `/theme <name>` sets one, `/theme --user <name>` in your own
+  before), with a sample of every colour role under the list;
+  `/theme <name>` sets one, `/theme --user <name>` in your own
   `tui.toml`. `default` is the colours as before, `muted` the same hues
   softer, `light` for a light terminal, `colorblind` blue and orange
   where the default has green and red, `mono` no colour at all. The

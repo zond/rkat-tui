@@ -1564,6 +1564,12 @@ fn list_picker_parts(
     {
         return detail_lines(row, detail, view, width, max_lines, tail);
     }
+    if picker.kind == PickerKind::Theme {
+        // The highlighted theme's roles, each as it draws.
+        tail.push(Line::default());
+        tail.extend(t.samples(width));
+        tail.push(Line::default());
+    }
     tail.extend(
         wrap_text(&picker.footer, width)
             .into_iter()

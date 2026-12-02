@@ -254,6 +254,43 @@ fn the_theme_picker_previews_applies_and_restores() {
     );
 }
 
+/// The `/theme` picker shows a sample of every role under its rows, in
+/// the highlighted theme's own colours: the error sample is red in the
+/// default theme and the muted theme's dusty red one row down.
+#[test]
+fn the_theme_picker_shows_samples_in_the_highlighted_theme() {
+    let error_cell = |cells: &[Vec<Cell>]| -> Cell {
+        let rows = text(cells);
+        let (y, x) = rows
+            .iter()
+            .enumerate()
+            .find_map(|(y, row)| {
+                let at = row.find("✗ error")?;
+                Some((y, row[..at].chars().count()))
+            })
+            .unwrap_or_else(|| panic!("no error sample on screen: {rows:#?}"));
+        cells[y][x].clone()
+    };
+    let mut app = themed_app(None);
+    submit(&mut app, "/theme");
+    let shown = screen(&mut app);
+    let rows = text(&shown).join("\n");
+    for sample in [
+        "⚠ warning",
+        "✓ done",
+        "agent or helper",
+        "your message",
+        "link",
+    ] {
+        assert!(rows.contains(sample), "{sample}: {rows}");
+    }
+    assert_eq!(error_cell(&shown).1, theme::DEFAULT.error.fg);
+    app.update(key(KeyCode::Down));
+    let muted = screen(&mut app);
+    assert_eq!(error_cell(&muted).1, theme::MUTED.error.fg);
+    assert_ne!(error_cell(&muted).1, error_cell(&shown).1);
+}
+
 /// `/theme`'s argument completes to the themes' names, each with what it
 /// is for.
 #[test]

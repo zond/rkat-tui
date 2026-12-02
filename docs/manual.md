@@ -233,7 +233,10 @@ one line per retry, counting attempts with the first call:
 
 The colours come from one theme. `/theme` lists the themes, the one in
 force marked: the highlighted one previews on the whole screen as you
-move, Enter applies it, Esc keeps the one before. `/theme <name>` sets
+move, Enter applies it, Esc keeps the one before. Under the list the
+picker shows a sample of every colour role (command, warning, error,
+done, agent, secondary text, selection, your message, code, link) in the
+highlighted theme. `/theme <name>` sets
 one directly; both write `ui.theme` to this workspace's `tui.toml`, and
 `/theme --user <name>` to your own. A change applies at once, to what is
 drawn already, in every client attached to the daemon.
