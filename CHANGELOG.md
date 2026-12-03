@@ -4,6 +4,12 @@
 
 ### Fixed
 
+- "The classifier's answer was cut off at its token limit" with a
+  reasoning model as the classifier, mostly through an
+  OpenAI-compatible gateway. The reasoned stage's budget is 4096 tokens
+  (from 1024), and a cut-off answer of any review (a call, a
+  checkpoint, the choice of older messages) is asked for once more with
+  16384.
 - After a storage failure, "the agent was reloaded" could show twice
   (and the conversation be read twice) for the client that sent the
   message, on a slow machine.

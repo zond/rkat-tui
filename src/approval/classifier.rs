@@ -681,7 +681,11 @@ pub const MAX_STAGE2_ROUND_TRIPS: usize = 8;
 /// Default stage-1 output budget (one word).
 pub const DEFAULT_STAGE1_MAX_TOKENS: u32 = 32;
 /// Default stage-2 output budget (reasoning plus verdict lines).
-pub const DEFAULT_STAGE2_MAX_TOKENS: u32 = 1024;
+pub const DEFAULT_STAGE2_MAX_TOKENS: u32 = 4096;
+/// The output budget a cut-off answer is asked for again with, once
+/// ([`LlmClassifier::call_roomy`]): room for a model whose hidden
+/// reasoning used the first budget before any verdict.
+pub const CUT_OFF_RETRY_MAX_TOKENS: u32 = 16 * 1024;
 
 /// Typed provider knobs that minimise hidden reasoning, so the tiny stage-1
 /// budget is spent on the answer.
@@ -854,15 +858,55 @@ impl LlmClassifier {
         Ok(reply.message)
     }
 
-    /// A call whose text is all that matters.
+    /// [`Self::call`], and once more with
+    /// [`CUT_OFF_RETRY_MAX_TOKENS`] when the provider cut the answer off
+    /// at the request's budget: a model with hidden reasoning spends the
+    /// budget on it and writes nothing. With `silent_only` only an answer
+    /// with no text is asked for again (a one-word stage whose model
+    /// rambles is not given more room). A second call the provider
+    /// refuses (a model whose output limit is lower) leaves the first
+    /// answer.
+    async fn call_roomy(
+        &self,
+        session: &SessionId,
+        request: LlmRequest,
+        silent_only: bool,
+    ) -> Result<BlockAssistantMessage, LlmError> {
+        let budget = request.max_tokens;
+        let reply = self.call(session, request.clone()).await?;
+        if reply.stop_reason != Some(StopReason::MaxTokens)
+            || budget >= CUT_OFF_RETRY_MAX_TOKENS
+            || (silent_only && !assistant_text(&reply).trim().is_empty())
+        {
+            return Ok(reply);
+        }
+        tracing::debug!(
+            model = %self.model,
+            budget,
+            retry = CUT_OFF_RETRY_MAX_TOKENS,
+            "the classifier's answer was cut off at its token limit; asking once more with more room"
+        );
+        let mut roomier = request;
+        roomier.max_tokens = CUT_OFF_RETRY_MAX_TOKENS;
+        match self.call(session, roomier).await {
+            Ok(second) => Ok(second),
+            Err(error) => {
+                tracing::debug!(model = %self.model, %error, "the roomier call failed; keeping the cut-off answer");
+                Ok(reply)
+            }
+        }
+    }
+
+    /// A one-line call whose text is all that matters.
     async fn call_text(
         &self,
         session: &SessionId,
         request: LlmRequest,
     ) -> Result<String, ClassifierError> {
-        self.call_answer(session, request)
+        self.call_roomy(session, request, true)
             .await
-            .map(|answer| answer.text)
+            .map(|reply| assistant_text(&reply))
+            .map_err(|err| ClassifierError::Provider(err.to_string()))
     }
 
     /// A call whose text, and whether the provider cut it off, matter.
@@ -871,7 +915,7 @@ impl LlmClassifier {
         session: &SessionId,
         request: LlmRequest,
     ) -> Result<Answer, ClassifierError> {
-        self.call(session, request)
+        self.call_roomy(session, request, false)
             .await
             .map(|reply| Answer::of(&reply))
             .map_err(|err| ClassifierError::Provider(err.to_string()))
@@ -981,7 +1025,10 @@ impl LlmClassifier {
             if stats.calls >= MAX_STAGE2_TOOL_CALLS {
                 break;
             }
-            let reply = match self.call(input.session_id, request.clone()).await {
+            let reply = match self
+                .call_roomy(input.session_id, request.clone(), false)
+                .await
+            {
                 Ok(reply) => reply,
                 Err(err) if round == 0 && tools_rejected(&err) => {
                     return Err(LoopError::ToolsRejected(err.to_string()));

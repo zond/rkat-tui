@@ -18,8 +18,8 @@ use meerkat_core::{Message, Provider, ProviderTag, Session, StopReason, UserMess
 use meerkat_llm_core::LlmClient;
 use rkat_tui::approval::ApprovalEvent;
 use rkat_tui::approval::classifier::{
-    ActionClassifier, ClassifierError, ClassifierInput, ClassifierVerdict, Environment,
-    LlmClassifier, STAGE1_ALLOW_REASON, low_reasoning_params,
+    ActionClassifier, CUT_OFF_RETRY_MAX_TOKENS, ClassifierError, ClassifierInput,
+    ClassifierVerdict, Environment, LlmClassifier, STAGE1_ALLOW_REASON, low_reasoning_params,
 };
 use rkat_tui::approval::prompts::{
     STAGE2_TOOLS_INSTRUCTIONS, TOOL_BUDGET_EXHAUSTED, UNTRUSTED_TOOL_RESULT_PREFIX,
@@ -146,7 +146,7 @@ async fn stage1_block_then_stage2_allow() {
     assert_eq!(verdict, ClassifierVerdict::allow("requested"));
     let requests = client.recorded();
     assert_eq!(requests.len(), 2);
-    assert_eq!(requests[1].max_tokens, 1024);
+    assert_eq!(requests[1].max_tokens, 4096);
     assert!(requests[1].user().contains("VERDICT:"));
 }
 
@@ -186,13 +186,55 @@ async fn a_stage2_answer_without_a_verdict_is_an_incomplete_review() {
     let err = classifier(&client).classify(fx.input()).await.unwrap_err();
     assert_eq!(err, ClassifierError::Unclear { cut_off: false });
 
+    // Cut off again with more room: the review did not complete.
     let client = ScriptedLlmClient::new(vec![
         Step::CutOff("thinking"),
+        Step::CutOff("The command runs the tests, which the user asked for, so"),
         Step::CutOff("The command runs the tests, which the user asked for, so"),
     ]);
     let err = classifier(&client).classify(fx.input()).await.unwrap_err();
     assert_eq!(err, ClassifierError::Unclear { cut_off: true });
     assert!(err.to_string().contains("cut off"), "{err}");
+    assert_eq!(client.recorded().len(), 3);
+}
+
+/// A model whose hidden reasoning uses the whole budget writes nothing
+/// and is cut off: each stage asks once more with a roomier budget, and
+/// that answer counts. Stage 1 asks again only for an answer with no
+/// text (a rambling one goes on to stage 2 as before).
+#[tokio::test]
+async fn a_cut_off_answer_is_asked_for_again_with_more_room() {
+    let fx = Fixture::new();
+    let client = ScriptedLlmClient::new(vec![Step::CutOff(""), Step::Text("ALLOW")]);
+    let verdict = classifier(&client).classify(fx.input()).await.unwrap();
+    assert_eq!(verdict, ClassifierVerdict::allow(STAGE1_ALLOW_REASON));
+    let requests = client.recorded();
+    assert_eq!(
+        requests.iter().map(|r| r.max_tokens).collect::<Vec<_>>(),
+        [32, CUT_OFF_RETRY_MAX_TOKENS]
+    );
+
+    let client = ScriptedLlmClient::new(vec![
+        Step::CutOff("Hmm, let me think about"),
+        Step::CutOff(""),
+        Step::Text("VERDICT: ALLOW\nRULE: NONE\nREASON: requested"),
+    ]);
+    let verdict = classifier(&client).classify(fx.input()).await.unwrap();
+    assert_eq!(verdict, ClassifierVerdict::allow("requested"));
+    let requests = client.recorded();
+    assert_eq!(
+        requests.iter().map(|r| r.max_tokens).collect::<Vec<_>>(),
+        [32, 4096, CUT_OFF_RETRY_MAX_TOKENS]
+    );
+
+    // A second call the provider refuses leaves the first answer.
+    let client = ScriptedLlmClient::new(vec![
+        Step::Text("BLOCK"),
+        Step::CutOff(""),
+        Step::StreamError,
+    ]);
+    let err = classifier(&client).classify(fx.input()).await.unwrap_err();
+    assert_eq!(err, ClassifierError::Unclear { cut_off: true });
 }
 
 #[tokio::test]

@@ -494,8 +494,10 @@ read. `auto.classifier_tools = false` turns the reading off. A call
 identical to one allowed earlier in the conversation is not reviewed
 again, except while auto mode is paused. An action whose arguments exceed
 48 KiB is never shown to the classifier: you are asked, and with nobody
-to ask it is denied. A stage-2 answer that names no clear verdict (the
-provider cut it off at its token limit, or it is unclear) is no block:
+to ask it is denied. An answer the provider cut off at its token limit
+(a model with hidden reasoning can spend the whole budget on it) is
+asked for once more with a larger budget. A stage-2 answer that still
+names no clear verdict (cut off again, or unclear) is no block:
 you are asked, as when the review fails, and with nobody to ask it is
 denied; `/auto stats` counts these as "no clear verdict".
 

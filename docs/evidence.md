@@ -5961,3 +5961,20 @@ second started another and said the line again. Now the client whose
 send was refused gets only the answer (`Decisions::broadcast_but`,
 `storage::reload`'s `asker`); other clients get the note. Pinned by
 `storage::the_sender_hears_of_the_reload_in_its_answer_and_others_in_a_note`.
+
+## A classifier answer cut off by hidden reasoning (2026-12-03)
+
+A user on an OpenAI-compatible gateway saw "the classifier's answer was
+cut off at its token limit" on many calls. `low_reasoning_params` sets
+no knob for `Provider::Other` or `SelfHosted` (the model behind a
+gateway is unknown), so a reasoning model spends stage 2's 1024 output
+tokens, and stage 1's 32, on reasoning and writes nothing. Stage 2's
+budget is now 4096, and `LlmClassifier::call_roomy` asks once more with
+`CUT_OFF_RETRY_MAX_TOKENS` (16384) when an answer is cut off: any
+stage-2 answer, and a one-line answer (stage 1, the checkpoint review,
+the choice of older messages) only when it has no text, so a rambling
+model gets no more room. A second call the provider refuses (a lower
+output limit) keeps the first answer. A larger cap costs a model that
+answers briefly nothing. Not done: a reasoning-effort field on gateway
+requests by model name (a gateway may refuse the field). Pinned by
+`classifier_llm::a_cut_off_answer_is_asked_for_again_with_more_room`.
