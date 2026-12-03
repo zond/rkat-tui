@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.13] - 2026-12-03
+
 ### Fixed
 
 - "The classifier's answer was cut off at its token limit" with a
@@ -13,6 +15,8 @@
 - After a storage failure, "the agent was reloaded" could show twice
   (and the conversation be read twice) for the client that sent the
   message, on a slow machine.
+- The lock file named `pin-project-lite` 0.2.17, which was yanked from
+  crates.io; it names 0.2.19.
 
 ## [0.1.12] - 2026-12-02
 
