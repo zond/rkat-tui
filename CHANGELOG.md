@@ -30,7 +30,10 @@
   `read_file` could not): the agent opens a file in your side pane
   without taking the focus, or, with the pane off, you get one line
   naming the path; the agent is told which. Helpers do not have it;
-  `agent.show_file = false` turns it off.
+  `agent.show_file = false` turns it off at once. While you have the
+  pane, the agent's file opens in the background (marked `•`); it never
+  closes a tab you opened, and moves an open file's view only to a line
+  it names.
 - Alt+S and Ctrl+T under a project's `.rkat/tui.toml` (or the command
   line) that sets `ui.sidebar` or `ui.checklist` warn that the change
   holds for this run only, and name the file that decides.

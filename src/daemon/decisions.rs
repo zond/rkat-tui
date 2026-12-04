@@ -238,6 +238,9 @@ pub struct Settled {
 /// One attached client.
 struct Client {
     out: super::serve::ClientOut,
+    /// The agent its connection is bound to (`None`: a probe, or one
+    /// bound to none): [`Decisions::send_to_agent`] reaches it.
+    agent: Option<String>,
     /// The principal the client's connection authenticated as.
     approver_id: ApproverId,
     /// The connection's own authentication scope.
@@ -405,11 +408,27 @@ impl Decisions {
 
     /// A client attached: decisions are offered to it through `out` from
     /// now on, and the decisions open now are offered to it (the
-    /// catch-up). The guard ends it.
+    /// catch-up). The guard ends it. Tests: a connection bound to no
+    /// agent.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn connect(self: &Arc<Self>, out: super::serve::ClientOut) -> ClientGuard {
+        self.connect_for(out, None)
+    }
+
+    /// A client attached: decisions are offered to it through `out` from
+    /// now on, and the decisions open now are offered to it (the
+    /// catch-up); the guard ends it. Its connection is bound to `agent`,
+    /// which
+    /// [`Self::send_to_agent`] reaches.
+    pub fn connect_for(
+        self: &Arc<Self>,
+        out: super::serve::ClientOut,
+        agent: Option<String>,
+    ) -> ClientGuard {
         let id = self.next_client.fetch_add(1, Ordering::Relaxed);
         let client = Arc::new(Client {
             out,
+            agent,
             approver_id: self.principal.approver_id.clone(),
             scope: HostAuthenticationScope::new(format!("{INGRESS}:{}:{id}", std::process::id())),
             open: Arc::new(AtomicBool::new(true)),
@@ -444,6 +463,31 @@ impl Decisions {
                 let _ = client.out.send(super::serve::Outgoing::line(line.clone()));
             }
         }
+    }
+
+    /// Push the notification `method` with `params` to the clients bound
+    /// to `agent` only (a probe, and another agent's clients, never see
+    /// it); how many it reached.
+    pub fn send_to_agent(
+        &self,
+        agent: &str,
+        method: &str,
+        params: &impl serde::Serialize,
+    ) -> usize {
+        let line = protocol::notification_line(method, params);
+        let mut sent = 0;
+        for client in self.clients.lock().values() {
+            if client.agent.as_deref() == Some(agent)
+                && client.open.load(Ordering::Relaxed)
+                && client
+                    .out
+                    .send(super::serve::Outgoing::line(line.clone()))
+                    .is_ok()
+            {
+                sent += 1;
+            }
+        }
+        sent
     }
 
     /// Tell `agent`'s clients `text` (a warning with `warn`): the one way

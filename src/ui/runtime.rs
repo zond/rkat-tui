@@ -5,8 +5,8 @@
 //! used directly only for its `event-stream` feature (`EventStream`).
 
 use std::io::{self, Stdout, Write};
-use std::sync::Once;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Once};
 use std::time::Duration;
 
 use futures::StreamExt;
@@ -323,8 +323,10 @@ pub async fn run_ui(
 
     // What the updates asked the loop itself to do ([`LocalEffect`]).
     let mut local = LocalEffects::default();
-    // Path listings walked off the UI thread come back here.
+    // Path listings walked off the UI thread come back here (and the
+    // previews' highlights).
     let (index_tx, mut index_rx) = mpsc::unbounded_channel::<Msg>();
+    let highlight_slots = Arc::new(tokio::sync::Semaphore::new(HIGHLIGHTS_AT_ONCE));
     loop {
         absorb(&mut app, &mut histories, &mut copies, &mut local);
         if let Some((generation, root)) = local.index.take() {
@@ -335,16 +337,10 @@ pub async fn run_ui(
             });
         }
         // Highlighting reads the whole file with regular expressions: off
-        // the UI thread, one blocking task each.
+        // the UI thread, at most `HIGHLIGHTS_AT_ONCE` blocking tasks at a
+        // time (the rest wait their turn).
         for job in local.highlights.drain(..) {
-            let tx = index_tx.clone();
-            tokio::task::spawn_blocking(move || {
-                let lines = crate::ui::highlight::highlight(&job.name, &job.text);
-                let _ = tx.send(Msg::Highlighted {
-                    key: job.key,
-                    lines,
-                });
-            });
+            spawn_highlight(job, &highlight_slots, index_tx.clone());
         }
         if let Some(realm) = local.reroot.take() {
             reroot(&mut app, &mut histories, &realm);
@@ -427,6 +423,36 @@ pub async fn run_ui(
             }
         }
     }
+}
+
+/// How many previews are highlighted at once.
+const HIGHLIGHTS_AT_ONCE: usize = 2;
+
+/// Highlight `job` in a blocking task once one of `slots` is free, and
+/// answer on `tx`: [`Msg::Highlighted`], or [`Msg::HighlightFailed`] when
+/// the task ended without an answer (a panic), so the version is not
+/// waited for forever.
+pub(crate) fn spawn_highlight(
+    job: crate::ui::sidebar::files::HighlightJob,
+    slots: &Arc<tokio::sync::Semaphore>,
+    tx: mpsc::UnboundedSender<Msg>,
+) {
+    let slots = Arc::clone(slots);
+    tokio::spawn(async move {
+        let _slot = slots.acquire_owned().await;
+        let key = job.key.clone();
+        let done = tokio::task::spawn_blocking(move || {
+            crate::ui::highlight::highlight(&job.name, &job.text)
+        })
+        .await;
+        let _ = tx.send(match done {
+            Ok(lines) => Msg::Highlighted { key, lines },
+            Err(err) => {
+                tracing::warn!(error = %err, "a preview's highlighting failed");
+                Msg::HighlightFailed(key)
+            }
+        });
+    });
 }
 
 /// Write BEL to `out` (the terminal backend, after a frame).

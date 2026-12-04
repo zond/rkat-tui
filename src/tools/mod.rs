@@ -172,6 +172,9 @@ pub(crate) struct CappedRead {
 pub(crate) enum ReadRefusal {
     /// Not a regular file (directory, FIFO, socket, device, ...).
     NotRegular(std::fs::FileType),
+    /// The path changed between its check and the open (a link took the
+    /// place of the file or of a directory above it).
+    Moved,
     Io(io::Error),
 }
 
@@ -192,6 +195,17 @@ impl ReadRefusal {
                 "{display} is not a regular file ({}); only regular files can be read",
                 file_kind(kind)
             )),
+            Self::Moved => ToolFailure::recoverable(format!(
+                "{display} changed while it was opened (a link took its place); it was not read"
+            )),
+            // A link at the end of a path checked as canonical: one was put
+            // there after the check.
+            #[cfg(unix)]
+            Self::Io(err) if err.raw_os_error() == Some(nix::errno::Errno::ELOOP as i32) => {
+                ToolFailure::recoverable(format!(
+                    "{display} changed while it was opened (a link took its place); it was not read"
+                ))
+            }
             Self::Io(err) => ToolFailure::io(action, display, &err),
         }
     }
@@ -222,18 +236,12 @@ pub(crate) fn file_kind(kind: std::fs::FileType) -> &'static str {
 }
 
 /// Read at most `cap` bytes of the regular file at `path`
-/// ([`open_regular`]). The read goes through [`io::Read::take`], so a file
-/// growing after the check still yields at most `cap` bytes.
-pub(crate) fn read_capped(path: &Path, cap: u64) -> Result<CappedRead, ReadRefusal> {
-    let file = open_regular(path)?;
-    let mut bytes = Vec::with_capacity(initial_capacity(&file, cap));
-    file.take(cap.saturating_add(1)).read_to_end(&mut bytes)?;
-    Ok(CappedRead::of(bytes, cap))
-}
-
-/// As [`read_capped`], in chunks of [`READ_CHUNK_BYTES`], asking `go_on`
-/// before each: `Ok(None)` when it said no (a search out of time or
-/// cancelled), so a slow file cannot hold a search past its budget.
+/// ([`open_regular`], a link at its end followed), in chunks of
+/// [`READ_CHUNK_BYTES`], asking `go_on` before each: `Ok(None)` when it
+/// said no (a search out of time or cancelled), so a slow file cannot
+/// hold a search past its budget. The read goes through
+/// [`io::Read::take`], so a file growing after the check still yields at
+/// most `cap` bytes.
 pub(crate) fn read_capped_while(
     path: &Path,
     cap: u64,
@@ -257,21 +265,52 @@ pub(crate) fn read_capped_while(
 /// How much [`read_capped_while`] reads between two checks.
 const READ_CHUNK_BYTES: u64 = 1024 * 1024;
 
-/// The regular file at `path`, opened. The path is checked with `metadata`
-/// before it is opened (opening a FIFO blocks until a writer appears, and
-/// a device may never end), and the open handle is checked again (the
-/// path may have been swapped in between).
+/// The regular file at `path`, opened without blocking (`O_NONBLOCK`: a
+/// FIFO opens at once instead of waiting for a writer) and judged by its
+/// handle, never by the path (which may be swapped after a check): a
+/// FIFO, a device or a directory is refused before a byte is read. A link
+/// at the end is followed (a search reads a linked file as before); a
+/// read that must stay on the checked path uses [`read_checked`].
 fn open_regular(path: &Path) -> Result<std::fs::File, ReadRefusal> {
-    let meta = std::fs::metadata(path)?;
-    if !meta.is_file() {
-        return Err(ReadRefusal::NotRegular(meta.file_type()));
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use nix::fcntl::OFlag;
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags((OFlag::O_NONBLOCK | OFlag::O_CLOEXEC).bits());
     }
-    let file = std::fs::File::open(path)?;
+    let file = options.open(path)?;
     let opened = file.metadata()?;
     if !opened.is_file() {
         return Err(ReadRefusal::NotRegular(opened.file_type()));
     }
     Ok(file)
+}
+
+/// Read at most `cap` bytes of the regular file at the canonical path
+/// `abs` ([`crate::paths::open_checked`]: no link followed at its end, no
+/// blocking, the handle still at `abs`), with the handle's metadata (its
+/// modification time is the one the read saw). What the gate allowed is
+/// what is read: a path swapped for a link after the check is refused.
+pub(crate) fn read_checked(
+    abs: &Path,
+    cap: u64,
+) -> Result<(CappedRead, std::fs::Metadata), ReadRefusal> {
+    let (file, meta) = crate::paths::open_checked(abs).map_err(|err| match err {
+        // A socket refuses the open itself: named by its type (read from
+        // the path's own entry, no link followed; nothing is read).
+        crate::paths::OpenError::Io(err) => {
+            crate::paths::special_kind(abs).map_or(ReadRefusal::Io(err), ReadRefusal::NotRegular)
+        }
+        crate::paths::OpenError::Moved => ReadRefusal::Moved,
+    })?;
+    if !meta.is_file() {
+        return Err(ReadRefusal::NotRegular(meta.file_type()));
+    }
+    let mut bytes = Vec::with_capacity(initial_capacity(&file, cap));
+    file.take(cap.saturating_add(1)).read_to_end(&mut bytes)?;
+    Ok((CappedRead::of(bytes, cap), meta))
 }
 
 fn initial_capacity(file: &std::fs::File, cap: u64) -> usize {
@@ -550,7 +589,7 @@ impl Shared {
             Some(_) => {}
         }
 
-        let read = read_capped(&resolved.abs, MAX_FILE_READ_BYTES)
+        let (read, _) = read_checked(&resolved.abs, MAX_FILE_READ_BYTES)
             .map_err(|refusal| refusal.into_failure("read", &display))?;
         if read.truncated {
             return Err(ToolFailure::recoverable(format!(
@@ -872,6 +911,57 @@ mod tests {
     fn truncate_line_respects_char_boundaries() {
         let out = truncate_line("ééééé", 2);
         assert!(out.starts_with("éé…"));
+    }
+
+    /// `read_file`'s read stays on the checked path: a link that resolves
+    /// inside the workspace reads through its canonical path (what the
+    /// gate checked), a link put at that path afterwards is refused, a
+    /// FIFO is refused at once (never waited on), and a directory above
+    /// the file swapped for a link is refused.
+    #[cfg(unix)]
+    #[test]
+    #[allow(clippy::unwrap_used, clippy::panic)]
+    fn read_checked_reads_only_the_checked_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = ProjectRoot::new(dir.path()).unwrap();
+        let base = root.as_path().to_path_buf();
+        std::fs::write(base.join("target.txt"), "inside\n").unwrap();
+        std::os::unix::fs::symlink(base.join("target.txt"), base.join("link.txt")).unwrap();
+        let resolved = root.resolve("link.txt").unwrap();
+        let (read, _) = read_checked(&resolved.abs, 1024).unwrap();
+        assert_eq!(read.bytes, b"inside\n");
+        // Swapped after the check: the checked path is a link now.
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("secret.txt"), "no\n").unwrap();
+        let checked = root.resolve("plain.txt").unwrap();
+        std::os::unix::fs::symlink(outside.path().join("secret.txt"), &checked.abs).unwrap();
+        let Err(refused) = read_checked(&checked.abs, 1024) else {
+            panic!("a link at the checked path was followed");
+        };
+        let text = match refused.into_failure("read", "plain.txt") {
+            ToolFailure::Recoverable(text) => text,
+            ToolFailure::Fatal(err) => err.to_string(),
+        };
+        assert!(text.contains("changed while it was opened"), "{text}");
+        // A FIFO: refused at once.
+        let fifo = base.join("pipe");
+        nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRWXU).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(matches!(
+                read_checked(&fifo, 1024),
+                Err(ReadRefusal::NotRegular(_))
+            ));
+        });
+        assert!(rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap());
+        // A directory above swapped for a link.
+        std::fs::create_dir(base.join("real")).unwrap();
+        std::fs::write(base.join("real/f.txt"), "x\n").unwrap();
+        std::os::unix::fs::symlink(base.join("real"), base.join("sub")).unwrap();
+        assert!(matches!(
+            read_checked(&base.join("sub/f.txt"), 1024),
+            Err(ReadRefusal::Moved)
+        ));
     }
 
     #[test]

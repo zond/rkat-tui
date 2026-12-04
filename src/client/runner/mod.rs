@@ -1190,7 +1190,7 @@ impl Runner {
             Effect::ContextReport(header) => self.context_report(header),
             Effect::ListSkills { generation } => self.list_skills(generation),
             Effect::Preview { id, path } => self.preview(id, path),
-            Effect::ShowFileAck { id, shown } => self.show_file_ack(id, shown),
+            Effect::ShowFileAck { id, answer } => self.show_file_ack(id, answer),
             Effect::ReadCompactionSummary => self.read_compaction_summary(),
             Effect::Btw {
                 question,

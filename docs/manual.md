@@ -1442,7 +1442,7 @@ says when a change made while the daemon runs applies.
 | `agent.checkpoint_continues`: How many checkpoints in a row may continue automatically before the run stops and waits for you (0: every checkpoint stops); a message of yours starts the count again. | a whole number from 0 to 1000 | 5 | may not set it | at once | — |
 | `agent.web_search`: Web search through the model provider: `false` builds every conversation and helper started from then on with the engine's web search off (no provider-native search tool, no fallback `web_search` tool; a conversation built so keeps it off when resumed); `true` leaves it to the engine, which sends none under rkat-tui's approval gate today. | `true` or `false` | true | may only set `false` | from the next conversation | — |
 | `agent.web_fetch`: The `web_fetch` tool (one reviewed HTTP GET of a web page or text document, run by the daemon): `false` builds every conversation and helper started from then on, and a resumed one at its next build, without it; `true` offers it, except where `--confinement strict` denies the shell the network. No effect on web search (`agent.web_search`). | `true` or `false` | true | may only set `false` | from the next conversation | — |
-| `agent.show_file`: The agents' `show_file` tool (an agent opens a file in your side pane, which it never opens itself; with the pane off you are told the path): `false` builds every conversation started from then on, and a resumed one at its next build, without it. Helpers never have it. | `true` or `false` | true | may only set `false` | from the next conversation | — |
+| `agent.show_file`: The agents' `show_file` tool (an agent opens a file in your side pane, which it never opens itself; with the pane off you are told the path): `false` refuses every call at once, also a running agent's, and builds the conversations started from then on, and a resumed one at its next build, without it. Helpers never have it. | `true` or `false` | true | may only set `false` | at once | — |
 | `instructions.files`: Files whose text every new conversation and every fresh helper gets in its system prompt, each as an `# Instructions (from <path>)` section after your own AGENTS.md (each capped at 32 KiB, as AGENTS.md is); a file missing or empty is skipped with a warning at start. For a wrapper that tells the agents about the environment it starts rkat-tui in. | a list of absolute file paths, `~` expanded (`["~/notes.md"]`; `/set` also takes `a, b`); the user's, the workspace's and the command line's lists add up | none | may not set it | from the next conversation | — |
 | `skills.directories`: More skill directories, read after your own `<config-dir>/skills/` and before the realm config's repositories and the project's `.rkat/skills/`; on a name two of your directories share, the first one's skill is the one listed, and a project skill never stands in for one of yours. A directory that does not exist is skipped with a warning at start. For a wrapper that keeps its skills outside the config directory. | a list of absolute directory paths, `~` expanded (`["~/skills"]`; `/set` also takes `a, b`); the user's, the workspace's and the command line's lists add up | none | may not set it | from the next conversation | — |
 | `skills.shared`: Read the skills of the directory other tools share, `$XDG_CONFIG_HOME/agents/skills/` (else `~/.config/agents/skills/`), as one more of your skill directories, after `skills.directories`; a missing directory is not mentioned. `false` turns this default off. | `true` or `false` | true | may not set it | from the next conversation | — |
@@ -1687,12 +1687,19 @@ optionally a line): your client opens it in a tab of the [side
 pane](#side-pane), scrolled to the line, without taking the focus from
 the input. The agent never opens the pane: with it off, or the terminal
 too narrow, you get one line naming the path and the `/open` that
-shows it (a click on that line opens it once the pane shows). The tool
-reads nothing the agent's `read_file` could not read without asking, so
-it needs no approval; the agent is told whether the file was shown,
-whether your pane was closed, or that no client is attached. Helpers do
-not have it. `agent.show_file = false` (a project file may only set
-`false`) builds the conversations started from then on without it.
+shows it (a click on that line opens it once the pane shows). While
+the pane has the focus, the agent's file opens in the background (its
+tab marked `•` until you look at it) and your tab stays; the agent
+never closes a tab you opened, and never moves the view of a file that
+is open unless it names a line. The tool reads nothing the agent's
+`read_file` could not read without asking, so it needs no approval; a
+path it may not show is refused with one sentence that says nothing of
+what lies there. The agent is told whether the file was shown, whether
+your pane was closed or had no room, or that no client is attached; only
+your clients of that agent hear of it. Helpers do not have it.
+`agent.show_file = false` (a project file may only set `false`) refuses
+every call at once and builds the conversations started from then on
+without it.
 
 ### Choosing a model
 
@@ -2598,7 +2605,10 @@ Its tabs are read-only:
   with line numbers, its code highlighted in the theme's colours (a
   Markdown file is rendered instead); its first row says the path, the
   line count, and when the file was cut (only the first 512 KiB is read)
-  or is too large to highlight (over 256 KiB: plain). An image, a binary
+  or is too large to highlight (over 256 KiB: plain, a Markdown file
+  too). A link at the file's path is never followed out of where the
+  agent may read, and a pipe or device is named, never waited on. An
+  image, a binary
   file, a directory, a missing file or one outside where the agent's
   file tools read without asking (the workspace, its scratch directory,
   your skill directories and granted directories; never rkat-tui's own

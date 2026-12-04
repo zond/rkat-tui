@@ -385,7 +385,7 @@ pub fn compose(
     // side pane at a file.
     let show_file =
         super::preview::ShowFileSwitch::new(crate::config::registry::show_file_in_force(&layers));
-    let show_files = Arc::new(super::preview::ShowFiles::default());
+    let show_files = Arc::new(super::preview::ShowFiles::new(show_file.clone()));
     let daemon_endpoints = endpoints.clone();
     // `assign` for every agent and helper, held to `helpers.max_live`; it
     // seats through the mob state made below.

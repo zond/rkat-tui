@@ -2,7 +2,7 @@
 
 use super::{
     CallMeta, MAX_FILE_READ_BYTES, READ_FILE, ReadRefusal, Shared, ToolFailure, ToolOutcome,
-    looks_binary, read_capped, truncate_line,
+    looks_binary, truncate_line,
 };
 use meerkat_core::ToolDef;
 use serde::Deserialize;
@@ -51,24 +51,23 @@ pub(crate) fn run(shared: &Shared, call: CallMeta, args: ReadFileArgs) -> ToolOu
     let resolved = shared.resolve(READ_FILE, &args.path)?;
     let display = shared.display(&resolved);
 
-    // Take the mtime before reading: if the file changes in between, the
-    // recorded mtime is older than the content and later writes are refused.
-    let meta =
-        std::fs::metadata(&resolved.abs).map_err(|err| ToolFailure::io("read", &display, &err))?;
-    if meta.is_dir() {
-        return Err(ToolFailure::recoverable(format!(
-            "{display} is a directory; use glob (e.g. pattern `*` with path `{display}`) to list its contents"
-        )));
-    }
-    // A FIFO would block the open forever and a device may never end.
-    if !meta.is_file() {
-        return Err(ReadRefusal::NotRegular(meta.file_type()).into_failure("read", &display));
-    }
+    // One open of the checked (canonical) path, judged by its handle: no
+    // link followed at its end, no wait on a FIFO, the handle still at
+    // that path ([`super::read_checked`]). The mtime is the handle's,
+    // taken before the read: if the file changes meanwhile, the recorded
+    // mtime is older than the content and later writes are refused.
+    let (read, meta) = match super::read_checked(&resolved.abs, MAX_FILE_READ_BYTES) {
+        Ok(read) => read,
+        Err(ReadRefusal::NotRegular(kind)) if kind.is_dir() => {
+            return Err(ToolFailure::recoverable(format!(
+                "{display} is a directory; use glob (e.g. pattern `*` with path `{display}`) to list its contents"
+            )));
+        }
+        Err(refusal) => return Err(refusal.into_failure("read", &display)),
+    };
     let mtime = meta
         .modified()
         .map_err(|err| ToolFailure::io("read the modification time of", &display, &err))?;
-    let read = read_capped(&resolved.abs, MAX_FILE_READ_BYTES)
-        .map_err(|refusal| refusal.into_failure("read", &display))?;
     let bytes = read.bytes;
     if looks_binary(&bytes) {
         return Err(ToolFailure::recoverable(format!(

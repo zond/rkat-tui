@@ -903,6 +903,122 @@ fn open_log_rotating_at(path: &Path, limit: u64) -> std::io::Result<OpenedLog> {
     Ok(OpenedLog { file, not_rotated })
 }
 
+/// Why [`open_checked`] did not open a file.
+#[derive(Debug, thiserror::Error)]
+pub enum OpenError {
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    /// The file opened is not the one at the path checked: a link was put
+    /// in place of the file or of a directory above it after the check.
+    #[error("the path changed while it was opened (a link took its place)")]
+    Moved,
+}
+
+/// Open the file at `abs`, a canonical path (as [`ProjectRoot::resolve`]
+/// gives it, every link already resolved and checked), for reading, so
+/// that what is read is what was checked:
+///
+/// - the open does not follow a link at the path's end (`O_NOFOLLOW`: a
+///   file swapped for a link after the check fails to open) and never
+///   blocks (`O_NONBLOCK`: a FIFO opens at once, unread, where a plain
+///   open waits for a writer forever);
+/// - the handle's own path must still be `abs` (a directory above it
+///   swapped for a link lands elsewhere: [`OpenError::Moved`]). Linux
+///   reads it from `/proc/self/fd`; macOS asks the kernel (`F_GETPATH`);
+///   where neither answers, the path is canonicalised again and must be
+///   `abs` and the same file (device and inode) as the handle.
+///
+/// The handle's metadata comes with it: the caller decides on its type
+/// (a FIFO, a device, a directory) from the handle, never from the path.
+///
+/// # Errors
+///
+/// The open's error (not found, a link at the end: `ELOOP`), or
+/// [`OpenError::Moved`].
+pub fn open_checked(abs: &Path) -> Result<(std::fs::File, std::fs::Metadata), OpenError> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use nix::fcntl::OFlag;
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags((OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC).bits());
+    }
+    let file = options.open(abs)?;
+    let meta = file.metadata()?;
+    if !opened_at(&file, &meta, abs) {
+        return Err(OpenError::Moved);
+    }
+    Ok((file, meta))
+}
+
+/// The type of the entry at `abs` (its own: a link at the end is not
+/// followed) when it is neither a regular file, a directory nor a link:
+/// what names a file the open refused (a socket cannot be opened). Only
+/// words: nothing is read from it.
+#[must_use]
+pub fn special_kind(abs: &Path) -> Option<std::fs::FileType> {
+    std::fs::symlink_metadata(abs)
+        .ok()
+        .map(|meta| meta.file_type())
+        .filter(|kind| !kind.is_file() && !kind.is_dir() && !kind.is_symlink())
+}
+
+/// Whether the open `file` (with metadata `meta`) is the file at `abs`.
+fn opened_at(file: &std::fs::File, meta: &std::fs::Metadata, abs: &Path) -> bool {
+    if let Some(real) = handle_path(file) {
+        return same_path(&real, abs);
+    }
+    // No kernel answer: the path again, and the same file.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        std::fs::canonicalize(abs).is_ok_and(|again| again == abs)
+            && std::fs::symlink_metadata(abs)
+                .is_ok_and(|there| there.dev() == meta.dev() && there.ino() == meta.ino())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        std::fs::canonicalize(abs).is_ok_and(|again| again == abs)
+    }
+}
+
+/// The path the kernel holds for the open `file`, where it says.
+fn handle_path(file: &std::fs::File) -> Option<PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd as _;
+        std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).ok()
+    }
+    #[cfg(target_vendor = "apple")]
+    {
+        use std::os::fd::AsRawFd as _;
+        let mut path = PathBuf::new();
+        nix::fcntl::fcntl(file.as_raw_fd(), nix::fcntl::FcntlArg::F_GETPATH(&mut path))
+            .ok()
+            .map(|_| path)
+    }
+    #[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
+    {
+        let _ = file;
+        None
+    }
+}
+
+/// Whether the kernel's path `real` of a handle is `abs` (on a file system
+/// that folds case, such as macOS's, ignoring ASCII case).
+fn same_path(real: &Path, abs: &Path) -> bool {
+    if real == abs {
+        return true;
+    }
+    cfg!(target_vendor = "apple")
+        && real
+            .to_str()
+            .zip(abs.to_str())
+            .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
+}
+
 /// This machine's host name.
 #[must_use]
 pub fn local_host() -> Option<String> {

@@ -6287,3 +6287,79 @@ Tests: `approval::engine::tests::plan_mode_denies_writes_and_commands_with_the_p
 `classifier_llm::the_read_only_review_retries_a_cut_off_answer_and_never_guesses`;
 `ui::tests::plan::*`; `ui::tests::sidebar::a_plan_opens_in_the_pane_s_plan_tab_without_the_focus`,
 `no_plan_tab_opens_while_the_pane_does_not_show`.
+
+## File previews and `show_file` after their review (2026-12-04)
+
+**One open, judged by the handle.** The preview checked a path, then
+opened it by name (`metadata`, then `File::open`): the agent's shell
+could swap the file for a link into the realm between the two, or for a
+FIFO (the open then waits for a writer forever, holding a blocking
+thread). `paths::open_checked` opens the checked canonical path once
+with `O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC` (nix's `OFlag` through
+`OpenOptionsExt::custom_flags`; nix is already a dependency, no
+`unsafe`), takes the type and size from the handle (`fstat`), and
+requires the handle's own path to be the checked one: Linux reads
+`/proc/self/fd/<fd>`, macOS asks `F_GETPATH` (nix's safe wrapper; equal
+ignoring ASCII case there), and elsewhere the path is canonicalised again
+and must be the same device and inode as the handle. A link at the end
+fails the open (`ELOOP`); a directory above swapped for a link is
+`Moved`; either is refused as "changed while it was opened". Requiring
+the very path the permission check approved is stronger than running
+the check again on the real path (which would accept another permitted
+file). `read_file` (and `edit_file`'s read) use the same open
+(`tools::read_checked`): a link that resolves inside the workspace still
+reads, since the gate and the read both use its canonical path. The
+searches' reads (`open_regular`) keep following a link at the end (as a
+search did) but open without blocking and judge the handle, so no tool
+waits on a FIFO.
+
+**What the agent and its clients hear.** `show_file`'s push goes only
+to the clients bound to that agent (`Decisions::connect_for`,
+`send_to_agent`); an answer counts only from such a client, once per
+connection (`Caller::connection`), for a push still waiting; the waiting
+entry leaves when the wait ends however it ends (a drop guard). Answers
+are `shown`, `told` (pane off) or `full` (the user's tabs fill the
+pane). A path the agent may not show gets one sentence that says
+nothing of what lies there; the reasons stay in the user's preview.
+`agent.show_file = false` now refuses at the call (applies at once).
+
+**The user's pane stays the user's.** An agent's file opens in the
+background while the pane has the focus (its label `•` until drawn);
+an open file's view moves only to a line the agent names; agent tabs go
+first at the cap, an agent tab never closes one of the user's, and with
+eight user tabs the agent is told the tabs are full. Eviction waits for
+the new tab's first read, so a duplicate under another spelling closes
+nothing. Notices of a path keep their target beside them
+(`Files::notice_targets`, by block, cleared when the transcript is
+replaced), never parsed back out of their words.
+
+**Clicks on links** hit-test the renderer's own record of where each
+link's text, its ` (url)` and each inline code span went
+(`markdown::markdown_hits`, a target index carried on each word through
+the wrapping), at the transcript's width, checked against the line
+drawn; a word the link shares with the prose opens nothing.
+
+**Drawing.** The text drawn is always the text read: a highlight gives
+only the styles of byte stretches of it (`colour`), so a stale one can
+miscolour, never show old words; the highlight key adds a hash of the
+text. File names, the title row and the Files rows are sanitised before
+they are measured. The Files tab's click opens the path its row showed.
+Markdown previews over the highlight cap show as plain text. A
+highlight task that fails answers `Msg::HighlightFailed` (plain, F5
+asks again); at most two run at once (a semaphore in the UI loop).
+
+Tests: `daemon::preview::tests::{a_swapped_path_is_refused_and_a_fifo_never_blocks,
+the_agent_hears_the_best_answer, the_wait_ends_at_shown_all_answers_or_its_bound,
+answers_count_once_and_only_from_the_agent_s_clients}`,
+`tools::tests::read_checked_reads_only_the_checked_file`,
+`previews::a_preview_follows_no_link_out_and_never_blocks`,
+`previews::show_file_pushes_to_the_client_and_tells_the_agent_its_answer`,
+`ui::tests::previews::{a_same_length_same_time_rewrite_shows_the_new_text,
+a_failed_highlight_stays_plain_and_f5_asks_again, a_large_markdown_file_is_shown_plain,
+a_clicked_path_s_notice_opens_that_path,
+the_agent_s_file_opens_in_the_background_while_the_user_has_the_pane,
+the_agent_moves_an_open_file_s_view_only_to_a_named_line,
+the_agent_never_evicts_the_user_s_tabs, a_duplicate_at_the_cap_evicts_nothing,
+only_a_click_on_the_link_itself_opens_it,
+control_and_bidi_characters_in_names_are_drawn_safely,
+a_files_row_click_opens_the_path_it_showed}`.

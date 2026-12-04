@@ -151,8 +151,8 @@ pub(super) struct PaneFrame {
     pub(super) closes: Vec<(u64, u16)>,
     /// The tab's view, under the tab bar.
     pub(super) body: Rect,
-    /// The Files tab's rows: the screen row and the index in its list.
-    pub(super) rows: Vec<(u16, usize)>,
+    /// The Files tab's rows: the screen row and the path it showed.
+    pub(super) rows: Vec<(u16, String)>,
 }
 
 /// The side pane's state.
@@ -631,9 +631,9 @@ impl App {
                         self.sidebar.tab = *tab;
                     }
                 } else if self.sidebar.tab == PaneTab::Files
-                    && let Some((_, index)) = frame.rows.iter().find(|(y, _)| *y == m.row)
+                    && let Some((_, path)) = frame.rows.iter().find(|(y, _)| *y == m.row)
                 {
-                    self.open_listed(*index, fx);
+                    self.open_listed_path(path, fx);
                 }
                 Some(true)
             }

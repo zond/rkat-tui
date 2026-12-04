@@ -641,6 +641,9 @@ pub enum Msg {
         key: sidebar::files::HighlightKey,
         lines: Option<highlight::Highlighted>,
     },
+    /// The UI loop's highlight of this version ended without an answer
+    /// (its task panicked): the file stays plain, F5 asks again.
+    HighlightFailed(sidebar::files::HighlightKey),
     /// The runner's answer to [`Effect::DecideQuit`].
     QuitDecided(QuitDecision),
     /// A re-home moved this client to another workspace (`/rehome`): `@`
@@ -903,10 +906,11 @@ pub enum Effect {
         path: String,
     },
     /// Tell the daemon what became of the agent's `show_file` `id`: the
-    /// side pane opened it (`shown`), or the user was told its path.
+    /// side pane opened it, or the user was told its path (the pane off,
+    /// or its tabs all the user's).
     ShowFileAck {
         id: u64,
-        shown: bool,
+        answer: crate::daemon::protocol::ShowFileAnswer,
     },
     /// A compaction completed: read its summary from the conversation's
     /// record (`rkat/transcript`; the event carries only its figures) and
@@ -2128,6 +2132,7 @@ impl App {
             Msg::Previewed { id, read } => self.previewed(id, read),
             Msg::ShowFile { id, display, line } => self.agent_shows(id, &display, line, &mut fx),
             Msg::Highlighted { key, lines } => self.highlighted(key, lines),
+            Msg::HighlightFailed(key) => self.highlight_failed(&key),
             Msg::Escalation(prompt, id) => {
                 self.escalation(prompt, id, now);
                 self.notify();
@@ -2257,6 +2262,8 @@ impl App {
                 self.panel_selected = None;
                 self.helper_view = None;
                 self.sidebar.helper = None;
+                // The notices' blocks go (their numbers start again).
+                self.sidebar.files.notice_targets.clear();
                 self.transcript.reset(blocks);
                 self.last_seq = 0;
                 // Keep placeholders for messages still in flight.

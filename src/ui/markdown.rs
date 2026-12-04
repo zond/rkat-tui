@@ -106,6 +106,19 @@ pub fn render_markdown_in(md: &str, width: u16, t: &Theme) -> Vec<Line<'static>>
     r.finish()
 }
 
+/// Where the links (their text and their ` (url)`) and the inline code
+/// spans of `md` go when it is rendered `width` wide: what a click on a
+/// rendered cell opens, found by its line and column, never by its words.
+#[must_use]
+pub fn markdown_hits(md: &str, width: u16, t: &Theme) -> Vec<LinkHit> {
+    let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
+    let mut r = Renderer::new(usize::from(width), t);
+    for event in Parser::new_ext(md, opts) {
+        r.event(event);
+    }
+    r.finish_with_hits().1
+}
+
 /// [`render_markdown_in`] in the `terminal` theme.
 #[cfg(test)]
 pub fn render_markdown(md: &str, width: u16) -> Vec<Line<'static>> {
@@ -118,9 +131,29 @@ type Part = (String, Style);
 /// Inline token awaiting wrapping.
 #[derive(Debug)]
 enum Tok {
-    Word { parts: Vec<Part>, width: usize },
+    Word {
+        parts: Vec<Part>,
+        width: usize,
+        /// The link (or inline code span) a part of it belongs to: an
+        /// index into the renderer's targets.
+        target: Option<usize>,
+    },
     Space,
     Break,
+}
+
+/// Where a link's text (or its ` (url)`), or an inline code span, went
+/// in the rendered lines: what a click there opens
+/// ([`markdown_hits`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkHit {
+    /// The rendered line.
+    pub line: usize,
+    /// Its first display column, and one past its last.
+    pub from: usize,
+    pub to: usize,
+    /// The link's destination, or the code span's text.
+    pub target: String,
 }
 
 /// Block-level container that contributes a line prefix.
@@ -162,6 +195,14 @@ struct Renderer {
     pending_blank: Option<usize>,
     /// The colours.
     theme: Theme,
+    /// Every link's destination and inline code span's text, by index.
+    targets: Vec<String>,
+    /// The targets open now (the innermost last).
+    active: Vec<usize>,
+    /// The target of the word being built.
+    word_target: Option<usize>,
+    /// Where each target's words went.
+    hits: Vec<LinkHit>,
 }
 
 impl Renderer {
@@ -179,10 +220,19 @@ impl Renderer {
             code: None,
             table: None,
             pending_blank: None,
+            targets: Vec::new(),
+            active: Vec::new(),
+            word_target: None,
+            hits: Vec::new(),
         }
     }
 
-    fn finish(mut self) -> Vec<Line<'static>> {
+    fn finish(self) -> Vec<Line<'static>> {
+        self.finish_with_hits().0
+    }
+
+    /// The lines, and where the links and code spans went in them.
+    fn finish_with_hits(mut self) -> (Vec<Line<'static>>, Vec<LinkHit>) {
         if let Some(code) = self.code.take() {
             self.emit_code(&code);
         }
@@ -191,7 +241,14 @@ impl Renderer {
         if self.out.is_empty() {
             self.out.push(Line::default());
         }
-        self.out
+        (self.out, self.hits)
+    }
+
+    /// A new target `text` (a link's destination, a code span's text),
+    /// open from now on.
+    fn open_target(&mut self, text: String) {
+        self.targets.push(text);
+        self.active.push(self.targets.len() - 1);
     }
 
     fn event(&mut self, event: Event<'_>) {
@@ -294,7 +351,11 @@ impl Renderer {
             Tag::Strikethrough => self.inline.push(style::STRIKETHROUGH),
             Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. } => {
                 self.inline.push(style::link(&self.theme));
+                // The link's words start with the next character: a word
+                // already begun before it is not the link's.
+                self.end_word();
                 let start = self.toks.len();
+                self.open_target(dest_url.to_string());
                 self.links.push((dest_url.into_string(), start));
             }
             _ => {}
@@ -367,9 +428,14 @@ impl Renderer {
             }
             TagEnd::Link | TagEnd::Image => {
                 self.inline.pop();
+                // The link's own text ends here; its ` (url)` is the link's
+                // too.
+                self.end_word();
                 if let Some((url, start)) = self.links.pop() {
                     self.link_suffix(&url, start);
                 }
+                self.end_word();
+                self.active.pop();
             }
             _ => {}
         }
@@ -425,9 +491,20 @@ impl Renderer {
             return;
         }
         let st = self.current_style().patch(self.theme.code);
+        // Its own target (a click on a path in it opens it), unless a
+        // link around it is the target already.
+        let own = self.active.is_empty();
+        if own {
+            self.end_word();
+            self.open_target(code.to_string());
+        }
         // Spaces inside a code span do not break lines.
         for ch in code.chars() {
             self.push_char(ch, st);
+        }
+        if own {
+            self.end_word();
+            self.active.pop();
         }
     }
 
@@ -438,6 +515,9 @@ impl Renderer {
             c => c,
         };
         self.word_width += ch.width().unwrap_or(0);
+        if self.word_target.is_none() {
+            self.word_target = self.active.last().copied();
+        }
         match self.word.last_mut() {
             Some((s, last)) if *last == st => s.push(ch),
             _ => self.word.push((ch.to_string(), st)),
@@ -451,6 +531,7 @@ impl Renderer {
         self.toks.push(Tok::Word {
             parts: std::mem::take(&mut self.word),
             width: std::mem::take(&mut self.word_width),
+            target: self.word_target.take(),
         });
     }
 
@@ -491,11 +572,37 @@ impl Renderer {
         let toks = std::mem::take(&mut self.toks);
         let avail = self.avail();
         for line in wrap_tokens(toks, avail) {
-            let spans = line
-                .into_iter()
-                .map(|(s, st)| Span::styled(s, st))
-                .collect();
+            // Where each target's pieces go on the line, after its prefix.
+            let mut col = 0;
+            let mut stretches: Vec<(usize, usize, usize)> = Vec::new();
+            let mut spans = Vec::with_capacity(line.len());
+            for (s, st, target) in line {
+                let w = display_width(&s);
+                if let Some(target) = target {
+                    match stretches.last_mut() {
+                        Some((t, _, to)) if *t == target && *to == col => *to += w,
+                        _ => stretches.push((target, col, col + w)),
+                    }
+                }
+                col += w;
+                spans.push(Span::styled(s, st));
+            }
             self.emit_line(spans);
+            let Some(emitted) = self.out.last() else {
+                continue;
+            };
+            let prefix = emitted.width().saturating_sub(col);
+            let line_at = self.out.len() - 1;
+            for (target, from, to) in stretches {
+                if let Some(text) = self.targets.get(target) {
+                    self.hits.push(LinkHit {
+                        line: line_at,
+                        from: prefix + from,
+                        to: prefix + to,
+                        target: text.clone(),
+                    });
+                }
+            }
         }
     }
 
@@ -785,10 +892,14 @@ fn fit_columns(natural: &[usize], budget: usize) -> Option<Vec<usize>> {
 }
 
 /// Greedy word wrap of inline tokens into lines of at most `avail` columns.
-fn wrap_tokens(toks: Vec<Tok>, avail: usize) -> Vec<Vec<Part>> {
+/// A wrapped line's piece: its text, its style and the target it belongs
+/// to.
+type Piece = (String, Style, Option<usize>);
+
+fn wrap_tokens(toks: Vec<Tok>, avail: usize) -> Vec<Vec<Piece>> {
     let avail = avail.max(1);
     let mut lines = Vec::new();
-    let mut cur: Vec<Part> = Vec::new();
+    let mut cur: Vec<Piece> = Vec::new();
     let mut cur_w = 0usize;
     let mut space = false;
     for tok in toks {
@@ -799,14 +910,19 @@ fn wrap_tokens(toks: Vec<Tok>, avail: usize) -> Vec<Vec<Part>> {
                 cur_w = 0;
                 space = false;
             }
-            Tok::Word { parts, width } => {
+            Tok::Word {
+                parts,
+                width,
+                target,
+            } => {
                 let sp = usize::from(space && cur_w > 0);
                 space = false;
+                let pieces = parts.into_iter().map(|(text, st)| (text, st, target));
                 if cur_w + sp + width <= avail {
                     if sp == 1 {
-                        cur.push((" ".to_string(), Style::default()));
+                        cur.push((" ".to_string(), Style::default(), None));
                     }
-                    cur.extend(parts);
+                    cur.extend(pieces);
                     cur_w += sp + width;
                     continue;
                 }
@@ -815,11 +931,11 @@ fn wrap_tokens(toks: Vec<Tok>, avail: usize) -> Vec<Vec<Part>> {
                     cur_w = 0;
                 }
                 if width <= avail {
-                    cur = parts;
+                    cur = pieces.collect();
                     cur_w = width;
                     continue;
                 }
-                for (text, st) in parts {
+                for (text, st, target) in pieces {
                     for ch in text.chars() {
                         let cw = ch.width().unwrap_or(0);
                         if cur_w + cw > avail && cur_w > 0 {
@@ -827,8 +943,8 @@ fn wrap_tokens(toks: Vec<Tok>, avail: usize) -> Vec<Vec<Part>> {
                             cur_w = 0;
                         }
                         match cur.last_mut() {
-                            Some((s, last)) if *last == st => s.push(ch),
-                            _ => cur.push((ch.to_string(), st)),
+                            Some((s, last, _)) if *last == st => s.push(ch),
+                            _ => cur.push((ch.to_string(), st, target)),
                         }
                         cur_w += cw;
                     }

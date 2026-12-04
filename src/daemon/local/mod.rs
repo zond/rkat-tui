@@ -414,7 +414,7 @@ impl Local {
             method::Skills, Empty {} => self.skill_list().await;
             method::Endpoints, Empty {} => Ok(self.endpoint_list());
             method::Preview, protocol::PreviewParams { path } => self.preview(&caller, &path).await;
-            method::ShowFileAck, protocol::ShowFileAckParams { id, shown } => self.show_file_ack(&caller, id, shown);
+            method::ShowFileAck, protocol::ShowFileAckParams { id, answer } => self.show_file_ack(&caller, id, answer);
             method::Endpoint, protocol::SessionParams { session_id } => Ok(self.endpoint_of(&session_id).await);
             method::Usage, protocol::SessionParams { session_id } => self.usage(session_id).await;
             method::Tasks, protocol::SessionParams { session_id } => self.tasks(&session_id).await;

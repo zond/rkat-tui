@@ -43,6 +43,39 @@ fn role_style(role: SynRole, t: &Theme) -> Style {
     }
 }
 
+/// The line `raw` cut into stretches styled by the highlighted line
+/// `roles`: each highlighted piece gives the style of as many bytes of
+/// `raw` as its own text has. The text is always `raw`'s: a highlight of
+/// another version of the file can only colour it wrongly, never show
+/// other words; what the pieces do not cover is plain.
+fn colour<'a>(
+    raw: &'a str,
+    roles: Option<&[(SynRole, String)]>,
+    t: &Theme,
+) -> Vec<(Style, &'a str)> {
+    let Some(roles) = roles else {
+        return vec![(Style::default(), raw)];
+    };
+    let mut out = Vec::new();
+    let mut at = 0;
+    for (role, text) in roles {
+        let end = (at + text.len()).min(raw.len());
+        let Some(stretch) = raw.get(at..end) else {
+            break;
+        };
+        if !stretch.is_empty() {
+            out.push((role_style(*role, t), stretch));
+        }
+        at = end;
+    }
+    if let Some(rest) = raw.get(at..)
+        && !rest.is_empty()
+    {
+        out.push((Style::default(), rest));
+    }
+    out
+}
+
 /// `pieces` in at most `width` columns: cut with a faint `…` when longer.
 fn fit<'a>(
     pieces: impl Iterator<Item = (Style, &'a str)>,
@@ -82,7 +115,11 @@ pub(super) fn file_tab(app: &mut App, id: u64, body: Rect) -> Vec<Line<'static>>
     let Some(tab) = app.sidebar.files.tab_mut(id) else {
         return Vec::new();
     };
-    let mut title = format!(" {}", tab.display());
+    // Drawn: seen.
+    tab.unseen = false;
+    // A path is the agent's or the file system's words: sanitised (a
+    // control or bidi character is `�`) before it is measured or drawn.
+    let mut title = format!(" {}", sanitize(tab.display()).replace('\n', "\u{fffd}"));
     let markdown = tab.is_markdown();
     let mut lines: Vec<Line<'static>> = Vec::new();
     let body_height = height.saturating_sub(1);
@@ -110,9 +147,14 @@ pub(super) fn file_tab(app: &mut App, id: u64, body: Rect) -> Vec<Line<'static>>
                         size_words(file.len)
                     ));
                 }
-                if !markdown && text.len() > HIGHLIGHT_MAX_BYTES {
+                if text.len() > HIGHLIGHT_MAX_BYTES {
+                    let what = if tab.markdown_name() {
+                        "Markdown shown as plain text"
+                    } else {
+                        "plain"
+                    };
                     title.push_str(&format!(
-                        " · plain: over {} is not highlighted",
+                        " · {what}: over {} is not highlighted",
                         size_words(HIGHLIGHT_MAX_BYTES as u64)
                     ));
                 }
@@ -139,26 +181,15 @@ pub(super) fn file_tab(app: &mut App, id: u64, body: Rect) -> Vec<Line<'static>>
                     let room = w.saturating_sub(gutter + 1);
                     let highlighted = match &tab.painted {
                         Painted::Lines(lines) => Some(Arc::clone(lines)),
-                        Painted::NotYet | Painted::Plain => None,
+                        Painted::NotYet | Painted::Plain | Painted::Failed => None,
                     };
                     for (n, raw) in text.lines().enumerate().skip(tab.top).take(body_height) {
                         let mut spans = vec![Span::styled(format!("{:>gutter$} ", n + 1), t.faint)];
-                        match highlighted.as_ref().and_then(|lines| lines.get(n)) {
-                            Some(pieces) => spans.extend(fit(
-                                pieces
-                                    .iter()
-                                    .map(|(role, text)| (role_style(*role, t), text.as_str())),
-                                room,
-                                t,
-                            )),
-                            None => {
-                                spans.extend(fit(
-                                    std::iter::once((Style::default(), raw)),
-                                    room,
-                                    t,
-                                ));
-                            }
-                        }
+                        // The text drawn is the text read; the highlight
+                        // gives only the colours of its stretches.
+                        let roles = highlighted.as_ref().and_then(|lines| lines.get(n));
+                        let pieces = colour(raw, roles.map(Vec::as_slice), t);
+                        spans.extend(fit(pieces.into_iter(), room, t));
                         lines.push(Line::from(spans));
                     }
                 }
@@ -208,12 +239,13 @@ pub(super) fn file_tab(app: &mut App, id: u64, body: Rect) -> Vec<Line<'static>>
 /// The Files tab: the files this conversation's file tools read or
 /// wrote, the latest first, an edited one marked `✎`; the highlighted
 /// row reversed while the pane has the focus. With the rows' screen
-/// lines (their index in the list) for the mouse.
+/// lines and the path each showed, for the mouse (a click opens the path
+/// the row showed, however the list changed since).
 pub(super) fn files_tab(
     app: &mut App,
     body: Rect,
     focused: bool,
-) -> (Vec<Line<'static>>, Vec<(u16, usize)>) {
+) -> (Vec<Line<'static>>, Vec<(u16, String)>) {
     let t = app.theme();
     let w = usize::from(body.width).max(4);
     let dim = Style::default().add_modifier(Modifier::DIM);
@@ -246,7 +278,9 @@ pub(super) fn files_tab(
     let mut hits = Vec::new();
     for (index, row) in rows.iter().enumerate().skip(files.list_top).take(height) {
         let mark = if row.edited { "✎ " } else { "  " };
-        let text = truncate_to_width(&format!(" {mark}{}", row.path), w);
+        // The agent's words: sanitised before they are measured or drawn.
+        let path = sanitize(&row.path).replace('\n', "\u{fffd}");
+        let text = truncate_to_width(&format!(" {mark}{path}"), w);
         let mut line = Line::raw(text);
         if index == files.selected {
             line = line.patch_style(if focused {
@@ -258,7 +292,7 @@ pub(super) fn files_tab(
         let y = body
             .y
             .saturating_add(u16::try_from(lines.len()).unwrap_or(u16::MAX));
-        hits.push((y, index));
+        hits.push((y, row.path.clone()));
         lines.push(line);
     }
     (lines, hits)

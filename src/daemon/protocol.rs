@@ -91,8 +91,20 @@ pub struct ShowFileNote {
 #[serde(deny_unknown_fields)]
 pub struct ShowFileAckParams {
     pub id: u64,
-    /// The side pane opened it (else the user was told its path).
-    pub shown: bool,
+    pub answer: ShowFileAnswer,
+}
+
+/// What a client did with an agent's `show_file`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShowFileAnswer {
+    /// Its side pane opened the file in a tab.
+    Shown,
+    /// Its side pane is off or too narrow: the user was told the path.
+    Told,
+    /// Its side pane's file tabs are all the user's: the user was told
+    /// the path.
+    Full,
 }
 
 /// [`method::Preview`]'s parameters.

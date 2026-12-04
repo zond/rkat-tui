@@ -823,7 +823,7 @@ impl Runner {
     /// Tell the daemon what this client did with the agent's `show_file`
     /// `id` (`rkat/show_file_ack`); a failure is only logged (the agent's
     /// tool says the client did not answer).
-    pub(super) fn show_file_ack(&self, id: u64, shown: bool) {
+    pub(super) fn show_file_ack(&self, id: u64, answer: protocol::ShowFileAnswer) {
         let Some(connection) = self.connection() else {
             return;
         };
@@ -832,7 +832,7 @@ impl Runner {
                 CALL_TIMEOUT,
                 remote::call::<protocol::method::ShowFileAck>(
                     &connection,
-                    &protocol::ShowFileAckParams { id, shown },
+                    &protocol::ShowFileAckParams { id, answer },
                 ),
             )
             .await

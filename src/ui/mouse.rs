@@ -433,24 +433,61 @@ impl App {
     fn path_at(&mut self, row: u16, pos: CellPos) -> Option<(String, Option<usize>)> {
         use crate::tools::{EDIT_FILE, READ_FILE, WRITE_FILE};
         let id = self.block_at_row(row)?;
-        let first = self.line_in_block(row, id) == Some(0);
+        let in_block = self.line_in_block(row, id);
         let line = self.layout_line(pos.line)?;
-        let word = selection::word_at(&line, pos.col);
         match self.transcript.block(id)? {
             Block::Tool {
                 tool, args, head, ..
-            } if first && matches!(tool.as_str(), READ_FILE | WRITE_FILE | EDIT_FILE) => {
-                let word = word?;
+            } if in_block == Some(0)
+                && matches!(tool.as_str(), READ_FILE | WRITE_FILE | EDIT_FILE) =>
+            {
+                let word = selection::word_at(&line, pos.col)?;
                 let path = args.get("path")?.as_str()?;
                 (word.chars().count() >= 2
                     && word != head.verb
                     && head.object.contains(word.as_str()))
                 .then(|| (path.to_string(), None))
             }
-            Block::Assistant { md } => super::sidebar::files::link_target(md, &word?),
-            Block::Notice { text, .. } => super::sidebar::files::notice_target(text),
+            block @ Block::Assistant { md } => self.link_at(block, md, in_block?, &line, pos.col),
+            Block::Notice { .. } => self.sidebar.files.notice_targets.get(&id).cloned(),
             _ => None,
         }
+    }
+
+    /// The local file of the link (or inline code span) drawn at column
+    /// `col` of line `in_block` of the answer `block` (Markdown `md`),
+    /// whose laid-out line is `shown`: the renderer's own record of where
+    /// each link went ([`super::markdown::markdown_hits`]), at the width the
+    /// transcript was laid out at. A click anywhere else is the block's.
+    fn link_at(
+        &self,
+        block: &Block,
+        md: &str,
+        in_block: usize,
+        shown: &Line<'_>,
+        col: usize,
+    ) -> Option<(String, Option<usize>)> {
+        let width = self.mouse.transcript_area.width;
+        let t = self.theme();
+        let lines = super::render::block_lines_in(block, width, t);
+        // The answer's lines are the Markdown's behind a two-column bullet
+        // or indent; checked against what was drawn (a view that lays the
+        // block out otherwise finds nothing).
+        let first = lines
+            .iter()
+            .position(|line| line.spans.first().is_some_and(|span| span.content == "• "))?;
+        let text =
+            |line: &Line<'_>| -> String { line.spans.iter().map(|s| s.content.as_ref()).collect() };
+        if lines.get(in_block).map(text)? != text(shown) {
+            return None;
+        }
+        let md_line = in_block.checked_sub(first)?;
+        let md_col = col.checked_sub(2)?;
+        let md_width = width.max(4) - 2;
+        super::markdown::markdown_hits(md, md_width, t)
+            .into_iter()
+            .find(|hit| hit.line == md_line && (hit.from..hit.to).contains(&md_col))
+            .and_then(|hit| super::sidebar::files::local_target(&hit.target))
     }
 
     /// A left click: expand or collapse the tool block under it; the line

@@ -118,6 +118,10 @@ async fn show_file_pushes_to_the_client_and_tells_the_agent_its_answer() {
         args: json!({ "path": path, "line": 3 }),
     };
     let outside = ws.sibling("elsewhere.txt").display().to_string();
+    let realm_file = common::realm_of(&ws.root)
+        .join("workspace.toml")
+        .display()
+        .to_string();
     let llm = ScriptedLlmClient::new(vec![
         call("s1", "src/a.rs"),
         Step::Text("one"),
@@ -125,47 +129,76 @@ async fn show_file_pushes_to_the_client_and_tells_the_agent_its_answer() {
         Step::Text("two"),
         call("s3", &outside),
         Step::Text("three"),
+        call("s4", &realm_file),
+        Step::Text("four"),
     ]);
     let daemon = Running::start(&ws.root, &llm).await;
-    let (connection, mut notes) = daemon.connect_bound_with_notes().await;
-    let connection = Arc::new(connection);
-    // The client: the first push is shown, the second is not.
-    let answering = Arc::clone(&connection);
+    // Two clients of the agent, and a probe bound to none.
+    let (first, first_notes) = daemon.connect_bound_with_notes().await;
+    let (second, second_notes) = daemon.connect_bound_with_notes().await;
+    let (_probe, mut probe_notes) = daemon.connect_with_notes().await;
+    let first = Arc::new(first);
+    let second = Arc::new(second);
     let seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
-    let pushes = Arc::clone(&seen);
-    let client = tokio::spawn(async move {
-        let mut shown = true;
-        while let Some(note) = notes.recv().await {
-            if note.method != protocol::SHOW_FILE {
-                continue;
+    // A client answering each push with `answer(n)` (n: the push's count).
+    let client = |connection: &Arc<rkat_tui::client::transport::Connection>,
+                  mut notes: tokio::sync::mpsc::UnboundedReceiver<
+        rkat_tui::client::transport::Notification,
+    >,
+                  answer: fn(usize) -> protocol::ShowFileAnswer| {
+        let answering = Arc::clone(connection);
+        let pushes = Arc::clone(&seen);
+        tokio::spawn(async move {
+            let mut n = 0;
+            while let Some(note) = notes.recv().await {
+                if note.method != protocol::SHOW_FILE {
+                    continue;
+                }
+                let push: protocol::ShowFileNote = serde_json::from_value(note.params).unwrap();
+                pushes.lock().push(push.clone());
+                let params = protocol::ShowFileAckParams {
+                    id: push.id,
+                    answer: answer(n),
+                };
+                remote::call::<method::ShowFileAck>(&answering, &params)
+                    .await
+                    .unwrap();
+                // The same answer again counts once.
+                remote::call::<method::ShowFileAck>(&answering, &params)
+                    .await
+                    .unwrap();
+                n += 1;
             }
-            let push: protocol::ShowFileNote = serde_json::from_value(note.params).unwrap();
-            pushes.lock().push(push.clone());
-            remote::call::<method::ShowFileAck>(
-                &answering,
-                &protocol::ShowFileAckParams { id: push.id, shown },
-            )
-            .await
-            .unwrap();
-            shown = false;
+        })
+    };
+    // The first client's pane is closed; the second shows the first push
+    // only.
+    let a = client(&first, first_notes, |_| protocol::ShowFileAnswer::Told);
+    let b = client(&second, second_notes, |n| {
+        if n == 0 {
+            protocol::ShowFileAnswer::Shown
+        } else {
+            protocol::ShowFileAnswer::Told
         }
     });
-    daemon.prompt(&connection, "show it").await;
-    daemon.prompt(&connection, "again").await;
-    daemon.prompt(&connection, "outside").await;
+    daemon.prompt(&first, "show it").await;
+    daemon.prompt(&first, "again").await;
+    daemon.prompt(&first, "outside").await;
+    daemon.prompt(&first, "the realm").await;
     let requests = llm.requests();
     // Each call's result is in the request after it.
     let told = |id: &str| {
         let at = match id {
             "s1" => 1,
             "s2" => 3,
-            _ => 5,
+            "s3" => 5,
+            _ => 7,
         };
         common::tool_text(&requests[at], id)
     };
     assert!(
         told("s1").contains("shown in the user's side pane: `src/a.rs` at line 3"),
-        "{}",
+        "one client showed it: {}",
         told("s1")
     );
     assert!(
@@ -173,21 +206,114 @@ async fn show_file_pushes_to_the_client_and_tells_the_agent_its_answer() {
         "{}",
         told("s2")
     );
-    assert!(
-        told("s3").contains("outside the workspace"),
-        "{}",
-        told("s3")
-    );
+    // Outside and sealed alike: one sentence that says nothing of what
+    // lies there.
+    for (id, given) in [("s3", &outside), ("s4", &realm_file)] {
+        assert_eq!(
+            told(id),
+            format!(
+                "`{given}` is not in the workspace or a directory you may read: nothing was shown"
+            )
+        );
+    }
     let pushes = seen.lock().clone();
-    assert_eq!(pushes.len(), 2, "the refused path was not pushed");
+    assert_eq!(pushes.len(), 4, "two pushes, to both clients; none refused");
     assert_eq!(pushes[0].display, "src/a.rs");
     assert_eq!(pushes[0].line, Some(3));
     assert_eq!(
         pushes[0].path,
         ws.root.join("src/a.rs").canonicalize().unwrap()
     );
-    client.abort();
-    drop(connection);
+    // The probe, bound to no agent, never heard of it.
+    while let Ok(note) = probe_notes.try_recv() {
+        assert_ne!(note.method, protocol::SHOW_FILE);
+    }
+    assert_eq!(
+        daemon.local().core().show_files.waiting(),
+        0,
+        "none left waiting"
+    );
+    a.abort();
+    b.abort();
+    drop(first);
+    drop(second);
+    daemon.stop().await;
+}
+
+/// A preview reads what was checked: a link in the workspace to a file
+/// outside, or into the realm, and a `..` path into the realm, are
+/// refused; a link to a file in the workspace reads; a FIFO is answered
+/// at once; a user's deny rule for `read_file` refuses; a directory the
+/// user granted reads.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_preview_follows_no_link_out_and_never_blocks() {
+    let ws = Workspace::new();
+    std::fs::create_dir_all(ws.root.join("src")).unwrap();
+    std::fs::write(ws.root.join("src/a.rs"), "fn main() {}\n").unwrap();
+    std::fs::write(ws.root.join("denied.txt"), "no\n").unwrap();
+    let outside = ws.sibling("outside.txt");
+    std::fs::write(&outside, "secret-ish\n").unwrap();
+    let granted = ws.sibling("granted");
+    std::fs::create_dir_all(&granted).unwrap();
+    std::fs::write(granted.join("g.txt"), "granted\n").unwrap();
+    let realm = common::realm_of(&ws.root);
+    std::os::unix::fs::symlink(&outside, ws.root.join("out.txt")).unwrap();
+    std::os::unix::fs::symlink(realm.join("workspace.toml"), ws.root.join("realm.toml")).unwrap();
+    std::os::unix::fs::symlink(ws.root.join("src/a.rs"), ws.root.join("inside.rs")).unwrap();
+    nix::unistd::mkfifo(&ws.root.join("pipe"), nix::sys::stat::Mode::S_IRWXU).unwrap();
+    let llm = ScriptedLlmClient::new(vec![Step::Text("ok")]);
+    let granted_arg = granted.display().to_string();
+    let daemon = Running::start_with(
+        &common::args_with(
+            &ws.root,
+            &[
+                "--deny",
+                "read_file=denied.txt",
+                "--confinement-read",
+                &granted_arg,
+            ],
+        ),
+        Running::options(&ws.root, &llm),
+    )
+    .await;
+    let bound = daemon.connect_bound().await;
+    for path in ["out.txt", "realm.toml", "denied.txt"] {
+        assert!(
+            matches!(
+                preview(&bound, path).await,
+                FilePreview::NotPermitted { .. }
+            ),
+            "{path}"
+        );
+    }
+    let climb = format!(
+        "../{}/workspace.toml",
+        realm
+            .strip_prefix(ws.root.parent().unwrap())
+            .unwrap()
+            .display()
+    );
+    assert!(
+        matches!(
+            preview(&bound, &climb).await,
+            FilePreview::NotPermitted { .. }
+        ),
+        "{climb}"
+    );
+    assert!(
+        matches!(preview(&bound, "inside.rs").await, FilePreview::Text { ref text, .. } if text == "fn main() {}\n")
+    );
+    assert!(
+        matches!(preview(&bound, &granted.join("g.txt").display().to_string()).await, FilePreview::Text { ref text, .. } if text == "granted\n")
+    );
+    let fifo = tokio::time::timeout(std::time::Duration::from_secs(10), preview(&bound, "pipe"))
+        .await
+        .expect("a FIFO is answered at once");
+    assert!(
+        matches!(fifo, FilePreview::Unreadable { ref why, .. } if why.contains("not a regular file")),
+        "{fifo:?}"
+    );
+    drop(bound);
     daemon.stop().await;
 }
 

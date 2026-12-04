@@ -60,15 +60,18 @@ impl Local {
         &self,
         caller: &Caller,
         id: u64,
-        shown: bool,
+        answer: protocol::ShowFileAnswer,
     ) -> Result<Empty, Refusal> {
-        if caller.agent.is_none() {
+        let Some(agent) = caller.agent.as_deref() else {
             return Err(Refusal::new(
                 protocol::NOT_YOURS,
                 "only a client that works with an agent answers its show_file",
             ));
-        }
-        self.core.show_files.ack(id, shown);
+        };
+        // Counted only for a push to this connection's agent, once.
+        self.core
+            .show_files
+            .ack(agent, caller.connection, id, answer);
         Ok(Empty {})
     }
 }

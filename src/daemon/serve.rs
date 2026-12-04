@@ -621,7 +621,9 @@ impl LocalMethods for Local {
     }
 
     fn connect(&self, caller: &Caller, out: ClientOut) -> ClientGuard {
-        let guard = self.decisions().connect(out.clone());
+        let guard = self
+            .decisions()
+            .connect_for(out.clone(), caller.agent.clone());
         // Registered first: a later change is pushed to it; the mode and
         // whether its agent is idle now are told here (once more, at
         // worst).

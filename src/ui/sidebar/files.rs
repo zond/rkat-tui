@@ -9,9 +9,17 @@
 //! ([`crate::ui::Msg::ShowFile`]); it re-reads when the agent's file tools change
 //! the file (a diff arrives) and on F5. Text is highlighted off the UI
 //! thread ([`LocalEffect::Highlight`]), each highlight kept by the file's
-//! path, length and modification time so a re-read of an unchanged file
-//! or a theme change does not highlight again; Markdown files render
-//! with the transcript's renderer instead.
+//! path, length, modification time and a hash of its text, so a re-read
+//! of an unchanged file or a theme change does not highlight again; the
+//! text drawn is always the text read, the highlight giving only its
+//! colours. Markdown files up to the highlight cap render with the
+//! transcript's renderer instead.
+//!
+//! The agent's `show_file` never takes the user's view: while the pane
+//! has the focus its file opens in the background (marked `•`); it never
+//! closes a tab the user opened (its own tabs go first when the tabs are
+//! full, and with all eight the user's it is told so); and it moves the
+//! view of an open file only to a line it names.
 //!
 //! The tabs belong to the conversation: `/new`, `/resume` and a switch
 //! to another agent close them; a reattach to the same conversation
@@ -41,12 +49,25 @@ const GOTO_CONTEXT: usize = 3;
 /// it with.
 pub const SIDEBAR_HINT: &str = "/sidebar shows previews";
 
-/// Which version of a file a highlight is of.
+/// Which version of a file a highlight is of: its path, length and
+/// modification time, and a hash of the text read (a file rewritten
+/// within the clock's resolution to the same length is another version).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct HighlightKey {
     pub path: PathBuf,
     pub len: u64,
     pub modified_ms: Option<u64>,
+    pub content: u64,
+}
+
+/// A hash of `text` (within this process: what tells two versions of a
+/// file apart).
+#[must_use]
+pub fn content_hash(text: &str) -> u64 {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut hasher = std::hash::DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
 }
 
 /// A highlight for the UI loop to run off the UI thread
@@ -88,9 +109,18 @@ pub(in crate::ui) struct FileTab {
     pub(in crate::ui) goto: Option<usize>,
     /// The text shown, highlighted.
     pub(in crate::ui) painted: Painted,
+    /// The version of the text shown (set with it: its hash is taken
+    /// once per read).
+    pub(in crate::ui) key: Option<HighlightKey>,
     /// A Markdown file rendered at a width in a theme (the renderer
     /// fills it; a resize or a theme change renders again).
     pub(in crate::ui) rendered: Option<Rendered>,
+    /// The agent opened it (`show_file`): agent tabs are closed first
+    /// when the tabs are full, and never one the user opened for one.
+    pub(in crate::ui) by_agent: bool,
+    /// Opened in the background while the user had the pane: its label
+    /// is marked until the user looks at it.
+    pub(in crate::ui) unseen: bool,
 }
 
 /// A text's highlight.
@@ -101,6 +131,8 @@ pub(in crate::ui) enum Painted {
     NotYet,
     /// No grammar knows the file: it stays plain.
     Plain,
+    /// The highlighting task failed: plain, until F5 asks again.
+    Failed,
     Lines(Highlighted),
 }
 
@@ -145,31 +177,47 @@ impl FileTab {
         }
     }
 
-    /// Whether it renders as Markdown.
+    /// Whether it renders as Markdown: a Markdown file's text no larger
+    /// than the highlight cap (a larger one shows as plain text, so no
+    /// half megabyte is rendered on the UI thread).
     pub(in crate::ui) fn is_markdown(&self) -> bool {
-        let name = self.display().to_ascii_lowercase();
-        self.text().is_some()
-            && [".md", ".markdown", ".mdx"]
-                .iter()
-                .any(|ext| name.ends_with(ext))
+        self.text()
+            .is_some_and(|text| text.len() <= crate::ui::highlight::HIGHLIGHT_MAX_BYTES)
+            && self.markdown_name()
     }
 
-    /// Its tab's label: the file name.
+    /// Whether its name is a Markdown file's.
+    pub(in crate::ui) fn markdown_name(&self) -> bool {
+        let name = self.display().to_ascii_lowercase();
+        [".md", ".markdown", ".mdx"]
+            .iter()
+            .any(|ext| name.ends_with(ext))
+    }
+
+    /// Its tab's label: the file name, sanitised (a control or bidi
+    /// character in it is `�`), marked `•` while unseen.
     pub(in crate::ui) fn label(&self) -> String {
         let display = self.display();
-        Path::new(display)
+        let name = Path::new(display)
             .file_name()
             .and_then(|name| name.to_str())
-            .unwrap_or(display)
-            .to_string()
+            .unwrap_or(display);
+        let name = crate::ui::markdown::sanitize(name).replace('\n', "\u{fffd}");
+        if self.unseen {
+            format!("• {name}")
+        } else {
+            name
+        }
     }
 
-    fn key(&self) -> Option<HighlightKey> {
-        match &self.state {
-            FileState::Read(FilePreview::Text { file, .. }) => Some(HighlightKey {
+    /// The version of `state`'s text, when it is text.
+    fn key_of(state: &FileState) -> Option<HighlightKey> {
+        match state {
+            FileState::Read(FilePreview::Text { file, text, .. }) => Some(HighlightKey {
                 path: file.path.clone(),
                 len: file.len,
                 modified_ms: file.modified_ms,
+                content: content_hash(text),
             }),
             _ => None,
         }
@@ -203,6 +251,10 @@ pub(in crate::ui) struct Files {
     /// agent's name.
     session: Option<String>,
     agent: Option<String>,
+    /// The file each notice of a path (a click with the pane off, the
+    /// agent's `show_file`) opens when clicked, by its block: kept with the
+    /// notice, never read back out of its words.
+    pub(in crate::ui) notice_targets: std::collections::HashMap<crate::ui::BlockId, Target>,
 }
 
 impl Files {
@@ -309,59 +361,8 @@ pub fn local_target(dest: &str) -> Option<(String, Option<usize>)> {
     named.then(|| (path.to_string(), line.or(anchor_line)))
 }
 
-/// The local file the clicked `word` of the Markdown `md` names: a link
-/// whose text or destination holds the word, or an inline code span that
-/// is the word, when it names a local file ([`local_target`]).
-#[must_use]
-pub fn link_target(md: &str, word: &str) -> Option<(String, Option<usize>)> {
-    use pulldown_cmark::{Event, Parser, Tag, TagEnd};
-    let word = word.trim_matches(|c: char| matches!(c, '.' | ',' | ':' | ';' | '(' | ')' | '`'));
-    if word.is_empty() {
-        return None;
-    }
-    let mut link: Option<(String, String)> = None;
-    for event in Parser::new(md) {
-        match event {
-            Event::Start(Tag::Link { dest_url, .. }) => {
-                link = Some((dest_url.to_string(), String::new()));
-            }
-            Event::Text(text) | Event::Code(text) if link.is_some() => {
-                if let Some((_, shown)) = link.as_mut() {
-                    shown.push_str(&text);
-                }
-            }
-            Event::End(TagEnd::Link) => {
-                if let Some((dest, shown)) = link.take()
-                    && (shown.contains(word) || dest.contains(word))
-                    && let Some(target) = local_target(&dest)
-                {
-                    return Some(target);
-                }
-            }
-            Event::Code(code)
-                if code.trim() == word || code.trim().starts_with(word) && code.contains(word) =>
-            {
-                if let Some(target) = local_target(&code) {
-                    return Some(target);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
-/// The file a notice names for its click: the agent's `show_file` with
-/// the pane off, or a clicked path the pane could not show then.
-#[must_use]
-pub fn notice_target(text: &str) -> Option<(String, Option<usize>)> {
-    let named = text
-        .strip_prefix(AGENT_POINTS)
-        .and_then(|rest| rest.split(" (/open ").next())
-        .or_else(|| text.strip_suffix(&format!(": {SIDEBAR_HINT}")))?;
-    let (path, line) = split_line(named.trim());
-    (!path.is_empty()).then(|| (path.to_string(), line))
-}
+/// A file a click opens, and the line it names.
+pub type Target = (String, Option<usize>);
 
 /// `text` split off a trailing `:<line>` (`src/a.rs:12`); the line when
 /// there is one.
@@ -383,25 +384,34 @@ impl App {
         conversation_files(self.transcript.iter().map(|(_, block)| block))
     }
 
+    /// The open tab of `path` (as asked, as shown, or the same file).
+    fn open_tab_of(&self, path: &str) -> Option<usize> {
+        self.sidebar.files.tabs.iter().position(|tab| {
+            tab.asked == path
+                || tab.display() == path
+                || tab.path().is_some_and(|abs| abs == Path::new(path))
+        })
+    }
+
     /// Open `path` (at `line`) in a tab of the pane, reading it from the
     /// daemon; one open already (as asked, or the same file) is selected
-    /// instead. The pane's focus is left as it is: an agent's `show_file`
-    /// never takes it.
+    /// instead, its view moved only when a line is named. The pane's focus
+    /// is left as it is. An agent's file (`by_agent`) opens in the
+    /// background while the user has the pane (its label marked until
+    /// seen). No tab is closed here: the oldest goes once the new one's
+    /// first read is known to be no other open file
+    /// ([`Self::evict_over_cap`]).
     pub(in crate::ui) fn open_file(
         &mut self,
         path: &str,
         line: Option<usize>,
+        by_agent: bool,
         fx: &mut Vec<Effect>,
     ) {
         let path = path.trim();
-        let files = &mut self.sidebar.files;
-        let same = files.tabs.iter().position(|tab| {
-            tab.asked == path
-                || tab.display() == path
-                || tab.path().is_some_and(|abs| abs == Path::new(path))
-        });
-        if let Some(at) = same {
-            let tab = &mut files.tabs[at];
+        let background = by_agent && self.sidebar_focused();
+        if let Some(at) = self.open_tab_of(path) {
+            let tab = &mut self.sidebar.files.tabs[at];
             if let Some(line) = line {
                 tab.goto = Some(line);
                 if tab.text().is_some() {
@@ -409,12 +419,15 @@ impl App {
                     tab.goto = None;
                 }
             }
-            self.sidebar.tab = PaneTab::File(tab.id);
+            let id = tab.id;
+            if background {
+                tab.unseen = self.sidebar.tab != PaneTab::File(id);
+            } else {
+                self.sidebar.tab = PaneTab::File(id);
+            }
             return;
         }
-        if files.tabs.len() >= MAX_FILE_TABS {
-            files.tabs.remove(0);
-        }
+        let files = &mut self.sidebar.files;
         files.next += 1;
         let id = files.next;
         files.tabs.push(FileTab {
@@ -426,20 +439,76 @@ impl App {
             top: 0,
             goto: line,
             painted: Painted::NotYet,
+            key: None,
             rendered: None,
+            by_agent,
+            unseen: background,
         });
-        self.sidebar.tab = PaneTab::File(id);
+        if !background {
+            self.sidebar.tab = PaneTab::File(id);
+        }
         fx.push(Effect::Preview {
             id,
             path: path.to_string(),
         });
     }
 
+    /// Past [`MAX_FILE_TABS`] (tab `new` just read): close the oldest tab
+    /// the agent opened, else, for a tab the user opened, the user's
+    /// oldest; a tab the agent opened never closes one of the user's (it
+    /// closes itself instead).
+    fn evict_over_cap(&mut self, new: u64) {
+        let files = &mut self.sidebar.files;
+        while files.tabs.len() > MAX_FILE_TABS {
+            let new_by_agent = files.tab(new).is_some_and(|tab| tab.by_agent);
+            let at = files
+                .tabs
+                .iter()
+                .position(|tab| tab.by_agent && tab.id != new)
+                .or_else(|| {
+                    if new_by_agent {
+                        files.tabs.iter().position(|tab| tab.id == new)
+                    } else {
+                        files.tabs.iter().position(|tab| tab.id != new)
+                    }
+                });
+            let Some(at) = at else {
+                return;
+            };
+            let gone = files.tabs.remove(at).id;
+            if self.sidebar.tab == PaneTab::File(gone) {
+                self.sidebar.tab = if files.tab(new).is_some() {
+                    PaneTab::File(new)
+                } else {
+                    PaneTab::Files
+                };
+            }
+        }
+    }
+
+    /// Whether the agent's file `path` would find no room: it is not open,
+    /// the tabs are full and every one is the user's.
+    fn full_of_users_tabs(&self, path: &str) -> bool {
+        let tabs = &self.sidebar.files.tabs;
+        self.open_tab_of(path).is_none()
+            && tabs.len() >= MAX_FILE_TABS
+            && tabs.iter().all(|tab| !tab.by_agent)
+    }
+
+    /// A notice that names `path` (at `line`) and opens it when clicked.
+    fn notice_with_target(&mut self, text: String, path: &str, line: Option<usize>) {
+        let id = self.transcript.push_notice(NoticeLevel::Info, text);
+        self.sidebar
+            .files
+            .notice_targets
+            .insert(id, (path.to_string(), line));
+    }
+
     /// `/open <path>[:line]`: a tab for it; with the pane off or too
     /// narrow it opens there all the same, and the notice says so.
     pub(in crate::ui) fn open_command(&mut self, path: &str, fx: &mut Vec<Effect>) {
         let (path, line) = split_line(path.trim());
-        self.open_file(path, line, fx);
+        self.open_file(path, line, false, fx);
         if !self.sidebar_shown() {
             let why = if self.sidebar.enabled {
                 format!(
@@ -465,16 +534,19 @@ impl App {
         fx: &mut Vec<Effect>,
     ) {
         if self.sidebar_shown() {
-            self.open_file(path, line, fx);
+            self.open_file(path, line, false, fx);
         } else {
-            self.transcript
-                .push_notice(NoticeLevel::Info, format!("{path}: {SIDEBAR_HINT}"));
+            let text = format!("{path}: {SIDEBAR_HINT}");
+            self.notice_with_target(text, path, line);
         }
     }
 
     /// The agent's `show_file` reached this client ([`Msg::ShowFile`]):
-    /// a pane that shows opens it without taking the focus; else the user
-    /// is told the path. The daemon hears which ([`Effect::ShowFileAck`]).
+    /// a pane that shows opens it without taking the focus (in the
+    /// background while the user has the pane), unless its tabs are full
+    /// of the user's; else the user is told the path, in a notice that
+    /// opens it when clicked. The daemon hears which
+    /// ([`Effect::ShowFileAck`]).
     ///
     /// [`Msg::ShowFile`]: crate::ui::Msg::ShowFile
     pub(in crate::ui) fn agent_shows(
@@ -484,17 +556,27 @@ impl App {
         line: Option<usize>,
         fx: &mut Vec<Effect>,
     ) {
-        let shown = self.sidebar_shown();
-        if shown {
-            self.open_file(display, line, fx);
+        use crate::daemon::protocol::ShowFileAnswer;
+        let answer = if !self.sidebar_shown() {
+            ShowFileAnswer::Told
+        } else if self.full_of_users_tabs(display) {
+            ShowFileAnswer::Full
+        } else {
+            ShowFileAnswer::Shown
+        };
+        if answer == ShowFileAnswer::Shown {
+            self.open_file(display, line, true, fx);
         } else {
             let at = line.map_or_else(String::new, |line| format!(":{line}"));
-            self.transcript.push_notice(
-                NoticeLevel::Info,
-                format!("{AGENT_POINTS}{display}{at} (/open {display}{at}; {SIDEBAR_HINT})"),
-            );
+            let why = if answer == ShowFileAnswer::Full {
+                "the side pane's tabs are full".to_string()
+            } else {
+                SIDEBAR_HINT.to_string()
+            };
+            let text = format!("{AGENT_POINTS}{display}{at} (/open {display}{at}; {why})");
+            self.notice_with_target(text, display, line);
         }
-        fx.push(Effect::ShowFileAck { id, shown });
+        fx.push(Effect::ShowFileAck { id, answer });
     }
 
     /// Close the file tab `id`; the pane shows the tab before it.
@@ -523,6 +605,10 @@ impl App {
             return;
         }
         tab.reloading = true;
+        // A highlight that failed is asked for again with the new read.
+        if matches!(tab.painted, Painted::Failed) {
+            tab.painted = Painted::NotYet;
+        }
         let path = tab
             .path()
             .map_or_else(|| tab.asked.clone(), |abs| abs.display().to_string());
@@ -596,12 +682,14 @@ impl App {
             Ok(FilePreview::NotFound { .. }) if was_text => tab.gone = true,
             Ok(preview) => {
                 tab.gone = false;
-                let before = tab.key();
-                tab.state = FileState::Read(preview);
-                if tab.key() != before || before.is_none() {
+                let state = FileState::Read(preview);
+                let key = FileTab::key_of(&state);
+                tab.state = state;
+                if key != tab.key || key.is_none() {
                     tab.painted = Painted::NotYet;
                     tab.rendered = None;
                 }
+                tab.key = key;
             }
             Err(_) if was_text => {}
             Err(why) => tab.state = FileState::Failed(why),
@@ -611,6 +699,8 @@ impl App {
         {
             tab.top = line.saturating_sub(1 + GOTO_CONTEXT);
         }
+        // Known to be no other open file: past the cap, the oldest goes.
+        self.evict_over_cap(id);
         self.ask_highlight(id);
     }
 
@@ -625,7 +715,7 @@ impl App {
         if !matches!(tab.painted, Painted::NotYet) || tab.is_markdown() {
             return;
         }
-        let (Some(key), Some(text)) = (tab.key(), tab.text()) else {
+        let (Some(key), Some(text)) = (tab.key.clone(), tab.text()) else {
             return;
         };
         if text.len() > crate::ui::highlight::HIGHLIGHT_MAX_BYTES {
@@ -661,8 +751,21 @@ impl App {
             files.highlights.remove(0);
         }
         for tab in &mut files.tabs {
-            if tab.key().as_ref() == Some(&key) {
+            if tab.key.as_ref() == Some(&key) {
                 tab.painted = painted.clone();
+            }
+        }
+    }
+
+    /// The UI loop's highlight of `key` failed (its task ended without an
+    /// answer): the tabs showing that version stay plain, nothing is kept,
+    /// and F5 asks again.
+    pub(in crate::ui) fn highlight_failed(&mut self, key: &HighlightKey) {
+        let files = &mut self.sidebar.files;
+        files.asked.retain(|asked| asked != key);
+        for tab in &mut files.tabs {
+            if tab.key.as_ref() == Some(key) {
+                tab.painted = Painted::Failed;
             }
         }
     }
@@ -709,19 +812,29 @@ impl App {
         files.tabs.clear();
         files.selected = 0;
         files.list_top = 0;
+        files.notice_targets.clear();
         if matches!(self.sidebar.tab, PaneTab::File(_)) {
             self.sidebar.tab = PaneTab::Status;
         }
     }
 
-    /// The Files tab's Enter, or a click on its row `index`: open that
-    /// file.
+    /// The Files tab's Enter: open its highlighted row's file.
     pub(in crate::ui) fn open_listed(&mut self, index: usize, fx: &mut Vec<Effect>) {
         if let Some(row) = self.file_rows().get(index) {
             self.sidebar.files.selected = index;
             let path = row.path.clone();
-            self.open_file(&path, None, fx);
+            self.open_file(&path, None, false, fx);
         }
+    }
+
+    /// A click on the Files tab's row that showed `path` in the last frame
+    /// (the list may have grown since): open that file and highlight its
+    /// row.
+    pub(in crate::ui) fn open_listed_path(&mut self, path: &str, fx: &mut Vec<Effect>) {
+        if let Some(index) = self.file_rows().iter().position(|row| row.path == path) {
+            self.sidebar.files.selected = index;
+        }
+        self.open_file(path, None, false, fx);
     }
 }
 

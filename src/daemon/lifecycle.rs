@@ -20,7 +20,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use super::protocol::AttachParams;
 
@@ -40,7 +40,14 @@ pub struct Caller {
     /// Whether its `/quit` was decided (it is leaving, and no longer
     /// counted).
     pub leaving: Leaving,
+    /// The connection's number, unique while the daemon runs (0: none,
+    /// a test's caller): what tells one connection's answers from
+    /// another's (`rkat/show_file_ack`).
+    pub connection: u64,
 }
+
+/// The connections seated so far ([`Caller::connection`]).
+static CONNECTIONS: AtomicU64 = AtomicU64::new(0);
 
 /// A connection whose `rkat/quit` the daemon decided: it is no longer
 /// counted as a client, nor as its agent's (another client's `/quit`
@@ -211,6 +218,7 @@ impl Lifecycle {
                 owner,
                 agent: None,
                 leaving: Leaving::default(),
+                connection: CONNECTIONS.fetch_add(1, Ordering::Relaxed) + 1,
             },
             counted,
             binding: None,

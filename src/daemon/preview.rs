@@ -20,7 +20,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 
 use super::agents::Agents;
-use super::protocol::{self, FilePreview, PreviewedFile, ShowFileNote};
+use super::protocol::{self, FilePreview, PreviewedFile, ShowFileAnswer, ShowFileNote};
 
 /// The most text a preview carries; a longer file is cut there and its
 /// preview says so.
@@ -34,23 +34,38 @@ pub const PREVIEW_MAX_FILE: u64 = 256 * 1024 * 1024;
 /// did with it.
 pub const SHOW_FILE_WAIT: Duration = Duration::from_secs(3);
 
-/// The file at the canonical path `abs`, shown as `display`, as a preview
-/// (blocking: a read of up to [`PREVIEW_TEXT_BYTES`]). Text is decoded
+/// The file at the canonical path `abs` (one the permission check
+/// allowed), shown as `display`, as a preview (blocking: a read of up to
+/// [`PREVIEW_TEXT_BYTES`]). It is opened once, by
+/// [`crate::paths::open_checked`]: no link followed at its end, no wait
+/// on a FIFO, and the handle must still be at `abs`, so a path the
+/// agent's shell swaps for a link after the check (into the realm, out of
+/// the workspace) is refused, never read. Everything after is judged by
+/// the handle (its type, its size) and read from it. Text is decoded
 /// lossily; a file with a NUL byte in its first 8 KiB, or mostly not
 /// UTF-8, is binary, an image by its first bytes.
 #[must_use]
 pub fn read(abs: &Path, display: String) -> FilePreview {
     let words = abs.display().to_string();
-    let meta = match std::fs::metadata(abs) {
-        Ok(meta) => meta,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+    let (handle, meta) = match crate::paths::open_checked(abs) {
+        Ok(opened) => opened,
+        Err(crate::paths::OpenError::Io(err)) if err.kind() == std::io::ErrorKind::NotFound => {
             return FilePreview::NotFound { path: display };
         }
-        Err(err) => {
-            return FilePreview::Unreadable {
-                path: display,
-                why: err.to_string(),
+        Err(crate::paths::OpenError::Moved) => return changed(display),
+        #[cfg(unix)]
+        Err(crate::paths::OpenError::Io(err))
+            if err.raw_os_error() == Some(nix::errno::Errno::ELOOP as i32) =>
+        {
+            return changed(display);
+        }
+        Err(crate::paths::OpenError::Io(err)) => {
+            let why = if crate::paths::special_kind(abs).is_some() {
+                NOT_REGULAR.to_string()
+            } else {
+                err.to_string()
             };
+            return FilePreview::Unreadable { path: display, why };
         }
     };
     let file = PreviewedFile {
@@ -69,15 +84,14 @@ pub fn read(abs: &Path, display: String) -> FilePreview {
     if !meta.is_file() {
         return FilePreview::Unreadable {
             path: file.display,
-            why: "not a regular file (a device, a pipe or a socket)".to_string(),
+            why: NOT_REGULAR.to_string(),
         };
     }
     if meta.len() > PREVIEW_MAX_FILE {
         return FilePreview::TooLarge { file };
     }
     let mut bytes = Vec::new();
-    let read = std::fs::File::open(abs)
-        .and_then(|handle| handle.take(PREVIEW_TEXT_BYTES).read_to_end(&mut bytes));
+    let read = handle.take(PREVIEW_TEXT_BYTES).read_to_end(&mut bytes);
     if let Err(err) = read {
         tracing::debug!(path = %words, error = %err, "a preview could not be read");
         return FilePreview::Unreadable {
@@ -96,6 +110,18 @@ pub fn read(abs: &Path, display: String) -> FilePreview {
         text: String::from_utf8_lossy(&bytes).into_owned(),
         truncated,
         file,
+    }
+}
+
+/// Why a device, a pipe or a socket is not previewed.
+const NOT_REGULAR: &str = "not a regular file (a device, a pipe or a socket)";
+
+/// The refusal of a path that changed between its check and its open.
+fn changed(display: String) -> FilePreview {
+    FilePreview::NotPermitted {
+        path: display,
+        why: "it changed while it was opened (a link took its place), so it was not read"
+            .to_string(),
     }
 }
 
@@ -155,19 +181,36 @@ impl ShowFileSwitch {
 }
 
 /// The agents' `show_file`: checks the path as `rkat/preview` does,
-/// pushes [`protocol::SHOW_FILE`] to the clients and waits (at most
-/// [`SHOW_FILE_WAIT`]) for the agent's clients to say whether they showed
-/// it ([`protocol::method::ShowFileAck`]).
-#[derive(Debug, Default)]
+/// pushes [`protocol::SHOW_FILE`] to that agent's clients only and waits
+/// (at most [`SHOW_FILE_WAIT`]) for them to say whether they showed it
+/// ([`protocol::method::ShowFileAck`]).
+#[derive(Debug)]
 pub struct ShowFiles {
     agents: crate::late::Late<Weak<Agents>>,
+    /// `agent.show_file` in force, read at every call: turned off, a
+    /// running agent's call shows nothing from then on.
+    switch: ShowFileSwitch,
     next: AtomicU64,
-    /// The pushes waiting for their clients' answers, by id.
-    waiting: parking_lot::Mutex<std::collections::HashMap<u64, Answers>>,
+    /// The pushes waiting for their clients' answers, by id; each leaves
+    /// when its wait ends (answered or timed out).
+    waiting: parking_lot::Mutex<std::collections::HashMap<u64, Waiting>>,
 }
 
-/// Where the clients' answers to one push go.
-type Answers = tokio::sync::mpsc::UnboundedSender<bool>;
+/// One push waiting for its clients' answers.
+#[derive(Debug)]
+struct Waiting {
+    /// The agent whose clients were sent it: only theirs count.
+    agent: String,
+    /// The connections that answered (each counts once).
+    answered: std::collections::HashSet<u64>,
+    answers: tokio::sync::mpsc::UnboundedSender<ShowFileAnswer>,
+}
+
+/// The one refusal the agent hears for a path it may not show: it says
+/// nothing of what lies there (sealed, outside, or missing outside).
+fn not_permitted(path: &str) -> String {
+    format!("`{path}` is not in the workspace or a directory you may read: nothing was shown")
+}
 
 /// What [`ShowFiles`] reports unbound ([`crate::late`]).
 const AGENTS: &str = "show_file's agents";
@@ -176,6 +219,24 @@ const AGENTS: &str = "show_file's agents";
 type Told = (String, bool);
 
 impl ShowFiles {
+    /// Over `switch` (`agent.show_file`), its agents bound later.
+    #[must_use]
+    pub fn new(switch: ShowFileSwitch) -> Self {
+        Self {
+            agents: crate::late::Late::new(),
+            switch,
+            next: AtomicU64::new(0),
+            waiting: parking_lot::Mutex::default(),
+        }
+    }
+
+    /// How many pushes wait for answers (tests: none is left behind).
+    #[must_use]
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn waiting(&self) -> usize {
+        self.waiting.lock().len()
+    }
+
     /// Bind the live agents (the daemon's start, once they exist).
     pub fn bind(&self, agents: &Arc<Agents>) {
         if !self.agents.set(Arc::downgrade(agents)) {
@@ -190,16 +251,29 @@ impl ShowFiles {
         self.agents.is_bound()
     }
 
-    /// A client answered the push `id`: it showed the file (`shown`) or
-    /// told the user its path. An answer nobody waits for (late, or for
-    /// another daemon's push) is dropped.
-    pub fn ack(&self, id: u64, shown: bool) {
-        if let Some(waiting) = self.waiting.lock().get(&id) {
-            let _ = waiting.send(shown);
+    /// The connection `connection`, bound to `agent`, answered the push
+    /// `id` with `answer`. It counts only from a client of the agent the
+    /// push was for, once per connection; one nobody waits for (late,
+    /// unknown) is dropped. Whether it counted.
+    pub fn ack(&self, agent: &str, connection: u64, id: u64, answer: ShowFileAnswer) -> bool {
+        let mut waiting = self.waiting.lock();
+        let Some(push) = waiting.get_mut(&id) else {
+            return false;
+        };
+        if push.agent != agent || !push.answered.insert(connection) {
+            return false;
         }
+        push.answers.send(answer).is_ok()
     }
 
     async fn show(&self, agent: &str, path: &str, line: Option<u32>) -> Told {
+        if !self.switch.offered() {
+            return (
+                "the user turned show_file off (agent.show_file = false): nothing was shown"
+                    .to_string(),
+                true,
+            );
+        }
         let Some(agents) = self.agents.get(AGENTS).and_then(Weak::upgrade) else {
             return (
                 "the daemon is stopping: nothing was shown".to_string(),
@@ -213,9 +287,10 @@ impl ShowFiles {
                 true,
             );
         };
-        let resolved = match core.engine.read_without_asking(&session, path) {
-            Ok(resolved) => resolved,
-            Err(why) => return (format!("{why}: nothing was shown"), true),
+        // The detailed reason is the user's (`rkat/preview`); the agent
+        // hears one refusal whatever lies there.
+        let Ok(resolved) = core.engine.read_without_asking(&session, path) else {
+            return (not_permitted(path), true);
         };
         let display = core.engine.display_path(&resolved);
         let abs = resolved.clone();
@@ -244,19 +319,30 @@ impl ShowFiles {
                 );
             }
         }
-        let clients = agents.clients_of(agent);
-        if clients == 0 {
-            return (
+        let no_client = || {
+            (
                 format!(
                     "no client is attached: nothing was shown (name `{display}` in your answer instead)"
                 ),
                 false,
-            );
+            )
+        };
+        if agents.clients_of(agent) == 0 {
+            return no_client();
         }
         let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        self.waiting.lock().insert(id, tx);
-        core.decisions.broadcast(
+        self.waiting.lock().insert(
+            id,
+            Waiting {
+                agent: agent.to_string(),
+                answered: std::collections::HashSet::new(),
+                answers: tx,
+            },
+        );
+        // Only this agent's clients are sent it.
+        let clients = core.decisions.send_to_agent(
+            agent,
             protocol::SHOW_FILE,
             &ShowFileNote {
                 agent: agent.to_string(),
@@ -266,47 +352,70 @@ impl ShowFiles {
                 line,
             },
         );
-        let at = line.map_or_else(String::new, |line| format!(" at line {line}"));
-        let mut told = 0;
-        let answered = tokio::time::timeout(SHOW_FILE_WAIT, async {
-            while let Some(shown) = rx.recv().await {
-                if shown {
-                    return true;
-                }
-                told += 1;
-                if told >= clients {
-                    return false;
-                }
-            }
-            false
-        })
-        .await;
-        self.waiting.lock().remove(&id);
-        match answered {
-            Ok(true) => (
-                format!("shown in the user's side pane: `{display}`{at}"),
-                false,
-            ),
-            Ok(false) => (
-                format!(
-                    "the user's side pane is closed or too narrow: they were told the path `{display}` and that /open shows it"
-                ),
-                false,
-            ),
-            Err(_) if told > 0 => (
-                format!(
-                    "the user's side pane is closed or too narrow: they were told the path `{display}` and that /open shows it"
-                ),
-                false,
-            ),
-            Err(_) => (
-                format!(
-                    "the user's client did not answer within {} s: `{display}` may not have been shown",
-                    SHOW_FILE_WAIT.as_secs()
-                ),
-                false,
-            ),
+        // The entry leaves however the wait ends (answered, timed out, or
+        // the call dropped).
+        let _leaves = Leaves(&self.waiting, id);
+        if clients == 0 {
+            return no_client();
         }
+        let at = line.map_or_else(String::new, |line| format!(" at line {line}"));
+        let answers = gather(&mut rx, clients, SHOW_FILE_WAIT).await;
+        told_agent(&answers, &display, &at)
+    }
+}
+
+/// The answers on `rx` until one is [`ShowFileAnswer::Shown`], all
+/// `clients` answered, or `wait` passed.
+async fn gather(
+    rx: &mut tokio::sync::mpsc::UnboundedReceiver<ShowFileAnswer>,
+    clients: usize,
+    wait: Duration,
+) -> Vec<ShowFileAnswer> {
+    let mut answers = Vec::new();
+    let _ = tokio::time::timeout(wait, async {
+        while let Some(answer) = rx.recv().await {
+            answers.push(answer);
+            if answer == ShowFileAnswer::Shown || answers.len() >= clients {
+                return;
+            }
+        }
+    })
+    .await;
+    answers
+}
+
+/// What the agent is told of its `show_file` of `display` (`at`: the
+/// line's words) from its clients' `answers`: one that showed it wins;
+/// then one whose pane was off; then the tabs full; none, no answer.
+fn told_agent(answers: &[ShowFileAnswer], display: &str, at: &str) -> Told {
+    let text = if answers.contains(&ShowFileAnswer::Shown) {
+        format!("shown in the user's side pane: `{display}`{at}")
+    } else if answers.contains(&ShowFileAnswer::Told) {
+        format!(
+            "the user's side pane is closed or too narrow: they were told the path `{display}` and that /open shows it"
+        )
+    } else if answers.contains(&ShowFileAnswer::Full) {
+        format!(
+            "the user's side pane has no room for another tab (the open ones are the user's): they were told the path `{display}` and that /open shows it"
+        )
+    } else {
+        format!(
+            "the user's client did not answer within {} s: `{display}` may not have been shown",
+            SHOW_FILE_WAIT.as_secs()
+        )
+    };
+    (text, false)
+}
+
+/// Removes a push's waiting entry when dropped.
+struct Leaves<'a>(
+    &'a parking_lot::Mutex<std::collections::HashMap<u64, Waiting>>,
+    u64,
+);
+
+impl Drop for Leaves<'_> {
+    fn drop(&mut self) {
+        self.0.lock().remove(&self.1);
     }
 }
 
@@ -393,5 +502,131 @@ mod tests {
                 path: "gone".into()
             }
         );
+    }
+
+    /// The read opens what was checked: a link put at the checked path is
+    /// refused (never followed), a FIFO is answered at once as no regular
+    /// file (the open does not wait for a writer), and a directory above
+    /// the file swapped for a link is refused.
+    #[cfg(unix)]
+    #[test]
+    fn a_swapped_path_is_refused_and_a_fifo_never_blocks() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let outside = root.join("outside.txt");
+        std::fs::write(&outside, "secret-ish\n").unwrap();
+        // The checked path, then a link put in its place.
+        let checked = root.join("a.txt");
+        std::os::unix::fs::symlink(&outside, &checked).unwrap();
+        assert!(
+            matches!(read(&checked, "a.txt".into()), FilePreview::NotPermitted { ref why, .. } if why.contains("changed while it was opened")),
+            "{:?}",
+            read(&checked, "a.txt".into())
+        );
+        // A FIFO: answered at once (a bounded wait proves it).
+        let fifo = root.join("pipe");
+        nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRWXU).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(read(&fifo, "pipe".into()));
+        });
+        let Ok(answer) = rx.recv_timeout(std::time::Duration::from_secs(5)) else {
+            panic!("the FIFO's read blocked");
+        };
+        assert!(
+            matches!(answer, FilePreview::Unreadable { ref why, .. } if why.contains("not a regular file")),
+            "{answer:?}"
+        );
+        // A directory above the file swapped for a link: the canonical
+        // path checked was `sub/f.txt`; `sub` is a link now.
+        let real = root.join("real");
+        std::fs::create_dir(&real).unwrap();
+        std::fs::write(real.join("f.txt"), "x\n").unwrap();
+        let sub = root.join("sub");
+        std::os::unix::fs::symlink(&real, &sub).unwrap();
+        assert!(
+            matches!(
+                read(&sub.join("f.txt"), "sub/f.txt".into()),
+                FilePreview::NotPermitted { .. }
+            ),
+            "a path through a link is not the path checked"
+        );
+        // The real path reads.
+        assert!(matches!(
+            read(&real.join("f.txt"), "real/f.txt".into()),
+            FilePreview::Text { .. }
+        ));
+    }
+
+    /// The agent hears one answer of its clients': shown wins over told,
+    /// told over full; with none, that its client did not answer.
+    #[test]
+    fn the_agent_hears_the_best_answer() {
+        use ShowFileAnswer::{Full, Shown, Told};
+        let said = |answers: &[ShowFileAnswer]| told_agent(answers, "a.rs", " at line 3").0;
+        assert_eq!(
+            said(&[Told, Shown]),
+            "shown in the user's side pane: `a.rs` at line 3"
+        );
+        assert!(said(&[Full, Told]).contains("closed or too narrow"));
+        assert!(said(&[Full]).contains("no room for another tab"));
+        assert!(said(&[]).contains("did not answer within 3 s"));
+    }
+
+    /// The wait ends at the first shown, once every client answered, or
+    /// at its bound (on a paused clock, without waiting the seconds).
+    #[tokio::test(start_paused = true)]
+    async fn the_wait_ends_at_shown_all_answers_or_its_bound() {
+        use ShowFileAnswer::{Shown, Told};
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        tx.send(Told).unwrap();
+        tx.send(Shown).unwrap();
+        tx.send(Told).unwrap();
+        assert_eq!(gather(&mut rx, 3, SHOW_FILE_WAIT).await, [Told, Shown]);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        tx.send(Told).unwrap();
+        tx.send(Told).unwrap();
+        assert_eq!(gather(&mut rx, 2, SHOW_FILE_WAIT).await, [Told, Told]);
+        // One of two answered: the bound ends it.
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        tx.send(Told).unwrap();
+        let started = tokio::time::Instant::now();
+        assert_eq!(gather(&mut rx, 2, SHOW_FILE_WAIT).await, [Told]);
+        assert_eq!(started.elapsed(), SHOW_FILE_WAIT);
+        drop(tx);
+    }
+
+    /// An answer counts only from a client of the agent the push was for,
+    /// once per connection; the switch off refuses at the call.
+    #[tokio::test]
+    async fn answers_count_once_and_only_from_the_agent_s_clients() {
+        let shows = ShowFiles::new(ShowFileSwitch::new(true));
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        shows.waiting.lock().insert(
+            7,
+            Waiting {
+                agent: "main-a".into(),
+                answered: std::collections::HashSet::new(),
+                answers: tx,
+            },
+        );
+        assert!(
+            !shows.ack("main-b", 1, 7, ShowFileAnswer::Shown),
+            "another agent's client"
+        );
+        assert!(shows.ack("main-a", 2, 7, ShowFileAnswer::Told));
+        assert!(
+            !shows.ack("main-a", 2, 7, ShowFileAnswer::Shown),
+            "once per connection"
+        );
+        assert!(
+            !shows.ack("main-a", 3, 8, ShowFileAnswer::Shown),
+            "no such push"
+        );
+        assert_eq!(rx.recv().await, Some(ShowFileAnswer::Told));
+        assert!(rx.try_recv().is_err());
+        let off = ShowFiles::new(ShowFileSwitch::new(false));
+        let (text, error) = off.show("main-a", "a.rs", None).await;
+        assert!(error && text.contains("turned show_file off"), "{text}");
     }
 }

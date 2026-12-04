@@ -370,7 +370,7 @@ impl Local {
                 let line = if on {
                     "the conversations started from now on, and a resumed one at its next build, give the agent show_file"
                 } else {
-                    "the conversations started from now on, and a resumed one at its next build, are built without show_file"
+                    "show_file refuses every call from now on, and the conversations started from now on, and a resumed one at its next build, are built without it"
                 };
                 (vec![line.to_string()], None)
             }
