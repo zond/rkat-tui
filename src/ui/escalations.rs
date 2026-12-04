@@ -38,9 +38,9 @@ impl App {
                 }
                 self.modal = Some(Modal::Escalation {
                     id,
+                    dialog: EscalationDialog::for_prompt(&prompt),
                     prompt,
                     queued_behind: self.pending_escalations.len(),
-                    dialog: EscalationDialog::default(),
                 });
                 self.arming = Some(super::Arming::opened(now));
             }
@@ -54,9 +54,9 @@ impl App {
         self.modal = match self.pending_escalations.pop_front() {
             Some((id, prompt)) => Some(Modal::Escalation {
                 id,
+                dialog: EscalationDialog::for_prompt(&prompt),
                 prompt,
                 queued_behind: self.pending_escalations.len(),
-                dialog: EscalationDialog::default(),
             }),
             None => self.parked.take(),
         };

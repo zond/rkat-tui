@@ -340,7 +340,8 @@ pub enum ActionKind {
     /// `web_fetch` ([`crate::tools::WEB_FETCH`]): one GET of `url`. Never
     /// tier 1: it changes nothing here, but the URL itself can carry data
     /// out, so it is reviewed like the other outbound tools (`web_search`,
-    /// an MCP tool), and plan mode denies it unless an allow rule names it.
+    /// an MCP tool), in plan mode too (by auto mode's review with plan
+    /// mode's rule added), an allow rule naming it included.
     WebFetch {
         /// The URL as the model sent it.
         url: String,
@@ -367,6 +368,12 @@ pub struct Action<'a> {
     pub family: ToolFamily,
     /// Policy-relevant interpretation.
     pub kind: ActionKind,
+    /// The tool is an MCP server's (its definition's provenance says so).
+    pub mcp: bool,
+    /// The tool declares that it mutates ([`ToolMutationClass::Mutating`]).
+    pub declared_mutating: bool,
+    /// The tool's own description, as its definition gives it.
+    pub description: Option<String>,
 }
 
 /// Typed arguments of `read_file`.
@@ -411,11 +418,17 @@ impl<'a> Action<'a> {
         let family = origin.map_or(ToolFamily::Foreign, ToolOrigin::family);
         let mutation = origin.map_or(ToolMutationClass::Unknown, |o| o.mutation);
         let kind = Self::kind(name, args, family, mutation);
+        let mcp = origin
+            .and_then(|o| o.provenance.as_ref())
+            .is_some_and(|p| p.kind == meerkat_core::ToolSourceKind::Mcp);
         Self {
             name,
             args,
             family,
             kind,
+            mcp,
+            declared_mutating: mutation == ToolMutationClass::Mutating,
+            description: origin.and_then(|o| o.description.clone()),
         }
     }
 
@@ -1417,6 +1430,9 @@ mod tests {
                 args: &args,
                 family: ToolFamily::Files,
                 kind,
+                mcp: false,
+                declared_mutating: false,
+                description: None,
             };
             let text = match builtin_tier(&action, &ctx) {
                 Ok(decision) => format!("{:?}: {}", decision.tier, decision.detail),
@@ -2442,6 +2458,7 @@ mod tests {
         let other = ToolOrigin {
             provenance: Some(crate::tools::provenance("someone-else")),
             mutation: ToolMutationClass::ReadOnly,
+            description: None,
         };
         assert_eq!(
             decide("read_file", &json!({"path": "src/main.rs"}), Some(other)).1,

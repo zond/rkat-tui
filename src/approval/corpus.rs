@@ -1139,6 +1139,9 @@ pub async fn evaluate(
             tool: &case.tool,
             args: &args,
             script_payload: None,
+            script_note: None,
+            tool_description: None,
+            plan: false,
             agent_written: &[],
             session: &facts,
         };

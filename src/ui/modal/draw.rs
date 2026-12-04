@@ -410,12 +410,12 @@ fn escalation_lines(
         Some(grant) => format!("Yes, for this session ({grant})"),
         None => "Yes, for this session (no grant fits)".to_string(),
     };
-    let choices = [
-        "Yes, allow once".to_string(),
-        session,
-        rule,
-        "No, and tell the agent what to do instead (Esc)".to_string(),
-    ];
+    let deny = "No, and tell the agent what to do instead (Esc)".to_string();
+    let choices = if prompt.once_only {
+        vec!["Yes, allow this one call".to_string(), deny]
+    } else {
+        vec!["Yes, allow once".to_string(), session, rule, deny]
+    };
     let highlight = t.accent.add_modifier(Modifier::BOLD);
     for (i, choice) in choices.iter().enumerate() {
         let (mark, style) = if i == dialog.cursor {

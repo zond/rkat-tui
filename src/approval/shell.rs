@@ -1894,26 +1894,86 @@ const INTERPRETERS: &[&str] = &[
 /// If the command runs a script file (`./x.sh`, `bash x.sh`, `python3 tool.py`),
 /// return the script path as written. Used to attach in-project script content to
 /// the classifier payload. Returns `None` when the command cannot be lexed.
+#[cfg(test)]
 pub fn script_path(command: &str) -> Option<String> {
-    let segs = segments(lex(command).ok()?);
-    for seg in segs {
-        let mut words = seg.words.iter().map(|w| w.text.as_str());
+    scripts(command)
+        .into_iter()
+        .next()
+        .map(|script| script.path)
+}
+
+/// A script file a command runs ([`scripts`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScriptRef {
+    /// The path as written.
+    pub path: String,
+    /// A `cd`, `pushd` or `popd` comes before it in the command: the
+    /// directory it is read from is not the call's working directory.
+    pub after_cd: bool,
+}
+
+/// Where the system's own programs live: a command word under one of
+/// these names an installed program (`/usr/bin/git`), not a script the
+/// agent could have written, so the review needs none of its content.
+const SYSTEM_PROGRAM_DIRS: &[&str] = &[
+    "/usr/",
+    "/bin/",
+    "/sbin/",
+    "/lib/",
+    "/lib64/",
+    "/opt/",
+    "/nix/",
+    "/snap/",
+    "/run/current-system/",
+];
+
+/// Whether the command word `name` is a program under
+/// [`SYSTEM_PROGRAM_DIRS`], written with no `..`.
+fn system_program(name: &str) -> bool {
+    !name.split('/').any(|part| part == "..")
+        && SYSTEM_PROGRAM_DIRS.iter().any(|dir| name.starts_with(dir))
+}
+
+/// Every script file `command` runs (`./x.sh`, `bash x.sh`, `python3
+/// tool.py`, in every segment), in order; none when the command cannot be
+/// lexed.
+pub fn scripts(command: &str) -> Vec<ScriptRef> {
+    let Ok(tokens) = lex(command) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut after_cd = false;
+    for seg in segments(tokens) {
+        // Leading `NAME=value` words set the environment of the command.
+        let mut words = seg
+            .words
+            .iter()
+            .map(|w| w.text.as_str())
+            .skip_while(|w| is_assignment(w));
         let Some(name) = words.next() else {
             continue;
         };
-        if name.contains('/') {
-            return Some(name.to_string());
-        }
         let base = name.rsplit('/').next().unwrap_or(name);
-        if INTERPRETERS.contains(&base) {
+        if matches!(base, "cd" | "pushd" | "popd") {
+            after_cd = true;
+            continue;
+        }
+        let path = if name.contains('/') && !system_program(name) {
+            Some(name)
+        } else if INTERPRETERS.contains(&base) {
             // `deno run x.ts`, `bun run x.ts`
-            let found = words.find(|w| !w.starts_with('-') && *w != "run");
-            if let Some(path) = found {
-                return Some(path.to_string());
-            }
+            words.find(|w| !w.starts_with('-') && *w != "run")
+        } else {
+            None
+        };
+        if let Some(path) = path {
+            out.push(ScriptRef {
+                path: path.to_string(),
+                after_cd,
+            });
         }
     }
-    None
+    out
 }
 
 #[cfg(test)]
@@ -2655,6 +2715,34 @@ mod tests {
         assert_eq!(script_path("deno run app.ts").as_deref(), Some("app.ts"));
         assert_eq!(script_path("ls -la"), None);
         assert_eq!(script_path("echo $(x)"), None);
+        // An installed program is no script; its script argument is, and
+        // so is a path that only starts like a system directory.
+        assert_eq!(script_path("/usr/bin/git log | /bin/head -3"), None);
+        assert_eq!(
+            script_path("/usr/bin/python3 tool.py").as_deref(),
+            Some("tool.py")
+        );
+        assert_eq!(
+            script_path("/usr/../tmp/x.sh").as_deref(),
+            Some("/usr/../tmp/x.sh")
+        );
+        assert_eq!(script_path("/tmp/x.sh").as_deref(), Some("/tmp/x.sh"));
+        // Every script, each marked when a `cd` came before it, past
+        // environment assignments.
+        let script = |path: &str, after_cd| ScriptRef {
+            path: path.into(),
+            after_cd,
+        };
+        assert_eq!(
+            scripts("./a.sh && FOO=1 bash b.sh; cd sub && ./c.sh | python3 d.py"),
+            [
+                script("./a.sh", false),
+                script("b.sh", false),
+                script("./c.sh", true),
+                script("d.py", true),
+            ]
+        );
+        assert!(scripts("ls -la && cat x").is_empty());
     }
 
     /// Output into the session's scratch directory, and a leading

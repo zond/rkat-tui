@@ -116,9 +116,6 @@ pub struct EscalationId(pub u64);
 /// How many numbered choices the escalation dialog lists.
 const ESCALATION_CHOICES: usize = 4;
 
-/// Index of the "No, and tell the agent what to do instead" choice.
-const DENY_CHOICE: usize = 3;
-
 /// Longest deny comment, in characters.
 const MAX_COMMENT_CHARS: usize = 2000;
 
@@ -143,6 +140,35 @@ pub struct EscalationDialog {
     pub moved: bool,
     /// Enter was pressed before the cursor was moved.
     pub enter_unmoved: bool,
+    /// Only "allow once" and "No" are offered
+    /// ([`crate::approval::escalation::RecordedPrompt::once_only`]): the
+    /// rows are 1 (once) and 2 (no), and `t` and `a` answer nothing.
+    pub once_only: bool,
+}
+
+impl EscalationDialog {
+    /// The dialog of `prompt`.
+    #[must_use]
+    pub fn for_prompt(prompt: &crate::approval::escalation::RecordedPrompt) -> Self {
+        Self {
+            once_only: prompt.once_only,
+            ..Self::default()
+        }
+    }
+
+    /// How many numbered rows it lists.
+    fn choices(&self) -> usize {
+        if self.once_only {
+            2
+        } else {
+            ESCALATION_CHOICES
+        }
+    }
+
+    /// The row of "No, and tell the agent what to do instead".
+    fn deny_row(&self) -> usize {
+        self.choices() - 1
+    }
 }
 
 /// What a dialog says when Enter was pressed before ↑/↓ chose a row.
@@ -243,7 +269,7 @@ impl EscalationDialog {
             }
             KeyCode::Down | KeyCode::Char('j') => {
                 self.moved |= code == KeyCode::Down;
-                self.cursor = (self.cursor + 1).min(ESCALATION_CHOICES - 1);
+                self.cursor = (self.cursor + 1).min(self.choices() - 1);
                 None
             }
             KeyCode::Enter if !self.moved => {
@@ -251,11 +277,13 @@ impl EscalationDialog {
                 None
             }
             KeyCode::Enter => self.pick(self.cursor),
-            KeyCode::Char(c @ '1'..='4') => self.pick(usize::from(c as u8 - b'1')),
+            KeyCode::Char(c @ '1'..='4') if usize::from(c as u8 - b'1') < self.choices() => {
+                self.pick(usize::from(c as u8 - b'1'))
+            }
             KeyCode::Char('y' | 'Y') => self.pick(0),
-            KeyCode::Char('t' | 'T') => self.pick(1),
-            KeyCode::Char('a' | 'A') => self.pick(2),
-            KeyCode::Char('n' | 'N') | KeyCode::Esc => self.pick(DENY_CHOICE),
+            KeyCode::Char('t' | 'T') if !self.once_only => self.pick(1),
+            KeyCode::Char('a' | 'A') if !self.once_only => self.pick(2),
+            KeyCode::Char('n' | 'N') | KeyCode::Esc => self.pick(self.deny_row()),
             KeyCode::Char('s' | 'S') => Some(EscalationAnswer::Stop),
             _ => None,
         }
@@ -273,10 +301,10 @@ impl EscalationDialog {
     fn pick(&mut self, index: usize) -> Option<EscalationAnswer> {
         match index {
             0 => Some(EscalationAnswer::AllowOnce),
-            1 => Some(EscalationAnswer::AllowForSession),
-            2 => Some(EscalationAnswer::AllowAndAddRule),
+            1 if !self.once_only => Some(EscalationAnswer::AllowForSession),
+            2 if !self.once_only => Some(EscalationAnswer::AllowAndAddRule),
             _ => {
-                self.cursor = DENY_CHOICE;
+                self.cursor = self.deny_row();
                 self.comment = Some(String::new());
                 None
             }

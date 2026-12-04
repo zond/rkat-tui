@@ -103,13 +103,15 @@ pub(crate) const PLAN_ON_NOTE: &str = "\
 # Plan mode is on
 
 The user switched to plan mode: research and plan, do not change anything. \
-File writes and edits are refused while plan mode is on. Commands and tools \
-that only read are allowed: one the approval policy cannot tell is read-only \
-(a pipeline, sed -n, awk, jq, an MCP tool, a web fetch or search) is reviewed \
-first, and refused when it would change something (a file, a process left \
-running, state on a remote service). When you know enough, present a concise, \
-numbered plan of the changes you would make and stop: the user approves it \
-before anything is changed.";
+File writes, edits and tools that act (schedules, helpers' control, \
+anything that sends or creates) are refused while plan mode is on. Shell \
+commands, web fetches, MCP tools and reads outside the project that only read \
+are allowed: one the approval policy cannot tell is read-only (a pipeline, \
+sed -n, awk, jq) is reviewed first, by the same rules as in auto mode, and \
+refused when it would change anything (a file, a process left running, git \
+state, installed packages, build output, state on a remote service). When you \
+know enough, present a concise, numbered plan of the changes you would make \
+and stop: the user approves it before anything is changed.";
 
 /// The system context added when plan mode ends.
 pub(crate) const PLAN_OFF_NOTE: &str = "\

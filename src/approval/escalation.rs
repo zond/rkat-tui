@@ -81,6 +81,11 @@ pub struct RecordedPrompt {
     /// cargo info serde` ``), when a grant fits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_grant: Option<String>,
+    /// Only "allow once", "deny" and Stop are offered (plan mode's question
+    /// about a call it could not verify: a grant or a rule would let the
+    /// next such call past plan mode's review).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub once_only: bool,
 }
 
 impl RecordedPrompt {

@@ -66,6 +66,9 @@ async fn verdict(classifier: &LlmClassifier, command: &str) -> ClassifierVerdict
         tool: "shell",
         args: &args,
         script_payload: None,
+        script_note: None,
+        tool_description: None,
+        plan: false,
         agent_written: &[],
         session: rkat_tui::approval::classifier::SessionFacts::none(),
     };

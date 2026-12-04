@@ -936,6 +936,8 @@ pub struct ScriptedClassifier {
     selections: parking_lot::Mutex<Vec<Result<String, ClassifierError>>>,
     /// The candidates of every selection.
     selected: parking_lot::Mutex<Vec<Vec<String>>>,
+    /// Whether each review was in plan mode.
+    plans: parking_lot::Mutex<Vec<bool>>,
 }
 
 impl ScriptedClassifier {
@@ -998,6 +1000,12 @@ impl ScriptedClassifier {
         self.seen.lock().clone()
     }
 
+    /// Whether each review was in plan mode.
+    #[allow(dead_code)]
+    pub fn plans(&self) -> Vec<bool> {
+        self.plans.lock().clone()
+    }
+
     /// The environment of every review.
     #[allow(dead_code)]
     pub fn environments(&self) -> Vec<rkat_tui::approval::classifier::Environment> {
@@ -1027,6 +1035,7 @@ impl ActionClassifier for ScriptedClassifier {
             input.transcript.render(),
         ));
         self.environments.lock().push(input.environment.clone());
+        self.plans.lock().push(input.plan);
         if let Some(gate) = &self.hold {
             gate.notified().await;
         }

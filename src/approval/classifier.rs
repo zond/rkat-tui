@@ -435,6 +435,17 @@ pub struct ClassifierInput<'a> {
     pub args: &'a Value,
     /// Content of an in-project script the action runs (≤ 8 KiB), if any.
     pub script_payload: Option<&'a str>,
+    /// What the review is not shown of what the action runs, in words (a
+    /// script cut at the payload's limit, one that could not be read, a
+    /// second script): the prompt says so, so the review can block.
+    pub script_note: Option<&'a str>,
+    /// The tool's own description, for a tool of an MCP server (untrusted:
+    /// the server writes it).
+    pub tool_description: Option<&'a str>,
+    /// Plan mode is on: the review also blocks anything that is not a pure
+    /// read ([`super::prompts::PLAN_RULE`], appended after the shared
+    /// prompt so its prefix stays auto mode's).
+    pub plan: bool,
     /// Project files the agent created or modified through file-edit tools
     /// during this run, as display paths, oldest first. Their content is
     /// agent-authored, so the classifier must not take it as evidence of
@@ -591,22 +602,6 @@ impl fmt::Display for ClassifierVerdict {
     }
 }
 
-/// The verdict of plan mode's read-only review
-/// ([`ActionClassifier::review_read_only`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ReadOnlyVerdict {
-    /// The action only reads: it changes nothing here or anywhere else.
-    ReadOnly {
-        /// Why, in one sentence.
-        reason: String,
-    },
-    /// The action changes something, or the reviewer cannot tell.
-    Changes {
-        /// What it would change, in one sentence.
-        reason: String,
-    },
-}
-
 /// Classifier failures; never counted as denials.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ClassifierError {
@@ -664,18 +659,6 @@ pub trait ActionClassifier: Send + Sync {
         &self,
         _input: super::standing::StandingInput<'_>,
     ) -> Result<Vec<usize>, ClassifierError> {
-        Err(ClassifierError::Unavailable)
-    }
-
-    /// Plan mode's question about an action the fixed policy cannot
-    /// prove read-only ([`super::prompts::render_plan_review`]): does it
-    /// only read? Not auto mode's question: the user's intent plays no
-    /// part, so `input.transcript` is not read. A classifier that has no
-    /// model reviews none: the user is asked.
-    async fn review_read_only(
-        &self,
-        _input: ClassifierInput<'_>,
-    ) -> Result<ReadOnlyVerdict, ClassifierError> {
         Err(ClassifierError::Unavailable)
     }
 }
@@ -1110,7 +1093,7 @@ impl LlmClassifier {
             .collect();
         let request = self.request(
             system,
-            render_stage2_final(&user, &views),
+            render_stage2_final(&user, &views, input.plan),
             self.stage2_max_tokens,
         );
         let answer = self
@@ -1428,33 +1411,6 @@ impl ActionClassifier for LlmClassifier {
         tracing::debug!(model = %self.model, ?kept, "selection of the user's older messages");
         kept
     }
-
-    /// One tool-less call within the stage-2 time budget (a cut-off
-    /// answer is asked for once more with room, [`Self::call_roomy`]); its
-    /// first line is the verdict ([`super::prompts::plan_review_verdict`]).
-    async fn review_read_only(
-        &self,
-        input: ClassifierInput<'_>,
-    ) -> Result<ReadOnlyVerdict, ClassifierError> {
-        let started = Instant::now();
-        let (system, user) = super::prompts::render_plan_review(&input);
-        let request = self.request(system, user, super::prompts::PLAN_REVIEW_MAX_TOKENS);
-        let answer = tokio::time::timeout(
-            self.stage2_timeout,
-            self.call_answer(input.session_id, request),
-        )
-        .await
-        .unwrap_or(Err(ClassifierError::Timeout))?;
-        let verdict = super::prompts::plan_review_verdict(&answer.text, answer.cut_off);
-        tracing::debug!(
-            model = %self.model,
-            tool = input.tool,
-            elapsed_ms = elapsed_ms(started),
-            ?verdict,
-            "plan mode's read-only review"
-        );
-        verdict
-    }
 }
 
 #[cfg(test)]
@@ -1475,6 +1431,9 @@ mod tests {
             tool: "x",
             args: &args,
             script_payload: None,
+            script_note: None,
+            tool_description: None,
+            plan: false,
             agent_written: &[],
             session: SessionFacts::none(),
         };

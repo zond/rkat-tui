@@ -1373,6 +1373,15 @@ mod tests {
                 "plan mode",
             ),
             (
+                DenyReason::PlanOther(Box::new(DenyReason::Classifier {
+                    rule: Some("D5".into()),
+                    explanation: "it sends data out".into(),
+                    annotation: None,
+                    hint: None,
+                })),
+                "blocked by the classifier (D5)",
+            ),
+            (
                 DenyReason::ClassifierUnavailable("no client for m".into()),
                 "classifier unavailable",
             ),

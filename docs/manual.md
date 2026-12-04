@@ -730,7 +730,7 @@ pause.
 |---|---|---|---|
 | `default` (shown as `manual`) | asks you | asks you | read-only commands run, others ask |
 | `accept-edits` | allowed | asks you | as manual |
-| `plan` | denied | the read-only review | commands tier 1 itself finds read-only run, others (an allow rule's too) go to the read-only review |
+| `plan` | denied | auto mode's review with plan mode's rule for `web_fetch`, MCP tools and reads outside the project; every other tool denied | commands tier 1 itself finds read-only run, others (an allow rule's too) go to that review |
 | `auto` (the default) | allowed | the classifier | read-only commands run, others go to the classifier |
 
 In every mode deny rules and sealed paths deny, tier-1 reads run, and a
@@ -747,30 +747,51 @@ pause; entering it resets the counters.
 | `/auto` | The mode and the counters |
 
 **Plan mode** is read-only: the agent is told to research and present a
-plan. Writes and edits (protected ones included) and note changes are
-refused at once. What the fixed policy cannot prove read-only (a
-pipeline such as `cd src && grep … | head`, `sed -n`, `awk`, `jq`, a path
-outside the project, an MCP tool, `web_fetch`) is not refused outright:
-the classifier's model is asked plan mode's own question, whether the
-call only reads, changing nothing on this machine or anywhere else (no
-file, no process left running, no state on a remote service). It is
-shown the call and the script it runs, not your messages: what you asked
-for plays no part. A read-only verdict runs the call; any other refuses
-it with the review's reason, and the agent is told that a change needs
-you to leave plan mode. A GET or a search counts as a read; a redirect
-into a file, `tee`, an in-place edit, an install, a build or test that
-writes artefacts, and a git command that moves a ref or touches the index
-or the worktree do not; when unsure, it refuses. A call the review
-allowed runs again without another review in the same conversation (auto
-mode's allows and plan mode's are kept apart: neither says anything of
-the other's question). With no verdict (no classifier model, a failed or
-cut-off review, a call too large to review) you are asked, the dialog
-saying plan mode could not verify the call only reads; in a turn nobody
-attends it is refused. These reviews are counted on their own in `/auto
-stats` (`plan mode's read-only reviews`; what they cost is added to the
-classifier's) and never pause auto mode. An MCP server's `readOnlyHint` is not used:
-the engine does not pass a tool's annotations on, and treats them as
-untrusted.
+plan. What runs, what is reviewed and what is refused:
+
+- **Runs:** what the fixed policy itself puts at tier 1 (reads and
+  searches in the project, read-only commands it can prove, tier-1
+  tools such as `skill_read` or a message to an agent of this
+  workspace).
+- **Reviewed:** four kinds of call that may only read, when the fixed
+  policy cannot prove it: a shell command (a pipeline such as `cd src &&
+  grep … | head`, `sed -n`, `awk`, `jq`), `web_fetch`, a read or search
+  outside the project, and an MCP server's tool. An allow rule naming
+  one of them does not let it past: it is reviewed too (your allow is
+  not a read). The review is auto mode's own, both stages and every rule
+  (what you asked for, credentials, data leaving, trusted hosts)
+  unchanged, with one rule added at the end: block anything that
+  changes something (a file, a process left running, git state,
+  installed packages, build artefacts, state on a remote service); only
+  a pure read may run, and an effect it cannot see counts as a change.
+  An MCP tool's own description is shown to it as untrusted data. An
+  allow runs the call; a block under plan mode's rule tells the agent
+  "plan mode is on: this would change something (…); the user must
+  leave plan mode for changes"; a block under another rule is auto
+  mode's block, said not to be plan mode's.
+- **Asked:** a reviewed kind of call with no verdict (no classifier
+  model, a failed, timed-out or cut-off review, a call too large to
+  review, a command running a script the review would not see whole: cut
+  at 8 KiB, unreadable, outside the project, after a `cd`, or one of
+  several). The dialog says plan mode could not verify the call only
+  reads and offers only "allow this one call" and "no" (no session
+  grant, no rule); in a turn nobody attends it is refused.
+- **Refused without a review:** writes and edits (protected ones
+  included), note changes, and every tool that acts: the engine's tools
+  at tier 3 (schedules, members, councils, wiring, a message to someone
+  who is no agent peer), foreign tools, a tool declared mutating, and an
+  allow rule's tool of any other kind. A new kind of tool is refused
+  until it is added to the reviewed kinds.
+
+A call the review allowed runs again without another review until your
+next message or a change (plan mode's allows are kept apart from auto
+mode's). A review whose verdict arrives after the mode changed is not
+applied: the call is routed again under the mode in force. These reviews
+are counted on their own in `/auto stats` (`plan mode's reviews`:
+allowed, blocked by the plan rule, by another rule, no verdict; what they
+cost is added to the classifier's) and never pause auto mode. An MCP
+server's `readOnlyHint` is not used: the engine does not pass a tool's
+annotations on, and treats them as untrusted.
 
 When a turn ends in plan mode with an answer, a "Plan ready" question
 shows directly above the input, the plan still in view above it: 1 (or
@@ -972,8 +993,8 @@ remains, so run unconfined only inside a sandbox of your own.
   file, manual or accept-edits mode, paused auto mode, an action too
   large to review, a failed review) is denied, the agent is told it needs
   you, and the next TUI to attach shows it ([Several
-  agents](#several-agents)). Plan mode stays plan mode: its read-only
-  review still judges, and what it cannot verify is refused. A turn you
+  agents](#several-agents)). Plan mode stays plan mode: its review
+  still judges, and what it cannot verify is refused. A turn you
   started stays reviewed as usual after you detach.
 - **The audit log** records every approval decision and who made it,
   and every change of mode, rules and trust
@@ -986,12 +1007,26 @@ Not provided: a machine-wide policy file for every user of a host, and
 
 Each limit is deliberate; *to tighten* says what a cautious user can do.
 
+- **Plan mode's read-only guarantee is a review's.** In plan mode writes,
+  edits, note changes and every tool that acts are refused by the fixed
+  policy, with no review. A shell command, `web_fetch`, an MCP tool or a
+  read outside the project that the policy cannot prove read-only goes
+  to auto mode's review (every one of its rules, about what you asked,
+  credentials, data leaving and trusted hosts) with one rule added: only
+  a pure read may run. That judgement is a model's and can be wrong (a
+  command whose write it does not recognise); the shell's sandbox still
+  bounds what any command can reach. A command running a script the
+  review would not see whole, and any review without a verdict, is put
+  to you (allow this one call, or no), and refused when nobody attends.
+  *To tighten:* manual mode asks for every such call.
+
 - **The shell is sandboxed; the file tools are not.** `read_file`,
   `write_file`, `edit_file`, `grep` and `glob` run in the daemon as you.
   In the project and directories you named, reads are allowed and edits
   follow the permission mode. Anything else outside the project is
   reviewed (classifier in auto mode, you in manual and accept-edits,
-  plan mode's read-only review in plan mode, which refuses any write).
+  in plan mode the classifier with plan mode's rule, which refuses any
+  write).
   Refused outright: the workspace's state
   directory, the attach token's directory (never read) and the sealed
   paths (`~/.rkat/tui`, the project's `.rkat/` and `.git/`, never
@@ -1667,8 +1702,9 @@ Every call is reviewed, never allowed as read-only, because the URL
 itself can carry data out: auto mode's classifier judges it (with the
 project's own hosts and your `auto.trusted_hosts` in front of it, as for
 a shell command naming a host), manual and accept-edits mode ask (the
-dialog and the transcript line show the URL), plan mode's read-only
-review judges it (a GET only reads, so it usually runs). A
+dialog and the transcript line show the URL), and in plan mode the same
+classifier judges it with plan mode's rule added (a GET only reads, but
+a URL that carries data out is blocked as in auto mode). A
 rule names it by its URL: `allow = [{ tool = "web_fetch", arg =
 "https://docs.rs/*" }]` (a deny rule likewise).
 

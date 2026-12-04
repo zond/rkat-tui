@@ -397,6 +397,84 @@ async fn two_clients_see_the_same_request_and_the_first_answer_wins() {
     daemon.stop().await;
 }
 
+/// Plan mode through the real daemon: what the fixed policy cannot prove
+/// read-only goes to the classifier with plan mode's flag. A pipeline it
+/// allows runs; `echo x > f` it blocks under plan mode's rule leaves no
+/// file and the agent reads plan mode's text; with no classifier the
+/// attached client is asked (allow once or deny only), and allowing runs
+/// that one call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn plan_mode_reviews_through_the_daemon() {
+    let ws = Workspace::new();
+    std::fs::write(ws.root.join("notes.txt"), "alpha\nbeta\n").unwrap();
+    let made = ws.root.join("made.txt");
+    let write = common::leak(format!("echo x > {}", made.display()));
+    let llm = ScriptedLlmClient::new(vec![
+        Step::Tool {
+            id: "s1",
+            name: "shell",
+            args: json!({"command": "cd . && grep -c a notes.txt"}),
+        },
+        Step::Tool {
+            id: "s2",
+            name: "shell",
+            args: json!({ "command": write }),
+        },
+        Step::Tool {
+            id: "s3",
+            name: "shell",
+            args: json!({"command": "cd . && wc -l notes.txt"}),
+        },
+        Step::Text("planned"),
+    ]);
+    let classifier = rig::ScriptedClassifier::new(vec![
+        Ok(ClassifierVerdict::allow("it only counts lines")),
+        Ok(ClassifierVerdict::Block {
+            rule: Some(rkat_tui::approval::prompts::PLAN_RULE_ID.into()),
+            reason: "it writes made.txt".into(),
+            annotation: None,
+            path: None,
+            effect: None,
+        }),
+        Err(ClassifierError::Unavailable),
+    ]);
+    let setup = rig::Setup::default().classifier(Arc::clone(&classifier) as _);
+    let mut client = rig::Attached::start_with(&ws.root, &llm, setup).await;
+    client.set_mode(PermissionMode::Plan).await;
+    client.send(Effect::StartTurn("plan it".into()));
+    let (prompt, id) = client.escalation().await;
+    assert!(prompt.once_only, "{prompt:?}");
+    assert_eq!(prompt.session_grant, None);
+    assert!(
+        prompt
+            .policy_reason
+            .as_deref()
+            .is_some_and(|r| r.starts_with("plan mode could not verify")),
+        "{prompt:?}"
+    );
+    client.send(Effect::RespondEscalation(id, EscalationAnswer::AllowOnce));
+    assert_eq!(client.turn_finished().await.unwrap().text, "planned");
+    assert_eq!(classifier.plans(), [true, true, true]);
+    let requests = llm.requests();
+    let first = common::tool_text(&requests[1], "s1");
+    assert!(
+        first.contains('2') && !first.contains("denied"),
+        "it ran: {first}"
+    );
+    assert!(!made.exists(), "the write did not run");
+    let blocked = common::tool_text(&requests[2], "s2");
+    assert!(
+        blocked.contains("plan mode is on: this would change something (it writes made.txt)"),
+        "{blocked}"
+    );
+    let asked = common::tool_text(&requests[3], "s3");
+    assert!(
+        asked.contains("notes.txt") && !asked.contains("denied"),
+        "{asked}"
+    );
+    client.quit().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn auto_mode_needs_no_dialog_and_plan_mode_refuses_writes() {
     let ws = Workspace::new();

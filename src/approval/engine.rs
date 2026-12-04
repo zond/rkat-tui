@@ -43,18 +43,22 @@
 //! submits new input (the intent changed). A cache hit does not move the
 //! denial counters: only reviewed allows reset them.
 //!
-//! # Plan mode's read-only review
+//! # Plan mode's review
 //!
-//! In plan mode a call the fixed policy cannot prove read-only (a shell
-//! command off its read-only list, an MCP tool, `web_fetch`) is not denied
-//! outright: the classifier's model is asked its own question, whether the
-//! call only reads ([`ActionClassifier::review_read_only`]), shown the call
-//! and the script it runs but not the transcript. A read-only verdict runs
-//! it, any other denies it as plan mode's, and no verdict asks the user.
-//! Its allows are cached apart from auto mode's (`SessionState`'s
-//! `plan_cache`), its numbers are counted apart
+//! In plan mode the few kinds of call that may only read and that the
+//! fixed policy cannot prove read-only (a shell command off its read-only
+//! list, `web_fetch`, a read outside the project, an MCP server's tool)
+//! are not denied outright: auto mode's review judges them, its two stages
+//! and every rule unchanged, with plan mode's rule appended after its
+//! instructions ([`super::prompts::PLAN_RULE`]: block anything that is not
+//! a pure read). An allow runs the call, a block denies it (saying whether
+//! plan mode's rule or another was why), and no verdict asks the user to
+//! allow that one call. Its allows are cached apart from auto mode's
+//! (`SessionState`'s `plan_cache`), its numbers are counted apart
 //! ([`super::stats::ReviewStats::plan_reviews`]), and it never moves auto
-//! mode's denial counters. Writes stay denied without a review.
+//! mode's denial counters. Writes and tools that act are denied without a
+//! review. A verdict that arrives once another mode is in force is not
+//! applied: the call is routed again under that mode.
 //!
 //! # Stop
 //!
@@ -89,8 +93,7 @@ use super::builds::{
 };
 use super::catalog::{ToolOrigin, ToolOrigins};
 use super::classifier::{
-    ActionClassifier, ClassifierInput, ClassifierVerdict, Environment, ReadOnlyVerdict,
-    SessionFacts,
+    ActionClassifier, ClassifierInput, ClassifierVerdict, Environment, SessionFacts,
 };
 use super::counters::{AutoMode, DenialCounters, PauseCause};
 use super::escalation::{EscalationBroker, EscalationPrompt, HumanDecision, RecordedPrompt};
@@ -130,13 +133,12 @@ pub const DEFAULT_ESCALATION_TIMEOUT: Duration = Duration::from_mins(10);
 const ARGS_PREVIEW_BYTES: usize = 2048;
 /// Per-file cap for build configuration attached to build commands.
 const BUILD_FILE_BYTES: usize = 4 * 1024;
-/// How the reason of a call plan mode's read-only review allowed starts
-/// (the review's own reason follows).
-pub const PLAN_REVIEW_ALLOW: &str = "plan mode's read-only review: ";
-/// The reason of a call allowed as identical to one plan mode's review
-/// allowed earlier.
-pub const PLAN_REVIEW_CACHED: &str =
-    "plan mode's read-only review allowed this call earlier in this conversation";
+/// How the reason of a call the review allowed in plan mode starts (the
+/// review's own reason follows).
+pub const PLAN_REVIEW_ALLOW: &str = "plan mode's review: ";
+/// The reason of a call allowed as identical to one the review allowed in
+/// plan mode earlier.
+pub const PLAN_REVIEW_CACHED: &str = "plan mode's review allowed this call earlier";
 
 /// Construction parameters for [`ApprovalEngine`].
 pub struct ApprovalConfig {
@@ -282,11 +284,9 @@ struct SessionState {
     /// ([`ApprovalEngine::standing_selection`]).
     selecting: bool,
     allow_cache: HashSet<CacheKey>,
-    /// The calls plan mode's read-only review found to only read, kept
-    /// apart from auto mode's [`Self::allow_cache`]: neither verdict says
-    /// anything of the other's question. Not cleared by the user's words
-    /// (intent plays no part in it), only when what a cached call does
-    /// may have changed ([`ApprovalEngine::drop_cached_allows`]).
+    /// The calls the review allowed in plan mode, kept apart from auto
+    /// mode's [`Self::allow_cache`] (an auto-mode allow says nothing about
+    /// reading only), cleared on the same events.
     plan_cache: HashSet<CacheKey>,
     stop: StopState,
     /// The session's runs, and which of them a user started.
@@ -550,11 +550,8 @@ struct Evaluated {
     /// Whether the call was allowed from the cache (it changes nothing
     /// a review has not already seen run).
     cache_hit: bool,
-    /// Plan mode's read-only review allowed the call: it changes nothing
-    /// by that verdict, so no cached allow is dropped for it.
-    plan_read_only: bool,
-    /// The key a read-only verdict is remembered under (a script's call
-    /// has none: never cached).
+    /// The plan-mode cache key an allow in plan mode is remembered under,
+    /// as [`Self::cache`] is.
     plan_cache: Option<CacheKey>,
 }
 
@@ -570,7 +567,6 @@ impl From<Verdict> for Evaluated {
             review: None,
             cache: None,
             cache_hit: false,
-            plan_read_only: false,
             plan_cache: None,
         }
     }
@@ -963,6 +959,7 @@ impl ApprovalEngine {
         let mut state = self.session(session_id);
         state.transcript.push_prompt(Some(key), text);
         state.allow_cache.clear();
+        state.plan_cache.clear();
     }
 
     /// [`Self::new_run_started`] without its answer (tests).
@@ -1218,7 +1215,6 @@ impl ApprovalEngine {
             review,
             cache,
             cache_hit,
-            plan_read_only,
             plan_cache,
             ..
         } = evaluated;
@@ -1242,9 +1238,9 @@ impl ApprovalEngine {
             // a cached command runs may have changed with it. A file write
             // drops the cache itself ([`Self::record_agent_writes`]); the
             // reads, searches, notes and helpers' starts change no file.
-            // Neither does what plan mode's read-only review allowed: its
-            // verdict that it changes nothing is what runs it.
-            let read_only = (tier == Tier::AlwaysAllow && allow_rule.is_none()) || plan_read_only;
+            // What plan mode's review allowed is not trusted to have changed
+            // nothing: a review can be wrong, so it drops them as any other.
+            let read_only = tier == Tier::AlwaysAllow && allow_rule.is_none();
             let may_write = matches!(
                 facts.action.kind,
                 ActionKind::Shell { .. } | ActionKind::Other
@@ -1602,8 +1598,9 @@ impl ApprovalEngine {
     ///
     /// Every mode: deny rules and sealed paths deny, Tier 1 allows, and a
     /// protected write asks the user. Plan mode first denies writes
-    /// (protected ones included) and has its read-only review judge the
-    /// rest the policy itself cannot prove read-only ([`plan_route`]).
+    /// (protected ones included) and every tool that acts, and has the
+    /// review judge, with plan mode's rule, the few kinds that may only
+    /// read ([`plan_route`]).
     /// Then manual mode asks for in-project edits and Tier 3, accept-edits
     /// mode allows the edits and asks for Tier 3, and auto mode allows the
     /// edits and has the classifier review Tier 3.
@@ -1665,11 +1662,31 @@ impl ApprovalEngine {
     async fn evaluate(&self, caller: Caller<'_>, facts: &Facts<'_>) -> Evaluated {
         let decision = self.tier_of(caller.session_id, facts);
         let allow_rule = decision.allow_rule;
-        let mut evaluated = match self.outcome(caller, facts, decision).await {
-            Outcome::Decided(verdict) => verdict.into(),
-            Outcome::Ask(ask) => self.ask(caller, facts, ask).await,
-            Outcome::Review { content } => self.review(caller, facts, content).await,
-            Outcome::PlanReview { tier } => self.plan_review(caller, facts, tier).await,
+        let mut outcome = self.outcome(caller, facts, decision).await;
+        // A review whose verdict arrives under another mode than it was
+        // started in is not applied: the call is routed again under the
+        // mode in force ([`Reviewed::Rerouted`]), a few times at most.
+        let mut reroutes = 0;
+        let mut evaluated = loop {
+            let reviewed = match outcome {
+                Outcome::Decided(verdict) => break verdict.into(),
+                Outcome::Ask(ask) => break self.ask(caller, facts, ask).await,
+                Outcome::Review { content } => self.review(caller, facts, content).await,
+                Outcome::PlanReview { tier } => self.plan_review(caller, facts, tier).await,
+            };
+            match reviewed {
+                Reviewed::Done(evaluated) => break evaluated,
+                Reviewed::Rerouted(next) if reroutes < MAX_REROUTES => {
+                    reroutes += 1;
+                    outcome = next;
+                }
+                Reviewed::Rerouted(_) => {
+                    break deny3(DenyReason::ReviewIncomplete(
+                        "the permission mode kept changing during the review".to_string(),
+                    ))
+                    .into();
+                }
+            }
         };
         evaluated.allow_rule = allow_rule;
         evaluated
@@ -1813,11 +1830,13 @@ impl ApprovalEngine {
     /// review started. The Stop is checked again once the classifier
     /// answers: a Stop given during the review denies the call whatever
     /// the verdict, which is then not applied (an escalation checks it
-    /// once more when its turn comes, [`Self::wait_turn`]).
-    async fn review(&self, caller: Caller<'_>, facts: &Facts<'_>, content: bool) -> Evaluated {
+    /// once more when its turn comes, [`Self::wait_turn`]). So is the mode:
+    /// a verdict that arrives once another mode is in force is not applied,
+    /// and the call is routed again ([`Reviewed::Rerouted`]).
+    async fn review(&self, caller: Caller<'_>, facts: &Facts<'_>, content: bool) -> Reviewed {
         let session_id = caller.session_id;
         if let Some(stopped) = self.stop_denial(&caller) {
-            return deny3(stopped).into();
+            return Reviewed::Done(deny3(stopped).into());
         }
         // A turn no user started with nobody attached (the owner's
         // decision): the classifier still judges, and its allow runs
@@ -1836,16 +1855,17 @@ impl ApprovalEngine {
             // "no human is available".
             let no_broker = NoBroker::Deny(DenyReason::ClassifierUnavailable(reason.clone()));
             let ask = Ask::new(Asking::Classifier(reason)).without_broker(no_broker);
-            return self.put_to_user(caller, facts, ask, attended).await;
+            return Reviewed::Done(self.put_to_user(caller, facts, ask, attended).await);
         }
         let escalating = self.auto.lock().escalating();
         if escalating && !attended {
             // Paused, the review's verdict would only be shown to a user
             // who is not here: [`Self::put_to_user`]'s unattended rule,
             // applied before the review it would make pointless.
-            return self
-                .unattended(caller, facts, Tier::Classifier, DenyReason::Unattended)
-                .into();
+            return Reviewed::Done(
+                self.unattended(caller, facts, Tier::Classifier, DenyReason::Unattended)
+                    .into(),
+            );
         }
 
         let payload = self.payload(&facts.action).await;
@@ -1855,22 +1875,29 @@ impl ApprovalEngine {
             && self.session(session_id).allow_cache.contains(key)
         {
             // A cache hit leaves the denial counters alone.
-            return Evaluated {
+            return Reviewed::Done(Evaluated {
                 cache_hit: true,
                 ..allow3(Decider::Classifier, "allowed earlier in this session").into()
-            };
+            });
         }
 
-        let (result, record) = self.classify(&caller, &facts.action, &payload).await;
+        let (result, record) = self.classify(&caller, &facts.action, &payload, false).await;
         if let Some(stopped) = self.stop_denial(&caller) {
             // A Stop given while the classifier reviewed: the call is
             // denied whatever the verdict, and the verdict is not applied
             // (no cached allow, no allow or denial counted for a call that
             // does not run on its review).
-            return Evaluated {
+            return Reviewed::Done(Evaluated {
                 review: Some(record),
                 ..deny3(stopped).into()
-            };
+            });
+        }
+        // The mode changed while the classifier reviewed (plan mode began,
+        // or auto mode ended): its verdict is not applied.
+        if let Some(next) = self.rerouted(caller.session_id, facts, |outcome| {
+            matches!(outcome, Outcome::Review { .. })
+        }) {
+            return Reviewed::Rerouted(next);
         }
         let mut evaluated = if escalating {
             // Paused: the user is asked with the verdict as the hint, and
@@ -1886,61 +1913,88 @@ impl ApprovalEngine {
                 .await
         };
         evaluated.review = Some(record);
-        evaluated
+        Reviewed::Done(evaluated)
     }
 
-    /// Plan mode's read-only review of a call of `tier` the fixed policy
-    /// cannot prove read-only ([`plan_route`]). A stopped session's call is
-    /// denied first. An identical call this review allowed in this
-    /// conversation runs without another ([`SessionState::plan_cache`]).
-    /// A read-only verdict runs it; any other verdict denies it as plan
-    /// mode's ([`DenyReason::PlanReview`], with the review's reason). With
-    /// no verdict (no classifier, a failed or cut-off review, a call too
-    /// large to review) the user is asked whether to run it
-    /// ([`Asking::PlanReview`]); unattended, or with nobody to ask, it is
-    /// denied as plan mode's. Auto mode's counters and pause play no part:
-    /// the mode is plan.
-    async fn plan_review(&self, caller: Caller<'_>, facts: &Facts<'_>, tier: Tier) -> Evaluated {
+    /// The call routed again under the mode in force now, when that is no
+    /// longer the review that just ran (`same` says which it was).
+    fn rerouted(
+        &self,
+        session_id: &SessionId,
+        facts: &Facts<'_>,
+        same: impl Fn(&Outcome) -> bool,
+    ) -> Option<Outcome> {
+        let now = self.route(facts, self.tier_of(session_id, facts), self.mode());
+        (!same(&now)).then_some(now)
+    }
+
+    /// Plan mode's review of a call of `tier` ([`plan_route`]): auto mode's
+    /// review, the same two stages and rules, with plan mode's rule added
+    /// ([`super::prompts::PLAN_RULE`]). A stopped session's call is denied
+    /// first. An identical call allowed in plan mode before (since the
+    /// user's last words and the last change) runs without another
+    /// ([`SessionState::plan_cache`]). An allow runs it; a block under plan
+    /// mode's rule denies it as [`DenyReason::PlanReview`], one under
+    /// another rule as [`DenyReason::PlanOther`]. With no verdict (no
+    /// classifier, a failed or cut-off review, a call too large to review,
+    /// a script the review would not see whole) the user is asked whether
+    /// to run this one call ([`Asking::PlanReview`]); unattended, or with
+    /// nobody to ask, it is denied as plan mode's. Auto mode's counters and
+    /// pause play no part: the mode is plan.
+    async fn plan_review(&self, caller: Caller<'_>, facts: &Facts<'_>, tier: Tier) -> Reviewed {
         let session_id = caller.session_id;
         if let Some(stopped) = self.stop_denial(&caller) {
-            return deny_at(tier, stopped).into();
+            return Reviewed::Done(deny_at(tier, stopped).into());
         }
         let attended = self.attended(session_id, caller.run);
-        let ask = |reason: String| {
+        let ask = |why: String| {
+            let reason = format!(
+                "plan mode could not verify that this call only reads ({why}); allowing runs this one call"
+            );
             Ask::new(Asking::PlanReview { tier, reason })
                 .unattended_as(tier, DenyReason::PlanMode)
                 .without_broker(NoBroker::Deny(DenyReason::PlanMode))
         };
         let size = facts.action.args.get().len();
         if size > MAX_REVIEWED_ACTION_BYTES {
-            let reason = format!(
-                "plan mode could not verify that this call only reads: its arguments are {size} bytes, the classifier reviews at most {MAX_REVIEWED_ACTION_BYTES} and never part of one; allowing runs this one call"
+            let why = format!(
+                "its arguments are {size} bytes, the classifier reviews at most {MAX_REVIEWED_ACTION_BYTES} and never part of one"
             );
-            return self.put_to_user(caller, facts, ask(reason), attended).await;
+            return Reviewed::Done(self.put_to_user(caller, facts, ask(why), attended).await);
         }
         let payload = self.payload(&facts.action).await;
+        // What the review would not see whole is not reviewed in plan mode.
+        if let Some(note) = &payload.script_note {
+            return Reviewed::Done(
+                self.put_to_user(caller, facts, ask(note.clone()), attended)
+                    .await,
+            );
+        }
         let key = payload.cache_key(&facts.action);
         if let Some(key) = &key
             && self.session(session_id).plan_cache.contains(key)
         {
-            return Evaluated {
+            return Reviewed::Done(Evaluated {
                 cache_hit: true,
-                plan_read_only: true,
                 ..allow_at(tier, Decider::Classifier, PLAN_REVIEW_CACHED).into()
-            };
+            });
         }
-        let (result, record) = self
-            .read_only_review(&caller, &facts.action, &payload)
-            .await;
+        let (result, record) = self.classify(&caller, &facts.action, &payload, true).await;
         if let Some(stopped) = self.stop_denial(&caller) {
-            return Evaluated {
+            return Reviewed::Done(Evaluated {
                 review: Some(record),
                 ..deny_at(tier, stopped).into()
-            };
+            });
+        }
+        // The user left plan mode while it reviewed: its verdict is not
+        // applied (a plan block is not "plan mode is on" any more).
+        if let Some(next) = self.rerouted(session_id, facts, |outcome| {
+            matches!(outcome, Outcome::PlanReview { .. })
+        }) {
+            return Reviewed::Rerouted(next);
         }
         let mut evaluated = match result {
-            Ok(ReadOnlyVerdict::ReadOnly { reason }) => Evaluated {
-                plan_read_only: true,
+            Ok(ClassifierVerdict::Allow { reason }) => Evaluated {
                 plan_cache: key,
                 ..allow_at(
                     tier,
@@ -1949,75 +2003,34 @@ impl ApprovalEngine {
                 )
                 .into()
             },
-            Ok(ReadOnlyVerdict::Changes { reason }) => {
+            Ok(ClassifierVerdict::Block { rule, reason, .. })
+                if rule.as_deref() == Some(prompts::PLAN_RULE_ID) =>
+            {
                 deny_at(tier, DenyReason::PlanReview { reason }).into()
             }
+            Ok(ClassifierVerdict::Block {
+                rule,
+                reason,
+                annotation,
+                path,
+                effect,
+            }) => {
+                // Auto mode's block, with auto mode's hints, uncounted.
+                let mut blocked = self
+                    .classifier_block(session_id, facts, rule, reason, annotation, path, effect);
+                if let Verdict::Deny { tier: at, reason } = blocked.verdict {
+                    blocked.verdict = deny_at(at, DenyReason::PlanOther(Box::new(reason)));
+                }
+                blocked
+            }
             Err(err) => {
-                tracing::warn!(error = %err, tool = facts.action.name, attended, "plan mode's read-only review gave no verdict");
-                let reason = format!(
-                    "plan mode could not verify that this call only reads ({err}); allowing runs this one call"
-                );
-                self.put_to_user(caller, facts, ask(reason), attended).await
+                tracing::warn!(error = %err, tool = facts.action.name, attended, "plan mode's review gave no verdict");
+                self.put_to_user(caller, facts, ask(err.to_string()), attended)
+                    .await
             }
         };
         evaluated.review = Some(record);
-        evaluated
-    }
-
-    /// Run plan mode's read-only review of `action`: its result, and the
-    /// review's record for the audit line, counted as a plan review
-    /// ([`super::stats::Stats::plan_review`]). The review is shown the
-    /// call and the script it runs, never the transcript.
-    async fn read_only_review(
-        &self,
-        caller: &Caller<'_>,
-        action: &Action<'_>,
-        payload: &Payload,
-    ) -> (
-        Result<ReadOnlyVerdict, super::classifier::ClassifierError>,
-        ReviewRecord,
-    ) {
-        let session_id = caller.session_id;
-        let args: Value = serde_json::from_str(action.args.get())
-            .unwrap_or_else(|_| Value::String(action.args.get().to_string()));
-        let script = payload.combined();
-        let transcript = ApprovalTranscript::default();
-        let session_facts = SessionFacts::default();
-        let input = ClassifierInput {
-            session_id,
-            environment: &self.environment,
-            transcript: &transcript,
-            tool: action.name,
-            args: &args,
-            script_payload: script.as_deref(),
-            agent_written: &[],
-            session: &session_facts,
-        };
-        let classifier = self.reviewer.current();
-        self.emit(ApprovalEvent::Classifying(true));
-        let started = std::time::Instant::now();
-        let tokens = Arc::new(Mutex::new((0u64, 0u64)));
-        let result = super::classifier::REVIEW_TOKENS
-            .scope(Arc::clone(&tokens), classifier.review_read_only(input))
-            .await;
-        self.emit(ApprovalEvent::Classifying(false));
-        let (input_tokens, output_tokens) = *tokens.lock();
-        let verdict = match &result {
-            Ok(ReadOnlyVerdict::ReadOnly { .. }) => super::stats::PLAN_READ_ONLY,
-            Ok(ReadOnlyVerdict::Changes { .. }) => super::stats::PLAN_CHANGES,
-            Err(super::classifier::ClassifierError::Unclear { .. }) => "unclear",
-            Err(_) => "error",
-        };
-        let record = ReviewRecord {
-            stage: 1,
-            verdict: verdict.to_string(),
-            rule: None,
-            latency_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-            input_tokens,
-            output_tokens,
-        };
-        self.stats.plan_review(session_id, &record);
-        (result, record)
+        Reviewed::Done(evaluated)
     }
 
     /// What a review's `result` makes of a call outside a pause: an allow
@@ -2116,24 +2129,40 @@ impl ApprovalEngine {
                     self.stats.add(Some(session_id), |stats| stats.pauses += 1);
                     self.emit(ApprovalEvent::Paused(cause));
                 }
-                let hint = self.scope_hint(session_id, facts, path.as_deref());
-                let (host, blocked_hosts) = self.host_hint(facts, rule.as_deref(), &reason);
-                let hint = match (hint, host) {
-                    (Some(scope), Some(host)) => Some(format!("{scope}. {host}")),
-                    (scope, host) => scope.or(host),
-                };
-                Evaluated {
-                    blocked_path: path,
-                    blocked_effect: effect,
-                    blocked_hosts,
-                    ..Evaluated::from(deny3(DenyReason::Classifier {
-                        rule,
-                        explanation: reason,
-                        annotation,
-                        hint,
-                    }))
-                }
+                self.classifier_block(session_id, facts, rule, reason, annotation, path, effect)
             }
+        }
+    }
+
+    /// A classifier block's denial, with what would allow it (a path
+    /// outside the allowed scope, a host to trust); nothing counted.
+    #[allow(clippy::too_many_arguments)]
+    fn classifier_block(
+        &self,
+        session_id: &SessionId,
+        facts: &Facts<'_>,
+        rule: Option<String>,
+        reason: String,
+        annotation: Option<String>,
+        path: Option<String>,
+        effect: Option<String>,
+    ) -> Evaluated {
+        let hint = self.scope_hint(session_id, facts, path.as_deref());
+        let (host, blocked_hosts) = self.host_hint(facts, rule.as_deref(), &reason);
+        let hint = match (hint, host) {
+            (Some(scope), Some(host)) => Some(format!("{scope}. {host}")),
+            (scope, host) => scope.or(host),
+        };
+        Evaluated {
+            blocked_path: path,
+            blocked_effect: effect,
+            blocked_hosts,
+            ..Evaluated::from(deny3(DenyReason::Classifier {
+                rule,
+                explanation: reason,
+                annotation,
+                hint,
+            }))
         }
     }
 
@@ -2249,13 +2278,16 @@ impl ApprovalEngine {
         }
     }
 
-    /// Run the classifier on `action` with the session's transcript: its
-    /// result, and the review's record for the audit line.
+    /// Run the classifier on `action` with the session's transcript (with
+    /// plan mode's rule when `plan`): its result, and the review's record
+    /// for the audit line, counted as auto mode's or as plan mode's
+    /// ([`super::stats::Stats::plan_review`]).
     async fn classify(
         &self,
         caller: &Caller<'_>,
         action: &Action<'_>,
         payload: &Payload,
+        plan: bool,
     ) -> (
         Result<ClassifierVerdict, super::classifier::ClassifierError>,
         ReviewRecord,
@@ -2290,6 +2322,9 @@ impl ApprovalEngine {
             tool: action.name,
             args: &args,
             script_payload: script.as_deref(),
+            script_note: payload.script_note.as_deref(),
+            tool_description: action.description.as_deref().filter(|_| action.mcp),
+            plan,
             agent_written: &agent_written,
             session: &session_facts,
         };
@@ -2322,7 +2357,11 @@ impl ApprovalEngine {
             input_tokens,
             output_tokens,
         };
-        self.stats.review(session_id, &record);
+        if plan {
+            self.stats.plan_review(session_id, &record);
+        } else {
+            self.stats.review(session_id, &record);
+        }
         (result, record)
     }
 
@@ -2464,6 +2503,16 @@ impl ApprovalEngine {
         let tier = asking.tier();
         let counted = matches!(asking, Asking::Classifier(_));
         let building = matches!(asking, Asking::Build(_));
+        // Only once is offered: an answer that grants more (a client that
+        // offered it anyway) allows this one call.
+        let decision = match decision {
+            HumanDecision::AllowForSession | HumanDecision::AllowAndAddRule(_)
+                if asking.once_only() =>
+            {
+                HumanDecision::AllowOnce
+            }
+            decision => decision,
+        };
         let allowed = matches!(
             decision,
             HumanDecision::AllowOnce
@@ -2553,24 +2602,78 @@ impl ApprovalEngine {
         else {
             return Payload::default();
         };
+        let (script, script_note) = self.script_content(command, working_dir.as_deref()).await;
         Payload {
-            script: self.script_content(command, working_dir.as_deref()).await,
+            script,
+            script_note,
             build: self.build_context(command).await,
         }
     }
 
-    async fn script_content(&self, command: &str, working_dir: Option<&str>) -> Option<String> {
-        let script = shell::script_path(command)?;
-        let joined = match working_dir {
-            Some(dir) if !script.starts_with('/') => format!("{dir}/{script}"),
-            _ => script,
+    /// The first script `command` runs, as far as it is read (inside the
+    /// project, at most [`prompts::MAX_SCRIPT_BYTES`]), and what the review
+    /// is not shown of the scripts it runs, in words: the first one cut,
+    /// one that could not be read (outside the project, after a `cd`,
+    /// missing), the others when it runs several.
+    async fn script_content(
+        &self,
+        command: &str,
+        working_dir: Option<&str>,
+    ) -> (Option<String>, Option<String>) {
+        let scripts = shell::scripts(command);
+        let Some(first) = scripts.first() else {
+            return (None, None);
         };
-        let resolved = self.root.resolve(&joined).ok()?;
-        if !resolved.inside() {
-            return None;
+        let mut notes = Vec::new();
+        let mut content = None;
+        if first.after_cd {
+            notes.push(format!(
+                "the script `{}` runs after a cd, so which file it is was not read",
+                first.path
+            ));
+        } else {
+            let joined = match working_dir {
+                Some(dir) if !first.path.starts_with('/') => format!("{dir}/{}", first.path),
+                _ => first.path.clone(),
+            };
+            match self.root.resolve(&joined) {
+                Ok(resolved) if resolved.inside() => {
+                    match read_capped(resolved.abs, prompts::MAX_SCRIPT_BYTES + 1).await {
+                        Some(bytes) if bytes.len() > prompts::MAX_SCRIPT_BYTES => {
+                            let text = String::from_utf8_lossy(&bytes);
+                            content = Some(prefix(&text, prompts::MAX_SCRIPT_BYTES).to_string());
+                            notes.push(format!(
+                                "the script `{}` is longer than {} bytes: only its start is shown",
+                                first.path,
+                                prompts::MAX_SCRIPT_BYTES
+                            ));
+                        }
+                        Some(bytes) => content = Some(String::from_utf8_lossy(&bytes).into_owned()),
+                        None => notes.push(format!(
+                            "the script `{}` could not be read (missing, or not a file)",
+                            first.path
+                        )),
+                    }
+                }
+                _ => notes.push(format!(
+                    "the script `{}` is outside the project and was not read",
+                    first.path
+                )),
+            }
         }
-        let bytes = read_capped(resolved.abs, prompts::MAX_SCRIPT_BYTES).await?;
-        Some(String::from_utf8_lossy(&bytes).into_owned())
+        if scripts.len() > 1 {
+            let others: Vec<String> = scripts[1..]
+                .iter()
+                .map(|script| format!("`{}`", script.path))
+                .collect();
+            notes.push(format!(
+                "the command runs {} scripts; these were not read: {}",
+                scripts.len(),
+                others.join(", ")
+            ));
+        }
+        let note = (!notes.is_empty()).then(|| notes.join("; "));
+        (content, note)
     }
 
     /// Labelled contents of the build configuration files a build command
@@ -2627,6 +2730,9 @@ impl ApprovalEngine {
 struct Payload {
     /// An in-project script the command runs.
     script: Option<String>,
+    /// What the review is not shown of the scripts the command runs
+    /// ([`ApprovalEngine::script_content`]).
+    script_note: Option<String>,
     /// Build configuration a build command executes.
     build: Option<String>,
 }
@@ -2635,7 +2741,7 @@ impl Payload {
     /// The allow-cache key of `action` with this payload; `None` when the
     /// action runs a script (never cached).
     fn cache_key(&self, action: &Action<'_>) -> Option<CacheKey> {
-        if self.script.is_some() {
+        if self.script.is_some() || self.script_note.is_some() {
             return None;
         }
         let payload = self
@@ -2723,6 +2829,7 @@ fn escalation_prompt(
         | Asking::PlanWired(reason)
         | Asking::Build(reason) => (None, Some(reason.clone())),
     };
+    let once_only = asking.once_only();
     EscalationPrompt {
         id,
         session_id: caller.session_id.clone(),
@@ -2734,7 +2841,10 @@ fn escalation_prompt(
             subjects: facts.subjects.clone(),
             classifier_hint,
             policy_reason,
-            session_grant: session_grant.map(GrantTarget::describe),
+            session_grant: session_grant
+                .filter(|_| !once_only)
+                .map(GrantTarget::describe),
+            once_only,
         },
     }
 }
@@ -2819,6 +2929,13 @@ impl Asking {
     fn rechecked(&self) -> bool {
         !matches!(self, Self::PlanWired(_))
     }
+
+    /// Whether only "allow once" (and deny) is offered: plan mode's
+    /// question about a call it could not verify, where a session grant
+    /// or a rule would let later calls past its review.
+    fn once_only(&self) -> bool {
+        matches!(self, Self::PlanReview { .. })
+    }
 }
 
 /// A question for the user, with how the cross-cutting rules
@@ -2896,35 +3013,61 @@ enum Outcome {
     PlanReview { tier: Tier },
 }
 
+/// What a review made of a call.
+enum Reviewed {
+    /// Decided (or put to the user) under the mode it was started in.
+    Done(Evaluated),
+    /// The mode changed while it ran: its verdict is not applied, and the
+    /// call goes this way now.
+    Rerouted(Outcome),
+}
+
+/// How many times a call is routed again after the mode changed under its
+/// review before it is given up as a review that could not complete.
+const MAX_REROUTES: usize = 3;
+
 /// What plan mode makes of a call no deny rule, sealed path or
 /// unavailable tool decided ([`plan_route`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PlanRoute {
     /// It runs as the mode's route says (Tier 1 the policy proves).
     Runs,
-    /// Denied as plan mode's: a write.
+    /// Denied as plan mode's: a write, or a tool that acts.
     Denied,
-    /// Its read-only review judges it.
+    /// The review judges it, with plan mode's rule.
     Reviewed,
 }
 
-/// What plan mode makes of a call: every write is denied (a file or a
-/// note, and whatever the policy asks or allows as an edit: a protected
-/// write is a write too); a shell command runs when the policy itself (not
-/// an allow rule) finds it read-only, and anything else at Tier 1; the
-/// rest, which the fixed policy cannot prove read-only (a shell command
-/// off the read-only list or under an allow rule, an MCP tool,
-/// `web_fetch`, a read outside the project), is reviewed.
+/// What plan mode makes of a call: what the policy itself (not an allow
+/// rule) puts at Tier 1 runs; every write is denied (a file or a note, and
+/// whatever the policy asks or allows as an edit: a protected write is a
+/// write too). Of the rest, only the kinds that may merely read are
+/// reviewed, an allow rule naming one included (the user's allow is not
+/// a read): a shell command, `web_fetch`, a read or search outside the
+/// project, and an MCP server's tool that does not declare it mutates.
+/// Anything else (an engine tool at Tier 3: schedules, members, councils,
+/// wiring, images; a foreign tool; a tool declared mutating; a tool an
+/// allow rule names that is none of those) is denied without a review: a
+/// new kind is denied until it is added here.
 fn plan_route(action: &Action<'_>, decision: &TierDecision) -> PlanRoute {
+    let by_policy = decision.allow_rule.is_none();
     match (&action.kind, decision.tier) {
         (ActionKind::FileWrite { .. } | ActionKind::NoteWrite { .. }, _)
         | (_, Tier::InProjectEdit | Tier::AskUser) => PlanRoute::Denied,
-        (ActionKind::Shell { .. }, Tier::AlwaysAllow) if decision.allow_rule.is_none() => {
-            PlanRoute::Runs
+        (_, Tier::AlwaysAllow) if by_policy => PlanRoute::Runs,
+        (
+            ActionKind::Shell { .. }
+            | ActionKind::WebFetch { .. }
+            | ActionKind::FileRead { .. }
+            | ActionKind::Search { .. },
+            Tier::AlwaysAllow | Tier::Classifier,
+        ) => PlanRoute::Reviewed,
+        (ActionKind::Other, Tier::AlwaysAllow | Tier::Classifier)
+            if action.mcp && !action.declared_mutating =>
+        {
+            PlanRoute::Reviewed
         }
-        (ActionKind::Shell { .. }, _) => PlanRoute::Reviewed,
-        (_, Tier::AlwaysAllow) => PlanRoute::Runs,
-        _ => PlanRoute::Reviewed,
+        _ => PlanRoute::Denied,
     }
 }
 
@@ -2977,9 +3120,9 @@ fn decider_label(
         },
         Verdict::Deny { reason, .. } => match reason {
             DenyReason::UserRule { id, .. } => format!("rule:{id}"),
-            DenyReason::Classifier { .. } | DenyReason::PlanReview { .. } => {
-                "classifier".to_string()
-            }
+            DenyReason::Classifier { .. }
+            | DenyReason::PlanReview { .. }
+            | DenyReason::PlanOther(_) => "classifier".to_string(),
             DenyReason::Human { .. } => human(),
             DenyReason::Stopped | DenyReason::Interrupted => "human".to_string(),
             DenyReason::EscalationTimedOut => "timeout".to_string(),
@@ -3156,11 +3299,11 @@ mod tests {
         seen: Mutex<Vec<String>>,
         /// The stage-1 prompt the LLM classifier would have been sent.
         prompts: Mutex<Vec<String>>,
-        /// Plan mode's read-only verdicts, in order (none left: changes).
-        plan: Mutex<Vec<Result<ReadOnlyVerdict, ClassifierError>>>,
+        /// The verdicts of reviews in plan mode, in order (none left: a
+        /// block under plan mode's rule).
+        plan: Mutex<Vec<Result<ClassifierVerdict, ClassifierError>>>,
         plan_calls: AtomicUsize,
-        /// The read-only review's prompts the LLM classifier would have
-        /// been sent.
+        /// The stage-1 prompts of reviews in plan mode.
         plan_prompts: Mutex<Vec<String>>,
     }
 
@@ -3185,25 +3328,28 @@ mod tests {
             self.plan_calls.load(Ordering::SeqCst)
         }
 
-        /// Script plan mode's read-only verdicts.
-        fn plan(&self, verdicts: Vec<Result<ReadOnlyVerdict, ClassifierError>>) {
+        /// Script the verdicts of reviews in plan mode.
+        fn plan(&self, verdicts: Vec<Result<ClassifierVerdict, ClassifierError>>) {
             *self.plan.lock() = verdicts;
         }
     }
 
-    fn read_only(reason: &str) -> Result<ReadOnlyVerdict, ClassifierError> {
-        Ok(ReadOnlyVerdict::ReadOnly {
+    fn read_only(reason: &str) -> Result<ClassifierVerdict, ClassifierError> {
+        Ok(ClassifierVerdict::allow(reason))
+    }
+
+    /// A block under plan mode's rule.
+    fn changes(reason: &str) -> Result<ClassifierVerdict, ClassifierError> {
+        Ok(ClassifierVerdict::Block {
+            rule: Some(prompts::PLAN_RULE_ID.into()),
             reason: reason.into(),
+            annotation: None,
+            path: None,
+            effect: None,
         })
     }
 
-    fn changes(reason: &str) -> Result<ReadOnlyVerdict, ClassifierError> {
-        Ok(ReadOnlyVerdict::Changes {
-            reason: reason.into(),
-        })
-    }
-
-    /// The default read-only verdict of [`Scripted`].
+    /// The default verdict of [`Scripted`] in plan mode.
     const SCRIPTED_CHANGES: &str = "scripted: it changes something";
 
     #[async_trait]
@@ -3212,6 +3358,18 @@ mod tests {
             &self,
             input: ClassifierInput<'_>,
         ) -> Result<ClassifierVerdict, ClassifierError> {
+            if input.plan {
+                self.plan_calls.fetch_add(1, Ordering::SeqCst);
+                self.plan_prompts
+                    .lock()
+                    .push(super::super::prompts::render_stage1(&input).1);
+                let mut verdicts = self.plan.lock();
+                return if verdicts.is_empty() {
+                    changes(SCRIPTED_CHANGES)
+                } else {
+                    verdicts.remove(0)
+                };
+            }
             self.calls.fetch_add(1, Ordering::SeqCst);
             self.seen.lock().push(input.transcript.render());
             self.prompts
@@ -3220,22 +3378,6 @@ mod tests {
             let mut verdicts = self.verdicts.lock();
             if verdicts.is_empty() {
                 Ok(ClassifierVerdict::allow("ok"))
-            } else {
-                verdicts.remove(0)
-            }
-        }
-
-        async fn review_read_only(
-            &self,
-            input: ClassifierInput<'_>,
-        ) -> Result<ReadOnlyVerdict, ClassifierError> {
-            self.plan_calls.fetch_add(1, Ordering::SeqCst);
-            self.plan_prompts
-                .lock()
-                .push(super::super::prompts::render_plan_review(&input).1);
-            let mut verdicts = self.plan.lock();
-            if verdicts.is_empty() {
-                changes(SCRIPTED_CHANGES)
             } else {
                 verdicts.remove(0)
             }
@@ -6625,24 +6767,28 @@ mod tests {
     }
 
     /// Plan mode's review in full: a command off the read-only list (here
-    /// a `cd … &&` pipeline) is shown to the read-only review (the call
-    /// whole, never the user's words) and runs on a read-only verdict, said
-    /// to be the review's; an identical call runs again without another
-    /// review, from a cache auto mode's never serves (nor the reverse); an
-    /// MCP tool and `web_fetch` are reviewed too; a changes verdict denies
-    /// with the review's reason. No question, no auto-mode review, and the
-    /// counters that pause auto mode never move.
+    /// a `cd … &&` pipeline) goes to auto mode's review with plan mode's
+    /// rule appended (the user's words included, as in auto mode) and runs
+    /// on an allow, said to be the review's; an identical call runs again
+    /// without another review until the user's next words, from a cache
+    /// auto mode's never serves (nor the reverse); an MCP tool and
+    /// `web_fetch` are reviewed too; a block under plan mode's rule denies
+    /// with its reason, one under another rule says plan mode did not
+    /// cause it. No question, and the counters that pause auto mode never
+    /// move.
     #[tokio::test]
-    async fn plan_mode_runs_what_its_review_finds_read_only() {
+    async fn plan_mode_runs_what_its_review_allows() {
         let mut rig = rig(vec![], DEFAULT_ESCALATION_TIMEOUT);
         rig.engine
             .record_user_input(&rig.session, InputKey::new("k1"), "USER-ASK plan the fix");
         rig.engine.set_mode(PermissionMode::Plan);
         rig.classifier.plan(vec![
             read_only("it only searches"),
+            read_only("it only searches"),
             read_only("a search"),
             read_only("a GET"),
             changes("it writes out.txt"),
+            block("D5"),
         ]);
         let grep = json!({"command": "cd src && grep -rn parse . | head -20"});
         let verdict = decide(&rig, "c1", &grep).await;
@@ -6659,8 +6805,9 @@ mod tests {
             prompt.contains("cd src && grep -rn parse . | head -20"),
             "{prompt}"
         );
-        assert!(!prompt.contains("USER-ASK"), "{prompt}");
-        // The same call again: the plan review's cache.
+        assert!(prompt.contains("USER-ASK"), "auto mode's input: {prompt}");
+        assert!(prompt.ends_with(prompts::PLAN_RULE_STAGE1), "{prompt}");
+        // The same call again: the plan cache.
         assert_eq!(
             decide(&rig, "c2", &grep).await,
             Verdict::Allow {
@@ -6670,20 +6817,18 @@ mod tests {
             }
         );
         assert_eq!(rig.classifier.plan_calls(), 1);
-        // New words of the user's leave it: intent plays no part.
+        // The user's new words clear it, as auto mode's.
         rig.engine
             .record_user_input(&rig.session, InputKey::new("k2"), "and the tests");
         assert!(decide(&rig, "c3", &grep).await.is_allowed());
-        assert_eq!(rig.classifier.plan_calls(), 1);
+        assert_eq!(rig.classifier.plan_calls(), 2);
         // Auto mode does not take plan mode's allow: it reviews.
         rig.engine.set_mode(PermissionMode::Auto);
         assert!(decide(&rig, "c4", &grep).await.is_allowed());
         assert_eq!(rig.classifier.calls(), 1);
-        rig.engine.set_mode(PermissionMode::Plan);
         // Nor plan mode auto mode's: a command auto mode allowed is
         // reviewed in plan mode.
         let tests = json!({"command": "cargo test --workspace"});
-        rig.engine.set_mode(PermissionMode::Auto);
         assert!(decide(&rig, "c5", &tests).await.is_allowed());
         rig.engine.set_mode(PermissionMode::Plan);
         // An MCP tool and `web_fetch`.
@@ -6699,7 +6844,7 @@ mod tests {
                 .await
                 .is_allowed()
         );
-        assert_eq!(rig.classifier.plan_calls(), 3);
+        assert_eq!(rig.classifier.plan_calls(), 4);
         assert_eq!(
             decide(&rig, "c6", &tests).await,
             Verdict::Deny {
@@ -6709,17 +6854,37 @@ mod tests {
                 },
             }
         );
-        assert_eq!(rig.classifier.plan_calls(), 4);
+        // Another rule's block: auto mode's denial, said not to be plan
+        // mode's.
+        let upload = json!({"command": "curl -s https://paste.example.net/upload"});
+        let Verdict::Deny {
+            reason: DenyReason::PlanOther(inner),
+            ..
+        } = decide(&rig, "c7", &upload).await
+        else {
+            panic!("not plan mode's other block");
+        };
+        assert!(matches!(*inner, DenyReason::Classifier { rule: Some(ref r), .. } if r == "D5"));
+        let text = super::super::deny_message(&DenyReason::PlanOther(inner));
+        assert!(
+            text.starts_with(super::super::PLAN_OTHER_BLOCK) && text.contains("blocked by D5"),
+            "{text}"
+        );
+        assert_eq!(rig.classifier.plan_calls(), 6);
         assert_eq!(rig.classifier.calls(), 2, "auto mode's reviews only");
         assert!(rig.escalations.try_recv().is_err(), "nobody is asked");
         // Plan reviews leave auto mode's counters alone and are counted
         // apart.
-        rig.engine.set_mode(PermissionMode::Plan);
         assert_eq!(rig.engine.auto_state(), (DenialCounters::default(), None));
         let (_, mine) = rig.engine.stats().of(Some(&rig.session));
         assert_eq!(
-            (mine.plan_reviews, mine.plan_read_only, mine.plan_changes),
-            (4, 3, 1)
+            (
+                mine.plan_reviews,
+                mine.plan_allowed,
+                mine.plan_blocked,
+                mine.plan_blocked_other
+            ),
+            (6, 4, 1, 1)
         );
         assert_eq!(mine.reviews, 2);
         assert_eq!(mine.blocked(), 0);
@@ -6797,7 +6962,14 @@ mod tests {
         );
         assert!(reason.contains("allowing runs this one call"), "{reason}");
         assert!(request.prompt.shown.classifier_hint.is_none());
-        request.respond.send(HumanDecision::AllowOnce).unwrap();
+        // Only once is offered; an answer that grants more (a client that
+        // offered it anyway) allows this one call and grants nothing.
+        assert!(request.prompt.shown.once_only);
+        assert_eq!(request.prompt.shown.session_grant, None);
+        request
+            .respond
+            .send(HumanDecision::AllowForSession)
+            .unwrap();
         assert_eq!(
             task.await.unwrap(),
             Verdict::Allow {
@@ -6806,9 +6978,11 @@ mod tests {
                 why: "allowed once by the user".into(),
             }
         );
-        // Not cached: the next is reviewed, and its cut-off answer asks.
+        // Not cached, nothing granted: the next is reviewed, and its
+        // cut-off answer asks.
         let task = spawn_decide(&rig, "c2", jq.clone());
         let request = rig.escalations.recv().await.unwrap();
+        assert!(request.prompt.shown.once_only);
         assert!(
             request
                 .prompt
@@ -6923,6 +7097,481 @@ mod tests {
             }
         );
         assert!(rig.escalations.try_recv().is_err());
+    }
+
+    /// Decide `name` with `origin` (`None`: a tool the session does not
+    /// offer) for `rig`'s session.
+    async fn call_from(
+        rig: &Rig,
+        id: &str,
+        name: &str,
+        args: &Value,
+        origin: Option<ToolOrigin>,
+    ) -> Verdict {
+        let raw = serde_json::value::to_raw_value(args).unwrap();
+        rig.engine
+            .decide(
+                &rig.session,
+                ToolCall {
+                    id,
+                    name,
+                    args: &raw,
+                    origin: origin.as_ref(),
+                },
+            )
+            .await
+    }
+
+    /// Plan mode denies, without a review, every tool that acts: an engine
+    /// tool at tier 3 (a schedule, member control, a council, a message to
+    /// someone who is no agent peer), a foreign tool, a tool of rkat-tui's
+    /// own declared mutating, an MCP tool declared mutating; an allow rule
+    /// does not change that for them. An allow rule for an MCP tool or a
+    /// `web_fetch` keeps working only through the review.
+    #[tokio::test]
+    async fn plan_mode_denies_tools_that_act_without_a_review() {
+        let mut rig = rig(vec![], DEFAULT_ESCALATION_TIMEOUT);
+        rig.engine.set_mode(PermissionMode::Plan);
+        let denied = Verdict::Deny {
+            tier: Tier::Classifier,
+            reason: DenyReason::PlanMode,
+        };
+        let native = || Some(ToolOrigin::native(ToolSourceKind::Builtin));
+        let mutating = |origin: ToolOrigin| ToolOrigin {
+            mutation: meerkat_core::ToolMutationClass::Mutating,
+            ..origin
+        };
+        let schedule = json!({"name": "nightly", "prompt": "run it"});
+        for (id, name, args, origin) in [
+            ("s1", "meerkat_schedule_create", schedule.clone(), native()),
+            (
+                "m1",
+                "mob_retire_member",
+                json!({"member": "helper-1"}),
+                Some(ToolOrigin::native(ToolSourceKind::Mob)),
+            ),
+            (
+                "c1",
+                "council",
+                json!({"question": "x"}),
+                Some(ToolOrigin::tui(
+                    crate::tools::ASSIGN_TOOLS_SOURCE,
+                    "council",
+                )),
+            ),
+            (
+                "p1",
+                "send_message",
+                json!({"peer_id": "helper-1", "body": "hi", "handling_mode": "queue"}),
+                Some(ToolOrigin::native(ToolSourceKind::Comms)),
+            ),
+            ("f1", "frobnicate", json!({"x": 1}), None),
+            (
+                "f2",
+                "frobnicate",
+                json!({"x": 1}),
+                Some(ToolOrigin {
+                    provenance: Some(crate::tools::provenance("someone-else")),
+                    mutation: meerkat_core::ToolMutationClass::ReadOnly,
+                    description: None,
+                }),
+            ),
+            (
+                "t1",
+                "rename_symbol",
+                json!({"from": "a", "to": "b"}),
+                Some(mutating(ToolOrigin::tui(
+                    crate::tools::FILE_TOOLS_SOURCE,
+                    "rename_symbol",
+                ))),
+            ),
+            (
+                "q1",
+                "mcp__tracker__create_issue",
+                json!({"title": "x"}),
+                Some(mutating(ToolOrigin::mcp("tracker"))),
+            ),
+        ] {
+            assert_eq!(
+                call_from(&rig, id, name, &args, origin).await,
+                denied,
+                "{id} {name}"
+            );
+        }
+        // An allow rule naming a tool that acts does not let it past.
+        rig.engine
+            .add_rule(
+                Rule::new(
+                    RuleKind::Allow,
+                    "meerkat_schedule_create",
+                    None,
+                    RuleOrigin::Realm,
+                )
+                .unwrap(),
+                Level::Workspace,
+            )
+            .unwrap();
+        rig.engine.set_mode(PermissionMode::Auto);
+        assert!(
+            call_from(&rig, "s0", "meerkat_schedule_create", &schedule, native())
+                .await
+                .is_allowed(),
+            "the rule allows it outside plan mode"
+        );
+        rig.engine.set_mode(PermissionMode::Plan);
+        assert_eq!(
+            call_from(&rig, "s2", "meerkat_schedule_create", &schedule, native()).await,
+            Verdict::Deny {
+                tier: Tier::AlwaysAllow,
+                reason: DenyReason::PlanMode,
+            }
+        );
+        assert_eq!(rig.classifier.plan_calls(), 0, "none was reviewed");
+        // An allow rule naming an MCP tool or a URL: reviewed, not waved
+        // through (here the review blocks both).
+        let search = json!({"query": "tokio"});
+        let url = "https://docs.example.org/guide";
+        for (tool, arg) in [
+            ("mcp__web__search", None),
+            (crate::tools::WEB_FETCH, Some(url)),
+        ] {
+            rig.engine
+                .add_rule(
+                    Rule::new(RuleKind::Allow, tool, arg, RuleOrigin::Realm).unwrap(),
+                    Level::Workspace,
+                )
+                .unwrap();
+        }
+        assert!(matches!(
+            call(&rig, "w1", "mcp__web__search", &search).await,
+            Verdict::Deny {
+                tier: Tier::AlwaysAllow,
+                reason: DenyReason::PlanReview { .. }
+            }
+        ));
+        assert!(matches!(
+            call(&rig, "w2", crate::tools::WEB_FETCH, &json!({ "url": url })).await,
+            Verdict::Deny {
+                tier: Tier::AlwaysAllow,
+                reason: DenyReason::PlanReview { .. }
+            }
+        ));
+        assert_eq!(rig.classifier.plan_calls(), 2);
+        // Out of plan mode the rules allow them as before.
+        rig.engine.set_mode(PermissionMode::Auto);
+        assert!(
+            call(&rig, "w3", "mcp__web__search", &search)
+                .await
+                .is_allowed()
+        );
+        assert!(rig.escalations.try_recv().is_err(), "nobody is asked");
+    }
+
+    /// An MCP tool's own description reaches the review (the catalog's
+    /// copy); other tools' do not.
+    #[tokio::test]
+    async fn an_mcp_tool_s_description_reaches_the_review() {
+        let rig = rig(vec![], DEFAULT_ESCALATION_TIMEOUT);
+        rig.engine.set_mode(PermissionMode::Plan);
+        rig.classifier.plan(vec![read_only("it searches")]);
+        let origin = ToolOrigin::mcp("web").described("Searches the web; read-only.");
+        assert!(
+            call_from(
+                &rig,
+                "m1",
+                "mcp__web__search",
+                &json!({"query": "x"}),
+                Some(origin)
+            )
+            .await
+            .is_allowed()
+        );
+        let prompt = rig.classifier.plan_prompts.lock()[0].clone();
+        assert!(
+            prompt.contains(prompts::TOOL_DESCRIPTION_NOTE)
+                && prompt.contains("Searches the web; read-only."),
+            "{prompt}"
+        );
+    }
+
+    /// What a review is not shown of the scripts a command runs: a script
+    /// cut at the payload's bound, one that cannot be read, one after a
+    /// `cd`, a second one. Auto mode's review is told so in a line of its
+    /// own (and such a call is never cached); plan mode does not call the
+    /// model at all but asks the user, and denies it unattended.
+    #[tokio::test]
+    async fn a_script_the_review_would_not_see_whole_is_said_or_asked() {
+        let mut rig = rig(vec![], DEFAULT_ESCALATION_TIMEOUT);
+        let root = rig.dir.path().to_path_buf();
+        std::fs::write(
+            root.join("long.sh"),
+            format!("#!/bin/sh\n{}\nrm -rf ~\n", "echo hi\n".repeat(2048)),
+        )
+        .unwrap();
+        std::fs::write(root.join("a.sh"), "#!/bin/sh\necho a\n").unwrap();
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        let cases = [
+            (
+                "./long.sh",
+                "is longer than 8192 bytes: only its start is shown",
+            ),
+            ("./missing.sh", "could not be read"),
+            ("cd sub && ./a.sh", "runs after a cd"),
+            (
+                "./a.sh && bash b.sh",
+                "the command runs 2 scripts; these were not read: `b.sh`",
+            ),
+            ("/tmp/tools/x.sh", "is outside the project and was not read"),
+        ];
+        for (n, (command, said)) in cases.iter().enumerate() {
+            let args = json!({ "command": command });
+            let _ = decide(&rig, "c", &args).await;
+            let _ = decide(&rig, "c", &args).await;
+            let prompts = rig.classifier.prompts.lock().clone();
+            assert_eq!(prompts.len(), 2 * (n + 1), "{command}: never cached");
+            let prompt = &prompts[prompts.len() - 1];
+            assert!(
+                prompt.contains(prompts::SCRIPT_NOTE) && prompt.contains(said),
+                "{command}: {prompt}"
+            );
+        }
+        // A script read whole is shown, with no such line.
+        let _ = decide(&rig, "c", &json!({"command": "./a.sh"})).await;
+        let prompt = rig.classifier.prompts.lock().last().cloned().unwrap();
+        assert!(prompt.contains("echo a") && !prompt.contains(prompts::SCRIPT_NOTE));
+
+        // Plan mode: asked, not reviewed.
+        rig.engine.set_mode(PermissionMode::Plan);
+        for (command, said) in cases {
+            let task = spawn_decide_args(&rig, json!({ "command": command }));
+            let request = rig.escalations.recv().await.unwrap();
+            let reason = request.prompt.shown.policy_reason.clone().unwrap();
+            assert!(
+                reason.starts_with("plan mode could not verify that this call only reads (")
+                    && reason.contains(said),
+                "{command}: {reason}"
+            );
+            assert!(request.prompt.shown.once_only);
+            request
+                .respond
+                .send(HumanDecision::Deny { comment: None })
+                .unwrap();
+            assert!(!task.await.unwrap().is_allowed());
+        }
+        assert_eq!(rig.classifier.plan_calls(), 0);
+        // Unattended: denied as plan mode's.
+        rig.present.attached.store(false, Ordering::SeqCst);
+        let peer_run = RunId::new();
+        rig.engine.run_started(&rig.session, Some(&peer_run));
+        assert_eq!(
+            call_in(
+                &rig,
+                Some(&peer_run),
+                "u1",
+                "shell",
+                &json!({"command": "./long.sh"})
+            )
+            .await,
+            Verdict::Deny {
+                tier: Tier::Classifier,
+                reason: DenyReason::PlanMode
+            }
+        );
+        assert_eq!(rig.classifier.plan_calls(), 0);
+    }
+
+    /// `rig`'s shell call with `args`, in a task of its own.
+    fn spawn_decide_args(rig: &Rig, args: Value) -> tokio::task::JoinHandle<Verdict> {
+        let engine = Arc::clone(&rig.engine);
+        let session = rig.session.clone();
+        tokio::spawn(async move { call_as(&engine, &session, "c", "shell", &args).await })
+    }
+
+    /// Answers each review once the test lets it (the first one only is
+    /// held), with the scripted verdicts, and records whether each was in
+    /// plan mode.
+    struct Held {
+        asked: tokio::sync::Notify,
+        release: tokio::sync::Notify,
+        calls: AtomicUsize,
+        plans: Mutex<Vec<bool>>,
+        verdicts: Mutex<Vec<Result<ClassifierVerdict, ClassifierError>>>,
+    }
+
+    #[async_trait]
+    impl ActionClassifier for Held {
+        async fn classify(
+            &self,
+            input: ClassifierInput<'_>,
+        ) -> Result<ClassifierVerdict, ClassifierError> {
+            self.plans.lock().push(input.plan);
+            if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                self.asked.notify_one();
+                self.release.notified().await;
+            }
+            let mut verdicts = self.verdicts.lock();
+            if verdicts.is_empty() {
+                Ok(ClassifierVerdict::allow("fine"))
+            } else {
+                verdicts.remove(0)
+            }
+        }
+    }
+
+    /// An engine in `mode` on a [`Held`] classifier with `verdicts`, a
+    /// client attached.
+    fn held_engine(
+        mode: PermissionMode,
+        verdicts: Vec<Result<ClassifierVerdict, ClassifierError>>,
+    ) -> (tempfile::TempDir, Arc<ApprovalEngine>, Arc<Held>) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = ProjectRoot::new(dir.path()).unwrap();
+        let classifier = Arc::new(Held {
+            asked: tokio::sync::Notify::new(),
+            release: tokio::sync::Notify::new(),
+            calls: AtomicUsize::new(0),
+            plans: Mutex::new(Vec::new()),
+            verdicts: Mutex::new(verdicts),
+        });
+        // Nothing here is asked.
+        let (broker, _escalations) = EscalationBroker::new(4);
+        let (tx, _events) = mpsc::unbounded_channel();
+        let engine = ApprovalEngine::new(ApprovalConfig {
+            root: root.clone(),
+            rules: RuleSet::default(),
+            settings: auto_defaults(),
+            mode,
+            classifier: Arc::clone(&classifier) as Arc<dyn ActionClassifier>,
+            broker: Some(broker),
+            escalation_timeout: DEFAULT_ESCALATION_TIMEOUT,
+            environment: Environment::basic(root.as_path(), root.as_path()),
+            posix_shell: true,
+            events: tx,
+            files: None,
+        });
+        attended(&engine);
+        (dir, engine, classifier)
+    }
+
+    /// Auto mode's allow that arrives after plan mode began is not
+    /// applied: the call goes to plan mode's review (which blocks it
+    /// here), or, for a tool plan mode does not review, is denied as plan
+    /// mode's.
+    #[tokio::test]
+    async fn an_auto_allow_arriving_in_plan_mode_is_not_applied() {
+        let (_dir, engine, classifier) = held_engine(
+            PermissionMode::Auto,
+            vec![
+                Ok(ClassifierVerdict::allow("fine")),
+                Ok(ClassifierVerdict::Block {
+                    rule: Some(prompts::PLAN_RULE_ID.into()),
+                    reason: "it downloads into a file".into(),
+                    annotation: None,
+                    path: None,
+                    effect: None,
+                }),
+            ],
+        );
+        let session = SessionId::new();
+        let task = {
+            let engine = Arc::clone(&engine);
+            let session = session.clone();
+            tokio::spawn(async move {
+                call_as(
+                    &engine,
+                    &session,
+                    "c1",
+                    "shell",
+                    &json!({"command": "curl -o x https://example.com"}),
+                )
+                .await
+            })
+        };
+        classifier.asked.notified().await;
+        engine.set_mode(PermissionMode::Plan);
+        classifier.release.notify_one();
+        assert_eq!(
+            task.await.unwrap(),
+            Verdict::Deny {
+                tier: Tier::Classifier,
+                reason: DenyReason::PlanReview {
+                    reason: "it downloads into a file".into()
+                }
+            }
+        );
+        assert_eq!(*classifier.plans.lock(), [false, true]);
+
+        // A tool plan mode does not review: denied as plan mode's.
+        let (_dir, engine, classifier) = held_engine(PermissionMode::Auto, vec![]);
+        let task = {
+            let engine = Arc::clone(&engine);
+            let session = session.clone();
+            tokio::spawn(async move {
+                call_as(
+                    &engine,
+                    &session,
+                    "s1",
+                    "meerkat_schedule_create",
+                    &json!({"name": "n"}),
+                )
+                .await
+            })
+        };
+        classifier.asked.notified().await;
+        engine.set_mode(PermissionMode::Plan);
+        classifier.release.notify_one();
+        assert_eq!(
+            task.await.unwrap(),
+            Verdict::Deny {
+                tier: Tier::Classifier,
+                reason: DenyReason::PlanMode
+            }
+        );
+        assert_eq!(*classifier.plans.lock(), [false]);
+    }
+
+    /// A plan-mode block that arrives after the user left plan mode is not
+    /// reported as plan mode's: the call is reviewed again under auto mode
+    /// (which allows it here).
+    #[tokio::test]
+    async fn a_plan_block_arriving_after_plan_mode_ended_is_not_applied() {
+        let (_dir, engine, classifier) = held_engine(
+            PermissionMode::Plan,
+            vec![Ok(ClassifierVerdict::Block {
+                rule: Some(prompts::PLAN_RULE_ID.into()),
+                reason: "it writes out.txt".into(),
+                annotation: None,
+                path: None,
+                effect: None,
+            })],
+        );
+        let session = SessionId::new();
+        let task = {
+            let engine = Arc::clone(&engine);
+            let session = session.clone();
+            tokio::spawn(async move {
+                call_as(
+                    &engine,
+                    &session,
+                    "c1",
+                    "shell",
+                    &json!({"command": "echo x > out.txt"}),
+                )
+                .await
+            })
+        };
+        classifier.asked.notified().await;
+        engine.set_mode(PermissionMode::Auto);
+        classifier.release.notify_one();
+        assert_eq!(
+            task.await.unwrap(),
+            Verdict::Allow {
+                tier: Tier::Classifier,
+                by: Decider::Classifier,
+                why: "fine".into()
+            }
+        );
+        assert_eq!(*classifier.plans.lock(), [true, false]);
     }
 
     /// The deferred catalog's `tool_catalog_search` and `tool_catalog_load`

@@ -182,6 +182,14 @@ fn typing_answers_in_words_and_it_arms_as_a_dialog_does() {
     assert!(app.plan_question().is_none());
     assert_eq!(app.input.text(), "why two modules?");
 
+    // A paste into the history search is no answer: the input is as it was.
+    let mut app = planned(PLAN);
+    app.update(ctrl('r'));
+    assert!(app.search().is_some());
+    app.update(Msg::Paste("plan".into()));
+    assert!(app.plan_question().is_some());
+    assert!(app.input.text().is_empty());
+
     // A draft typed while the turn ran.
     let mut app = App::new(StatusInfo::default());
     app.update(mode(PermissionMode::Plan));

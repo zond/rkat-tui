@@ -55,6 +55,9 @@ pub struct ToolOrigin {
     pub provenance: Option<ToolProvenance>,
     /// The tool's declared mutation class (`Unknown` when undeclared).
     pub mutation: ToolMutationClass,
+    /// The definition's description (shown to the review of an MCP
+    /// server's tool; `None` when the catalog did not carry it).
+    pub description: Option<String>,
 }
 
 impl ToolOrigin {
@@ -64,6 +67,7 @@ impl ToolOrigin {
         Self {
             provenance: Some(ToolProvenance::new(kind, "builtin")),
             mutation: ToolMutationClass::Unknown,
+            description: None,
         }
     }
 
@@ -75,6 +79,7 @@ impl ToolOrigin {
         Self {
             provenance: Some(crate::tools::provenance(source)),
             mutation: tui_mutation(name),
+            description: None,
         }
     }
 
@@ -85,16 +90,31 @@ impl ToolOrigin {
         Self {
             provenance: Some(ToolProvenance::new(ToolSourceKind::Mcp, server)),
             mutation: ToolMutationClass::Unknown,
+            description: None,
         }
     }
 
+    /// This origin with the tool's `description`.
+    #[must_use]
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn described(mut self, description: &str) -> Self {
+        self.description = Some(description.to_string());
+        self
+    }
+
     /// The origin of the tool `name` whose definition declares
-    /// `provenance`: rkat-tui's own tools get the mutation class the TUI
-    /// declares for them, every other tool `Unknown`.
-    fn declared(name: &str, provenance: Option<ToolProvenance>) -> Self {
+    /// `provenance` (and `description`): rkat-tui's own tools get the
+    /// mutation class the TUI declares for them, every other tool
+    /// `Unknown`. Only an MCP server's tool keeps its description (the
+    /// review reads it; the others are named well enough).
+    fn declared(name: &str, provenance: Option<ToolProvenance>, description: Option<&str>) -> Self {
+        let mcp = provenance
+            .as_ref()
+            .is_some_and(|p| p.kind == ToolSourceKind::Mcp);
         let mut origin = Self {
             provenance,
             mutation: ToolMutationClass::Unknown,
+            description: description.filter(|_| mcp).map(str::to_string),
         };
         if matches!(origin.family(), ToolFamily::Files | ToolFamily::Notes) {
             origin.mutation = tui_mutation(name);
@@ -171,7 +191,11 @@ impl ToolCatalog {
             .into_iter()
             .map(|def| {
                 let name = def.name.to_string();
-                let origin = ToolOrigin::declared(&name, def.provenance.clone());
+                let origin = ToolOrigin::declared(
+                    &name,
+                    def.provenance.clone(),
+                    Some(def.description.as_str()),
+                );
                 (name, origin)
             })
             .collect();
@@ -195,7 +219,7 @@ impl ToolCatalog {
             if self.tools.contains_key(&name) {
                 continue;
             }
-            let origin = ToolOrigin::declared(&name, Some(provenance.clone()));
+            let origin = ToolOrigin::declared(&name, Some(provenance.clone()), None);
             self.tools.insert(name, origin);
         }
     }
@@ -206,7 +230,11 @@ impl ToolCatalog {
     pub fn add_missing<'a>(&mut self, defs: impl IntoIterator<Item = &'a ToolDef>) {
         for def in defs {
             let name = def.name.to_string();
-            let origin = ToolOrigin::declared(&name, def.provenance.clone());
+            let origin = ToolOrigin::declared(
+                &name,
+                def.provenance.clone(),
+                Some(def.description.as_str()),
+            );
             self.tools.entry(name).or_insert(origin);
         }
     }

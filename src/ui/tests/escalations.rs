@@ -646,3 +646,59 @@ fn the_dialog_shows_the_call_as_its_line() {
         }
     }
 }
+
+/// Plan mode's question about a call it could not verify offers only
+/// "allow this one call" and "No" (and Stop): no session grant, no rule;
+/// `t`, `a` and `3` answer nothing, `2` opens the comment, `1` allows once.
+#[test]
+fn a_once_only_dialog_offers_allow_once_and_no() {
+    let open = || {
+        let mut app = App::new(StatusInfo::default());
+        app.update(Msg::Escalation(
+            RecordedPrompt {
+                once_only: true,
+                subjects: vec!["jq .name package.json".into()],
+                session_grant: Some("`shell jq .name package.json`".into()),
+                policy_reason: Some("plan mode could not verify that this call only reads".into()),
+                ..shell_prompt()
+            },
+            EscalationId(1),
+        ));
+        app.quiet_past_arming();
+        app
+    };
+    let mut app = open();
+    let rows = screen(&mut app, 30).join("\n");
+    assert!(rows.contains("1. Yes, allow this one call"), "{rows}");
+    assert!(rows.contains("2. No, and tell the agent"), "{rows}");
+    assert!(!rows.contains("for this session"), "{rows}");
+    assert!(!rows.contains("add a rule"), "{rows}");
+    assert!(!rows.contains("3."), "{rows}");
+    for c in ['t', 'a', '3', '4'] {
+        assert!(app.update(key(KeyCode::Char(c))).is_empty(), "{c}");
+    }
+    app.update(key(KeyCode::Down));
+    app.update(key(KeyCode::Down));
+    app.update(key(KeyCode::Down));
+    assert!(matches!(&app.modal, Some(Modal::Escalation { dialog, .. }) if dialog.cursor == 1));
+    // `2` opens the comment; Esc there denies.
+    app.update(key(KeyCode::Char('2')));
+    assert!(
+        matches!(&app.modal, Some(Modal::Escalation { dialog, .. }) if dialog.comment.is_some())
+    );
+    assert_eq!(
+        app.update(key(KeyCode::Esc)),
+        vec![Effect::RespondEscalation(
+            EscalationId(1),
+            EscalationAnswer::Deny { comment: None }
+        )]
+    );
+    let mut app = open();
+    assert_eq!(
+        app.update(key(KeyCode::Char('1'))),
+        vec![Effect::RespondEscalation(
+            EscalationId(1),
+            EscalationAnswer::AllowOnce
+        )]
+    );
+}

@@ -27,7 +27,7 @@ the `##` section named after it):
   first review fixes"; "Shell lexer and project-input trust defects"; "The
   approval prompt, deny comments and the `?` panel"; "Permission modes on
   Shift+Tab"; "Plan mode's read-only review, and "Plan ready" above the
-  input"; "P3: approvals on the daemon side"; "The approval engine after
+  input"; "Plan mode's review is auto mode's, with a read-only rule"; "P3: approvals on the daemon side"; "The approval engine after
   the senior review".
 - **Confinement:** "Phase 3 (confinement + custody)"; "Confinement refusal,
   sandbox grants, config dir and env-only endpoint keys"; "Sealing, the fork
@@ -6162,6 +6162,11 @@ Tests: `ui::tests::previews::*`, `ui::highlight::tests::*`,
 
 ## Plan mode's read-only review, and "Plan ready" above the input (owner, 2026-12-04)
 
+**Superseded in part (2026-12-04, by "Plan mode's review is auto mode's,
+with a read-only rule" below):** the separate read-only question, its
+prompt and the routing of every tier-3 tool to it were replaced; the
+"Plan ready" question and the Plan tab stand.
+
 **Why.** Plan mode denied everything the fixed read-only allowlist could
 not prove (`cd x && grep …`, `sed -n`, `awk`, `jq`, a path outside the
 project, `$VAR`, an MCP web search, `web_fetch`), which made planning
@@ -6287,6 +6292,117 @@ Tests: `approval::engine::tests::plan_mode_denies_writes_and_commands_with_the_p
 `classifier_llm::the_read_only_review_retries_a_cut_off_answer_and_never_guesses`;
 `ui::tests::plan::*`; `ui::tests::sidebar::a_plan_opens_in_the_pane_s_plan_tab_without_the_focus`,
 `no_plan_tab_opens_while_the_pane_does_not_show`.
+
+## Plan mode's review is auto mode's, with a read-only rule (owner, 2026-12-04)
+
+**Why the separate question went.** The read-only question above judged
+only "does it change anything", blind to the transcript and to auto
+mode's rules: a `web_fetch` whose URL carried the project out, or an MCP
+call sending data, passed plan mode though auto mode would block it, and
+every other tier-3 tool (schedules, members, councils) went to it too.
+The owner's decision: one review, the same judgement as auto mode, plus
+read-only.
+
+**The review.** `ClassifierInput` gained `plan`; `classify` is the usual
+two stages (stage 2 with the project read tools). With `plan` set,
+`prompts::PLAN_RULE` is appended after the stage's own instructions
+(`with_plan_rule`: stage 1 ends "ALLOW only when allowed under every
+rule, this one included", stage 2 "the RULE line is PLAN"), also in the
+final tool-less stage-2 call, so everything before it is auto mode's
+request byte for byte (the system prompt and user prefix the provider
+caches); pinned by `prompts::tests::plan_mode_appends_its_rule_after_auto_modes_prompt`
+and `classifier_llm::plan_mode_is_auto_modes_review_with_its_rule_appended`.
+The rule states the principle, then the traps: redirects, `tee`,
+here-documents, `sort -o`, `dd of=`, `tar -x`, `unzip`, `sed -i`/`w`/`e`,
+`perl -i`, `yq -i`, `find -delete/-exec/-fprint`, git's writing options
+(`--output=`, `-c core.pager=…`, `--ext-diff`) and ref/index/worktree
+subcommands (fetch, stash, gc included), `curl -o/-O`, `wget`, non-GET
+HTTP, remote CLIs' mutating verbs, inline code (`xargs`, `python -c`,
+`node -e`, `perl -e`, awk's `system()`), env prefixes that run programs
+(`GIT_EXTERNAL_DIFF=`, `LD_PRELOAD=`, `PAGER=`), `ssh host cmd`,
+`kubectl exec`, builds/tests/installs, background `&`/`nohup`.
+
+**Verdicts** (`ApprovalEngine::plan_review`): allow runs the call
+(`plan mode's review: …`); a block with `RULE: PLAN` is
+`DenyReason::PlanReview` ("plan mode is on: this would change something
+(…); the user must leave plan mode for changes"); any other block is
+`DenyReason::PlanOther(Classifier {…})`, auto mode's block and hints
+(`classifier_block`, split out of `apply_classifier` so nothing is
+counted) prefixed "plan mode is on, but this block is not plan mode's".
+No verdict asks (`Asking::PlanReview`), unattended or brokerless denied
+as `PlanMode`. Plan reviews never call `apply_classifier`'s counters;
+`/auto stats` counts `plan_reviews`, `plan_allowed`, `plan_blocked`,
+`plan_blocked_other` (and "no verdict").
+
+**What plan mode reviews** (`plan_route`, an allow-list of kinds):
+`Shell`, `WebFetch`, `FileRead`/`Search` outside the project, and an MCP
+server's tool (`Action::mcp`, from the definition's provenance) not
+declared mutating, each at tier 3 or made tier 1 only by an allow rule.
+Decision: an allow rule keeps working in plan mode only through the
+review, for shell and non-shell alike ("the user allowed it" is not
+"it reads only"); a rule naming any other kind no longer lets it run in
+plan mode (before, an allow-ruled non-shell tool ran). Everything else
+not at policy tier 1 is denied as `PlanMode` without a review: writes,
+notes, protected writes, every `ActionKind::Other` engine or foreign
+tool, a tool declared mutating, `Delegation` above tier 1. A new kind
+is denied until it is added.
+
+**MCP descriptions.** `ToolOrigin` keeps an MCP tool's definition
+description (`ToolCatalog::from_defs`/`add_missing`; a deferred entry
+has none); the review renders it after the action under
+`TOOL_DESCRIPTION_NOTE` (untrusted, cut at 2 KiB).
+
+**Scripts** (reviewer's finding 1). `shell::script_path` returned only
+the first script, `script_content` read at most 8 KiB without saying it
+cut, and a script outside the project or after a `cd` was silently not
+shown, in auto mode as in plan mode. Now `shell::scripts` lists every
+script with whether a `cd` came before it; `script_content` reads the
+first at 8 KiB + 1 and notes a cut, an unreadable or outside script, one
+after a `cd`, and the others of several (`Payload::script_note`). Auto
+mode: the note is a line of the action (`prompts::SCRIPT_NOTE`, "judge
+the action as one whose effect is unknown") and such a call is never
+cached. Plan mode: no model call; the user is asked, unattended denied
+(`a_script_the_review_would_not_see_whole_is_said_or_asked`).
+
+**Dialog** (finding 2). `RecordedPrompt::once_only` (serde default,
+skipped when false): plan mode's question offers "allow this one call"
+and "no" (and Stop); `EscalationDialog::for_prompt` lists two rows, `t`,
+`a`, `3`, `4` answer nothing; the engine also maps a session or rule
+answer to an allow once and makes no grant, so an older client cannot
+bypass the review with a rule.
+
+**Mode changes during a review** (finding 3). `review` and `plan_review`
+return `Reviewed::Rerouted(outcome)` when the route under the mode in
+force after the verdict is no longer theirs; `evaluate` loops (at most
+three times, then a review that could not complete). An auto allow
+arriving in plan mode goes to plan mode's review, or is denied as
+`PlanMode` for a kind plan mode does not review; a plan block arriving
+after plan mode ended is reviewed again under the new mode.
+
+**Caches** (finding 4). A plan allow drops the caches as any review's
+allow of a shell or foreign call does (the special case went), and the
+user's words clear the plan cache with auto mode's (the review reads
+them now). So the plan cache keeps only the last reviewed shell command
+until something else runs; correctness over the cache.
+
+Tests: `approval::engine::tests::plan_mode_runs_what_its_review_allows`,
+`plan_mode_denies_tools_that_act_without_a_review`,
+`an_mcp_tool_s_description_reaches_the_review`,
+`a_script_the_review_would_not_see_whole_is_said_or_asked`,
+`an_auto_allow_arriving_in_plan_mode_is_not_applied`,
+`a_plan_block_arriving_after_plan_mode_ended_is_not_applied`,
+`plan_mode_asks_when_its_review_gives_no_verdict` (once only),
+`plan_mode_denies_writes_and_commands_with_the_plan_error`,
+`plan_reviews_never_pause_auto_mode`, `a_helper_inherits_plan_mode`;
+`approval::prompts::tests::plan_mode_appends_its_rule_after_auto_modes_prompt`,
+`a_tool_description_and_a_script_note_are_shown_as_data`;
+`approval::shell::tests::script_paths`;
+`approval::stats::tests::plan_reviews_are_counted_apart`;
+`ui::tests::escalations::a_once_only_dialog_offers_allow_once_and_no`;
+`ui::tests::plan::typing_answers_in_words_and_it_arms_as_a_dialog_does`
+(a paste into the history search keeps the question);
+`classifier_llm::plan_mode_is_auto_modes_review_with_its_rule_appended`;
+`approvals::plan_mode_reviews_through_the_daemon`.
 
 ## File previews and `show_file` after their review (2026-12-04)
 

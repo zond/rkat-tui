@@ -44,23 +44,30 @@
 
 ### Changed
 
-- Plan mode reviews what it cannot prove read-only instead of refusing
-  it: a shell command off the read-only list (a pipeline, `sed -n`,
-  `awk`, `jq`, a path outside the project), an MCP tool, `web_fetch` or
-  a read outside the project goes to the classifier's model with plan
-  mode's own question (does it only read, changing nothing here or
-  anywhere else?), shown the call and its script but not your messages.
-  A read-only verdict runs it, any other refuses it with the review's
-  reason; no verdict (no classifier, a failed or cut-off review) asks
-  you, and is refused when nobody attends. Writes stay refused without
-  a review. An allowed call is not reviewed again in the conversation,
-  from a cache kept apart from auto mode's; the reviews have their own
-  numbers in `/auto stats` and never pause auto mode. The agent's
-  plan-mode note and the plan error say so.
+- Plan mode reviews what may only read instead of refusing it: a shell
+  command off the read-only list (a pipeline, `sed -n`, `awk`, `jq`),
+  `web_fetch`, an MCP tool (its description shown) or a read outside the
+  project, an allow rule's included, goes to auto mode's own review with
+  one rule added at the end: block anything that changes something;
+  only a pure read may run. An allow runs it; a block under that rule
+  says plan mode is on and the user must leave it for changes, one under
+  another rule is auto mode's block, said not to be plan mode's. No
+  verdict (no classifier, a failed or cut-off review, a script the
+  review would not see whole) asks you with "allow this one call" or
+  "no" only, and is refused when nobody attends. Writes and every tool
+  that acts (schedules, members, councils, foreign or mutating tools)
+  stay refused without a review. A verdict that arrives after the mode
+  changed is not applied. Plan mode's allows are cached apart from auto
+  mode's, its reviews have their own numbers in `/auto stats` and never
+  pause auto mode. The agent's plan-mode note and the plan error say so.
+- Auto mode's review is told when it does not see a script whole: one
+  cut at 8 KiB, one it could not read (outside the project, after a
+  `cd`, missing), or the second of several; such a call is never cached.
 - "Plan ready" is no longer a dialog over the plan: the same three
   choices (1-3, ↑/↓ then Enter, Esc keeps planning) show directly above
   the input, the transcript above them in view and scrollable. Typing or
-  pasting answers in words (the question goes as "keep planning");
+  pasting into the input answers in words (the question goes as "keep
+  planning");
   an approval dialog takes the keys over it and leaves it; it goes when
   a turn starts, another mode is set, or the conversation or agent
   changes.

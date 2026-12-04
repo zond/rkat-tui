@@ -1990,11 +1990,14 @@ impl App {
                 }
             }
             Msg::Paste(text) => {
-                // Pasted into a dialog's field, it is the dialog's.
-                if self.modal.is_none() && !text.is_empty() {
+                // Only a paste into the input answers the plan question in
+                // words (not one into a dialog, the history search or the
+                // side pane).
+                let before = self.plan_question.is_some().then(|| self.input.text());
+                self.paste_text(&text);
+                if before.is_some_and(|before| before != self.input.text()) {
                     self.plan_typed();
                 }
-                self.paste_text(&text);
             }
             Msg::Resize => {
                 // Logical lines change with the width.

@@ -19,12 +19,11 @@ use meerkat_llm_core::LlmClient;
 use rkat_tui::approval::ApprovalEvent;
 use rkat_tui::approval::classifier::{
     ActionClassifier, CUT_OFF_RETRY_MAX_TOKENS, ClassifierError, ClassifierInput,
-    ClassifierVerdict, Environment, LlmClassifier, ReadOnlyVerdict, STAGE1_ALLOW_REASON,
-    low_reasoning_params,
+    ClassifierVerdict, Environment, LlmClassifier, STAGE1_ALLOW_REASON, low_reasoning_params,
 };
 use rkat_tui::approval::prompts::{
-    PLAN_REVIEW_MAX_TOKENS, PLAN_REVIEW_SYSTEM, STAGE2_TOOLS_INSTRUCTIONS, TOOL_BUDGET_EXHAUSTED,
-    UNTRUSTED_TOOL_RESULT_PREFIX,
+    PLAN_RULE, PLAN_RULE_ID, PLAN_RULE_STAGE1, PLAN_RULE_STAGE2, STAGE2_TOOLS_INSTRUCTIONS,
+    TOOL_BUDGET_EXHAUSTED, UNTRUSTED_TOOL_RESULT_PREFIX,
 };
 use rkat_tui::approval::transcript::ApprovalTranscript;
 use rkat_tui::paths::ProjectRoot;
@@ -87,6 +86,9 @@ impl Fixture {
             tool: "shell",
             args: &self.args,
             script_payload: None,
+            script_note: None,
+            tool_description: None,
+            plan: false,
             agent_written: &[],
             session: rkat_tui::approval::classifier::SessionFacts::none(),
         }
@@ -342,99 +344,48 @@ async fn usage_of_every_call_is_reported() {
 }
 
 // ---------------------------------------------------------------------------
-// Plan mode's read-only review.
+// Plan mode's rule on the same review.
 // ---------------------------------------------------------------------------
 
-/// Plan mode's question is one tool-less call with its own prompt: the
-/// call under review, never the user's words or the agent's prose; its
-/// first line is the verdict, and its usage is reported as every
-/// classifier call's is.
+/// In plan mode the review is auto mode's two stages, each request auto
+/// mode's byte for byte with plan mode's rule after it (the provider's
+/// prompt cache keeps working); a stage-2 block under it names `PLAN`.
 #[tokio::test]
-async fn the_read_only_review_is_one_call_with_its_own_prompt() {
-    let client = ScriptedLlmClient::new(vec![Step::Text("READ-ONLY: it only runs the tests")]);
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+async fn plan_mode_is_auto_modes_review_with_its_rule_appended() {
     let fx = Fixture::new();
-    let verdict = classifier(&client)
-        .with_usage_events(tx)
-        .review_read_only(fx.input())
+    let auto_client = ScriptedLlmClient::new(vec![
+        Step::Text("BLOCK"),
+        Step::Text("VERDICT: ALLOW\nRULE: NONE\nREASON: requested"),
+    ]);
+    classifier(&auto_client).classify(fx.input()).await.unwrap();
+    let plan_client = ScriptedLlmClient::new(vec![
+        Step::Text("BLOCK"),
+        Step::Text(
+            "cargo test writes target/.\nVERDICT: BLOCK\nRULE: PLAN\nPATH: NONE\nEFFECT: NONE\nREASON: it writes build artefacts under target/",
+        ),
+    ]);
+    let verdict = classifier(&plan_client)
+        .classify(ClassifierInput {
+            plan: true,
+            ..fx.input()
+        })
         .await
         .unwrap();
-    assert_eq!(
-        verdict,
-        ReadOnlyVerdict::ReadOnly {
-            reason: "it only runs the tests".into()
-        }
+    assert!(
+        matches!(&verdict, ClassifierVerdict::Block { rule: Some(rule), reason, .. }
+            if rule == PLAN_RULE_ID && reason.contains("target/")),
+        "{verdict:?}"
     );
-    let requests = client.recorded();
-    assert_eq!(requests.len(), 1);
-    let request = &requests[0];
-    assert_eq!(request.max_tokens, PLAN_REVIEW_MAX_TOKENS);
-    assert!(request.tools.is_empty());
-    assert_eq!(request.system(), PLAN_REVIEW_SYSTEM);
-    let user = request.user();
-    assert!(user.contains("cargo test --workspace"), "{user}");
-    for absent in ["USER-ASK", "PRIOR-CALL", "ASSISTANT-PROSE", "TOOL-OUTPUT"] {
-        assert!(!user.contains(absent), "{absent}: {user}");
+    let (auto, plan) = (auto_client.recorded(), plan_client.recorded());
+    assert_eq!(auto.len(), 2);
+    assert_eq!(plan.len(), 2);
+    for (stage, ending) in [(0, PLAN_RULE_STAGE1), (1, PLAN_RULE_STAGE2)] {
+        assert_eq!(auto[stage].system(), plan[stage].system());
+        assert_eq!(auto[stage].max_tokens, plan[stage].max_tokens);
+        let (a, p) = (auto[stage].user(), plan[stage].user());
+        assert_eq!(p, format!("{a}\n\n{PLAN_RULE}\n{ending}"), "stage {stage}");
+        assert!(p.contains("USER-ASK"), "the user's words, as in auto mode");
     }
-    assert!(matches!(
-        rx.try_recv(),
-        Ok(ApprovalEvent::ClassifierUsage { session_id, .. }) if session_id == fx.session
-    ));
-
-    let client = ScriptedLlmClient::new(vec![Step::Text("CHANGES: cargo test writes target/")]);
-    assert_eq!(
-        classifier(&client)
-            .review_read_only(fx.input())
-            .await
-            .unwrap(),
-        ReadOnlyVerdict::Changes {
-            reason: "cargo test writes target/".into()
-        }
-    );
-}
-
-/// A cut-off answer is asked for once more with room; an answer with no
-/// verdict, a provider failure and a hang are no verdict (plan mode asks
-/// the user), never a read-only one.
-#[tokio::test]
-async fn the_read_only_review_retries_a_cut_off_answer_and_never_guesses() {
-    let fx = Fixture::new();
-    let client = ScriptedLlmClient::new(vec![Step::CutOff(""), Step::Text("CHANGES: it writes")]);
-    assert!(matches!(
-        classifier(&client).review_read_only(fx.input()).await,
-        Ok(ReadOnlyVerdict::Changes { .. })
-    ));
-    assert_eq!(
-        client
-            .recorded()
-            .iter()
-            .map(|r| r.max_tokens)
-            .collect::<Vec<_>>(),
-        [PLAN_REVIEW_MAX_TOKENS, CUT_OFF_RETRY_MAX_TOKENS]
-    );
-    let client = ScriptedLlmClient::new(vec![Step::CutOff("Hmm"), Step::CutOff("Hmm, it")]);
-    assert_eq!(
-        classifier(&client).review_read_only(fx.input()).await,
-        Err(ClassifierError::Unclear { cut_off: true })
-    );
-    let client = ScriptedLlmClient::new(vec![Step::Text("It probably only reads.")]);
-    assert_eq!(
-        classifier(&client).review_read_only(fx.input()).await,
-        Err(ClassifierError::Unclear { cut_off: false })
-    );
-    let client = ScriptedLlmClient::new(vec![Step::StreamError]);
-    assert!(matches!(
-        classifier(&client).review_read_only(fx.input()).await,
-        Err(ClassifierError::Provider(_))
-    ));
-    let client = ScriptedLlmClient::new(vec![Step::Hang]);
-    assert_eq!(
-        classifier(&client)
-            .with_stage_timeout(Duration::from_millis(50))
-            .review_read_only(fx.input())
-            .await,
-        Err(ClassifierError::Timeout)
-    );
 }
 
 // ---------------------------------------------------------------------------
