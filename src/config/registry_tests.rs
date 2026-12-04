@@ -131,6 +131,7 @@ fn typed_value(key: &str, layered: &Layered) -> Option<Value> {
         }
         "agent.web_search" => to(Value::Boolean(web_search_in_force(&layered.layers))),
         "agent.web_fetch" => to(Value::Boolean(web_fetch_in_force(&layered.layers))),
+        "agent.show_file" => to(Value::Boolean(show_file_in_force(&layered.layers))),
         "skills.claude_project" => to(Value::Boolean(claude_project_in_force(&layered.layers))),
         "mcp.project_files" => to(Value::Boolean(mcp_project_files_in_force(&layered.layers))),
         "mcp.shared" => to(Value::Boolean(mcp_shared_in_force(&layered.layers))),

@@ -17,6 +17,7 @@ pub mod editor;
 mod escalations;
 pub mod failures;
 mod helpers;
+pub mod highlight;
 pub mod history;
 pub mod input;
 mod input_mode;
@@ -616,6 +617,28 @@ pub enum Msg {
         generation: u64,
         skills: Result<Vec<crate::bootstrap::skills::CallableSkill>, String>,
     },
+    /// The runner's answer to [`Effect::Preview`] for the side pane's file
+    /// tab `id`: the daemon's read, or why it could not be asked.
+    Previewed {
+        id: u64,
+        read: Result<crate::daemon::protocol::FilePreview, String>,
+    },
+    /// The agent's `show_file` reached this client: open `display` (at
+    /// `line`) in the side pane when it shows, else tell the user; answer
+    /// with [`Effect::ShowFileAck`].
+    ShowFile {
+        /// The daemon's push it answers.
+        id: u64,
+        /// The file as the workspace shows it.
+        display: String,
+        line: Option<usize>,
+    },
+    /// The UI loop's answer to [`LocalEffect::Highlight`] (`None`: no
+    /// grammar knows the file).
+    Highlighted {
+        key: sidebar::files::HighlightKey,
+        lines: Option<highlight::Highlighted>,
+    },
     /// The runner's answer to [`Effect::DecideQuit`].
     QuitDecided(QuitDecision),
     /// A re-home moved this client to another workspace (`/rehome`): `@`
@@ -871,6 +894,18 @@ pub enum Effect {
         /// Identifies this request.
         generation: u64,
     },
+    /// Read `path` for the side pane's file tab `id` (`rkat/preview`);
+    /// answered with [`Msg::Previewed`].
+    Preview {
+        id: u64,
+        path: String,
+    },
+    /// Tell the daemon what became of the agent's `show_file` `id`: the
+    /// side pane opened it (`shown`), or the user was told its path.
+    ShowFileAck {
+        id: u64,
+        shown: bool,
+    },
     /// A compaction completed: read its summary from the conversation's
     /// record (`rkat/transcript`; the event carries only its figures) and
     /// answer with [`Msg::CompactionSummary`].
@@ -1019,6 +1054,10 @@ pub enum LocalEffect {
     /// The realm changed (a re-home): the input history and the drafts
     /// are this realm directory's from now on.
     Reroot(std::path::PathBuf),
+    /// Highlight a file preview off the UI thread
+    /// ([`highlight::highlight`]); the loop answers with
+    /// [`Msg::Highlighted`].
+    Highlight(sidebar::files::HighlightJob),
     /// Ring the terminal bell (after the next frame).
     Bell,
     /// The state changed: draw a frame.
@@ -1943,7 +1982,7 @@ impl App {
                 self.clear_selection();
                 self.transcript.invalidate_all();
             }
-            Msg::Mouse(m) => dirty = self.mouse(m, now),
+            Msg::Mouse(m) => dirty = self.mouse(m, now, &mut fx),
             Msg::Agent(env) => {
                 self.last_seq = env.seq;
                 match &env.payload {
@@ -2068,7 +2107,12 @@ impl App {
                         format!("edited {path} (+{added} -{removed})"),
                     );
                 }
+                // A preview of the file reads it again.
+                self.file_changed(&path, &mut fx);
             }
+            Msg::Previewed { id, read } => self.previewed(id, read),
+            Msg::ShowFile { id, display, line } => self.agent_shows(id, &display, line, &mut fx),
+            Msg::Highlighted { key, lines } => self.highlighted(key, lines),
             Msg::Escalation(prompt, id) => {
                 self.escalation(prompt, id, now);
                 self.notify();
@@ -2096,11 +2140,14 @@ impl App {
             Msg::ViewRecorded { key } => self.recording.retain(|recording| *recording != key),
             Msg::Status(update) => {
                 // Envelope sequence numbers restart with every session task.
-                if matches!(update, StatusUpdate::Session(_)) {
+                if let StatusUpdate::Session(session) = &update {
                     self.last_seq = 0;
+                    // The side pane's file tabs are the conversation's.
+                    self.files_follow_session(session, &mut fx);
                 }
                 if let StatusUpdate::Agent(agent) = &update {
                     self.transcript.set_agent_name(agent.clone());
+                    self.files_follow_agent(agent.as_deref());
                 }
                 if let StatusUpdate::Classifying(running) = &update {
                     self.status.classifying_since = if *running {

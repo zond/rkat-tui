@@ -1,8 +1,9 @@
 //! In-crate file tools: `read_file`, `write_file`, `edit_file`, `glob`, `grep`,
 //! the watch tools `watch_paths` and `unwatch` ([`WatchToolDispatcher`]),
 //! the skill tool `skill_read` ([`SkillToolDispatcher`]), the agents'
-//! `compact_ready` ([`CompactToolDispatcher`]) and `web_fetch`
-//! ([`WebFetchDispatcher`]).
+//! `compact_ready` ([`CompactToolDispatcher`]), `web_fetch`
+//! ([`WebFetchDispatcher`]) and the agents' `show_file`
+//! ([`ShowFileDispatcher`]).
 //!
 //! [`FileToolDispatcher`] implements [`AgentToolDispatcher`] and is injected
 //! into sessions as an external tool source. It is deliberately policy-free:
@@ -30,6 +31,7 @@ mod prune;
 mod read;
 mod read_only;
 mod scan;
+mod show_file;
 mod skill;
 mod watch;
 mod web_fetch;
@@ -62,6 +64,7 @@ pub(crate) mod answers {
     pub(crate) use super::write::CREATED;
 }
 pub use scan::{DEFAULT_SEARCH_BUDGET_SECS, DEFAULT_SEARCH_MAX_ENTRIES};
+pub use show_file::{NoShows, SHOW_FILE, ShowFileDispatcher, ShowFileHost, VIEW_TOOLS_SOURCE};
 pub use skill::{
     MAX_SKILL_BYTES, SKILL_READ, SKILL_TOOLS_SOURCE, SkillHost, SkillToolDispatcher,
     listed as listed_skills, with_runtime as with_skill_runtime,

@@ -51,6 +51,8 @@ pub enum Push {
     Seated(protocol::SeatedHelpers),
     /// A setting in force changed ([`protocol::SETTING`]).
     Setting(protocol::SettingNote),
+    /// An agent's `show_file` ([`protocol::SHOW_FILE`]).
+    ShowFile(protocol::ShowFileNote),
     /// An event of the stream `stream` (the conversation's own, or a mob's;
     /// which one decides how `event` reads).
     Stream {
@@ -103,6 +105,7 @@ impl Push {
             protocol::SEATED => Self::Seated(read(note)?),
             protocol::MODE => Self::Mode(read(note)?),
             protocol::SETTING => Self::Setting(read(note)?),
+            protocol::SHOW_FILE => Self::ShowFile(read(note)?),
             STREAM_EVENT => {
                 let StreamEvent {
                     stream_id,
@@ -193,6 +196,13 @@ mod tests {
             given_back,
             Some(Push::GivenBack(c)) if c.ids == [input] && c.now == protocol::GivenBackNow::NotRead { why: "stopped".into() }
         ));
+        let shown = Push::decode(note(
+            protocol::SHOW_FILE,
+            json!({"agent": "main-a", "id": 3, "path": "/w/src/a.rs", "display": "src/a.rs", "line": 9}),
+        ));
+        assert!(
+            matches!(shown, Some(Push::ShowFile(s)) if s.id == 3 && s.display == "src/a.rs" && s.line == Some(9))
+        );
         // Unreadable parameters and unknown methods are not acted on.
         assert!(Push::decode(note(protocol::COST, json!({"nope": true}))).is_none());
         assert!(Push::decode(note("rkat/unknown", json!({}))).is_none());

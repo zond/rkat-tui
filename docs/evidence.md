@@ -6054,3 +6054,107 @@ pattern of only `*`s is still refused. Left exact on purpose:
 would match names anyone can register). Pinned by
 `config::helper_models::tests::both_lists_filter_allow_first_and_deny_wins`
 and `a_pattern_is_a_name_or_a_glob_over_it`.
+
+## File previews in the side pane, and the agents' `show_file` (2026-12-04)
+
+**The read.** `rkat/preview` (`daemon::local::preview`,
+`daemon::preview::read`) reads a file for a client bound to an agent
+(a probe is refused with `NOT_YOURS`). Permission reuses the gate's own
+read target: `approval::policy::read_without_asking` calls
+`classify_target(ctx, path, Access::Read)` with the session's
+`GrantedDirs` (`grants.dirs_for`: the scratch directory, the skill
+directories, `user_read`/`user_write` and session grants) and accepts
+`Project`, `Protected` (reads are never protected, so `.env` in the
+workspace reads, as `read_file` does) and `Granted`; `Sealed` (the
+secret roots: endpoint directories, realms, trust records) and
+`Outside` are refused in words, and so is a path a user deny rule for
+`read_file` names. Allow rules are not read: a client attached over a
+forwarded port never reads beyond those roots, even where a rule lets
+the agent. The answer is typed (`FilePreview`: text, image, binary,
+too large, directory, not found, not permitted, unreadable). Text is
+the first 512 KiB, decoded lossily, `truncated` with the full length;
+binary is a NUL in the first 8 KiB or more than 1% invalid UTF-8; an
+image is recognised by its magic bytes and only named (the pane does not
+show images yet); a file over 256 MiB is not read at all; `modified_ms`
+and `len` tell a client a change.
+
+**The tabs** (`ui::sidebar::files`, drawn in `sidebar/draw/files.rs`):
+`PaneTab` is `Status`, `Helper`, `Files`, then `File(id)` per open file
+(at most 8, the oldest closed). Close: Ctrl-W with the pane focused on a
+file tab (familiar from browsers; with the focus elsewhere it stays the
+input's word kill) and a `×` per file tab the mouse hits; F5 refreshes
+whatever has the focus (`r` would type). Enter on the Files tab opens
+its row (the one key the focused pane takes from the input there). A
+bar that does not fit shortens file names keeping the extension
+(`shorten_name`), then windows around the current tab with `‹`/`›`.
+The Files tab is derived from the transcript's tool blocks (the agent's
+own successful `read_file`/`write_file`/`edit_file`), so it survives
+`/resume` and a reattach with no state of its own. Tabs follow the
+conversation: a `StatusUpdate::Session` or `Agent` that differs from
+the one the tabs were opened under closes them; the same session again
+(a reattach, a reseat) re-reads each. A tab refreshes on the agent's
+diff of its file (`Msg::Diff`, matched by the display path); a file
+deleted since keeps its last text and says so. Nothing is stored
+(`docs/state.md` unchanged).
+
+**Highlighting** (`ui::highlight`): two-face 0.5.3's bat grammars,
+`syntect-fancy` only (pure Rust; no oniguruma, no bundled themes used,
+no YAML loading), one `LazyLock<SyntaxSet>` per process. Scopes are
+mapped to roles by prefix (`comment`, `string`, `constant`, `keyword`,
+`storage`, `entity.name.function`, `entity.name`, `support.type`, …;
+`keyword.operator` stays plain), innermost scope first, onto six new
+theme roles (`syn_comment` … `syn_type`; `mono` uses only dim, italic
+and bold; `/theme`'s samples show them). The result is roles, not
+colours, so the cache key is the file's version (path, length,
+mtime), not the theme: a theme change recolours without a new pass.
+The pass runs in a `spawn_blocking` task the UI loop starts for
+`LocalEffect::Highlight` (a UI-local effect, like `IndexPaths`: no
+daemon is involved), answering `Msg::Highlighted`; 16 versions are
+kept. Over 256 KiB, and for a line over 4 KiB, text is plain. Markdown
+files render with the transcript's renderer, cached per width and
+theme in the tab. Fenced code blocks in the transcript are not
+highlighted: out of scope here.
+
+**Clicks.** A single click (no drag) on the path of a file tool's line,
+on a Markdown link to a local file or on an inline code path in an
+answer (`files::link_target` over the block's Markdown, matched by the
+word under the pointer, `selection::word_at`), or on `show_file`'s
+notice opens the preview; anything else folds as before. With the pane
+off or too narrow a click only names the path (`… : /sidebar shows
+previews`); the pane is never opened for a click or the agent.
+`/open` still opens the tab then (an explicit command) and says the
+pane is off.
+
+**`show_file`** (`tools::show_file`, host `daemon::preview::ShowFiles`):
+source `rkat-tui.view`, judged with the file tools' family, tiered
+`ReadOnlyBuiltin` (it reads only what `read_file` reads without asking
+and shows it to the user, not the agent), its own `/context` family
+`view`. Only `AgentHost::tools` composes it; helpers' tools
+(`helper_external_tools`) never do (pinned in
+`tool_costs::an_agent_s_request_carries_every_tool_definition`). The
+daemon checks the path, counts the agent's clients
+(`Agents::clients_of`; none: "no client is attached"), broadcasts
+`rkat/show_file` with an id and waits at most 3 s for
+`rkat/show_file_ack`: one `shown` wins, all "not shown" mean the pane
+was closed, silence says the client did not answer. The client's `App`
+decides (Elm: `Msg::ShowFile` → open the tab without the focus, or a
+notice, and `Effect::ShowFileAck`). `agent.show_file` (default true,
+a project may only set false) switches it per build like
+`agent.web_fetch`.
+
+**Dependency.** two-face adds 11 crates to the lock (two-face, syntect,
+fancy-regex, bincode, flate2, miniz_oxide, zlib-rs, crc32fast, adler2,
+simd-adler32, fnv). bincode 1.3.3 is RUSTSEC-2025-0141 (unmaintained);
+`deny.toml` ignores it, dated, until syntect 6 drops it.
+
+Tests: `ui::tests::previews::*`, `ui::highlight::tests::*`,
+`daemon::preview::tests::each_kind_of_file_previews_as_its_kind`,
+`tools::show_file::tests::*`, `ui::sidebar::files::tests::*`,
+`config::tests::show_file_is_on_unless_a_layer_turns_it_off_and_a_project_only_off`,
+`previews::a_preview_reads_only_where_the_agent_s_file_tools_read`,
+`previews::show_file_pushes_to_the_client_and_tells_the_agent_its_answer`,
+`previews::show_file_without_a_client_says_nothing_was_shown`,
+`previews::show_file_is_offered_unless_the_setting_turns_it_off`,
+`tool_costs::an_agent_s_request_carries_every_tool_definition`,
+`semantic_recall::every_offered_builtin_is_classified_and_memory_search_is_tier_one`
+(`show_file` is tier 1).

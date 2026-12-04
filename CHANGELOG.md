@@ -15,6 +15,22 @@
   border drags to resize it for the session. It shows only on a terminal
   at least 100 columns wide; a helper's full view open in place moves
   into it when it shows.
+- File previews in the side pane: `/open <path>[:line]` (Tab completes
+  the path), a click on a path in the transcript (a file tool's line, a
+  Markdown link or code path in an answer) or the Files tab (the files
+  this conversation read or edited) opens a file in a tab of its own,
+  with line numbers and its code highlighted in the theme's colours (new
+  theme roles for comments, strings, keywords, numbers, functions and
+  types; Markdown renders). Up to 8 tabs; Ctrl-W or a click on `×`
+  closes one, F5 reads it again, and the agent's edits read it again by
+  themselves. Previews read only where the agent's file tools read
+  without asking (the daemon's new `rkat/preview`), the first 512 KiB of
+  a file; images, binaries and refusals say what they are.
+- The agents' `show_file` tool (no approval: it reads nothing
+  `read_file` could not): the agent opens a file in your side pane
+  without taking the focus, or, with the pane off, you get one line
+  naming the path; the agent is told which. Helpers do not have it;
+  `agent.show_file = false` turns it off.
 - Alt+S and Ctrl+T under a project's `.rkat/tui.toml` (or the command
   line) that sets `ui.sidebar` or `ui.checklist` warn that the change
   holds for this run only, and name the file that decides.

@@ -55,6 +55,7 @@ pub mod mcp_auth;
 pub mod mob;
 pub mod policy;
 pub mod prepare;
+pub mod preview;
 pub mod protocol;
 pub mod remote_wire;
 pub mod schedules;
@@ -619,6 +620,8 @@ impl Daemon {
             instruction_files: Arc::clone(&composed.instruction_files),
             web_search: composed.web_search.clone(),
             web_fetch: composed.web_fetch.clone(),
+            show_file: composed.show_file.clone(),
+            show_files: Arc::clone(&composed.show_files),
             settings: Arc::new(settings::Settings::new(
                 composed.files.clone(),
                 std::mem::take(&mut composed.layers),
@@ -1254,6 +1257,7 @@ fn bind_agents(
         Arc::new(move |saving| storage::bindings_saving(agents.clone(), saving))
     });
     probe_helper_inputs(&core.registry, machine);
+    core.show_files.bind(agents);
     let engine = &core.engine;
     let attendance = Arc::new(agents::AgentAttendance::new(agents));
     if !engine.set_attendance(Arc::clone(&attendance) as _) {

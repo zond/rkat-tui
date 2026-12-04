@@ -7,7 +7,11 @@
 //!
 //! A tab is a [`PaneTab`] variant and a draw function in [`draw`]; the
 //! pane, its tab bar, its divider (dragged to resize, the width kept for
-//! the session) and its keys are the same for every tab.
+//! the session) and its keys are the same for every tab. The fixed tabs
+//! (Status, Helper, Files) come first, then one tab per open file
+//! ([`files`]); Ctrl-W or a click on a file tab's `×` closes it, F5 reads
+//! it again. A tab bar too narrow for every tab shortens the file names
+//! (their extensions kept) and then scrolls to the current tab.
 //!
 //! The pane shows only on a terminal at least [`SIDEBAR_MIN_SCREEN`]
 //! columns wide; narrower, it hides without changing the setting and
@@ -16,10 +20,19 @@
 //! not, in place of the transcript ([`App::open_helper`]).
 
 mod draw;
+pub mod files;
 
 pub(super) use draw::draw_pane;
 
-use ratatui::crossterm::event::{KeyEvent, MouseButton, MouseEvent, MouseEventKind};
+/// Tests: a file tab's name in `width` columns as the tab bar shortens it.
+#[cfg(test)]
+pub(super) fn draw_shorten_for_test(name: &str, width: usize) -> String {
+    draw::shorten_name(name, width)
+}
+
+use ratatui::crossterm::event::{
+    KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 use ratatui::layout::Rect;
 
 use super::helpers::StopAt;
@@ -46,33 +59,41 @@ pub enum PaneTab {
     Status,
     /// The full view of the helper opened in the pane.
     Helper,
+    /// The files this conversation's file tools read or wrote.
+    Files,
+    /// The open file of this id ([`files::FileTab`]).
+    File(u64),
 }
 
 impl PaneTab {
-    /// Every tab, in the tab bar's order.
-    pub const ALL: [Self; 2] = [Self::Status, Self::Helper];
+    /// The tabs always there, in the tab bar's order (the file tabs
+    /// follow them).
+    pub const FIXED: [Self; 3] = [Self::Status, Self::Helper, Self::Files];
 
-    /// The tab bar's name of it.
+    /// The tab bar's name of a fixed tab (a file tab's is its file name).
     #[must_use]
     pub fn title(self) -> &'static str {
         match self {
             Self::Status => "Status",
             Self::Helper => "Helper",
+            Self::Files => "Files",
+            Self::File(_) => "File",
         }
     }
+}
 
-    /// The tab after it (`forward`) or before it, wrapping around.
-    #[must_use]
-    pub fn step(self, forward: bool) -> Self {
-        let len = Self::ALL.len();
-        let at = Self::ALL.iter().position(|tab| *tab == self).unwrap_or(0);
-        let next = if forward {
-            (at + 1) % len
-        } else {
-            (at + len - 1) % len
-        };
-        Self::ALL.get(next).copied().unwrap_or(self)
-    }
+/// The tab after `current` (`forward`) or before it in `tabs`, wrapping
+/// around (the first when `current` is not among them).
+#[must_use]
+pub fn step_tab(tabs: &[PaneTab], current: PaneTab, forward: bool) -> PaneTab {
+    let len = tabs.len().max(1);
+    let at = tabs.iter().position(|tab| *tab == current).unwrap_or(0);
+    let next = if forward {
+        (at + 1) % len
+    } else {
+        (at + len - 1) % len
+    };
+    tabs.get(next).copied().unwrap_or(current)
 }
 
 /// The pane's width on a screen `screen` columns wide, `wanted` the width
@@ -122,8 +143,12 @@ pub(super) struct PaneFrame {
     /// Each tab's columns on the tab bar (the pane's first row): first,
     /// and one past its last.
     pub(super) tabs: Vec<(PaneTab, u16, u16)>,
+    /// Each file tab's `×` on the tab bar: its id and column.
+    pub(super) closes: Vec<(u64, u16)>,
     /// The tab's view, under the tab bar.
     pub(super) body: Rect,
+    /// The Files tab's rows: the screen row and the index in its list.
+    pub(super) rows: Vec<(u16, usize)>,
 }
 
 /// The side pane's state.
@@ -148,6 +173,8 @@ pub(super) struct Sidebar {
     pub(super) screen: u16,
     /// Where the last frame drew the pane (`None`: it did not).
     pub(super) frame: Option<PaneFrame>,
+    /// The open file tabs and the Files tab ([`files`]).
+    pub(super) files: files::Files,
 }
 
 impl Default for Sidebar {
@@ -163,6 +190,7 @@ impl Default for Sidebar {
             helper_scroll: ScrollState::default(),
             screen: 0,
             frame: None,
+            files: files::Files::default(),
         }
     }
 }
@@ -218,6 +246,22 @@ impl App {
     #[cfg(any(test, feature = "test-support"))]
     pub fn sidebar_tab(&self) -> PaneTab {
         self.sidebar.tab
+    }
+
+    /// The pane's tabs in the tab bar's order: the fixed ones, then one
+    /// per open file, the oldest first.
+    #[must_use]
+    pub fn pane_tabs(&self) -> Vec<PaneTab> {
+        PaneTab::FIXED
+            .into_iter()
+            .chain(
+                self.sidebar
+                    .files
+                    .tabs
+                    .iter()
+                    .map(|tab| PaneTab::File(tab.id)),
+            )
+            .collect()
     }
 
     /// The helper the pane's Helper tab shows, if its header is still one.
@@ -341,17 +385,35 @@ impl App {
         }
     }
 
+    /// F5, whatever has the focus: read the file tab shown again. Returns
+    /// whether the key was that.
+    pub(super) fn refresh_key(&mut self, key: &KeyEvent, fx: &mut Vec<Effect>) -> bool {
+        key.code == KeyCode::F(5) && key.modifiers.is_empty() && self.reload_current_file(fx)
+    }
+
     /// A key while the pane has the focus: the scroll keys scroll its
-    /// tab, Left/Right change the tab, Esc gives the focus back. Returns
-    /// whether the key was the pane's; one that is not goes on as usual,
-    /// and one that types (text, Enter, the history search, the stash,
-    /// the editor, a chord) takes the focus back with it.
-    pub(super) fn sidebar_key(&mut self, key: &KeyEvent) -> bool {
+    /// tab, Left/Right change the tab, Ctrl-W closes a file tab, Enter on
+    /// the Files tab opens its highlighted file, Esc gives the focus back.
+    /// Returns whether the key was the pane's; one that is not goes on as
+    /// usual, and one that types (text, Enter, the history search, the
+    /// stash, the editor, a chord) takes the focus back with it.
+    pub(super) fn sidebar_key(&mut self, key: &KeyEvent, fx: &mut Vec<Effect>) -> bool {
         let page = self.sidebar.frame.as_ref().map_or(1, |frame| {
             usize::from(frame.body.height).saturating_sub(1).max(1)
         });
         let plain = key.modifiers.is_empty();
+        if let PaneTab::File(id) = self.sidebar.tab
+            && key.code == KeyCode::Char('w')
+            && key.modifiers == KeyModifiers::CONTROL
+        {
+            self.close_file(id);
+            return true;
+        }
         match keymap::map_key(key, true) {
+            Action::Submit if self.sidebar.tab == PaneTab::Files && plain => {
+                let selected = self.sidebar.files.selected;
+                self.open_listed(selected, fx);
+            }
             Action::Edit(EditAction::Up) => self.scroll_pane(PaneScroll::Up(1)),
             Action::Edit(EditAction::Down) => self.scroll_pane(PaneScroll::Down(1)),
             Action::ScrollUp(n) => self.scroll_pane(PaneScroll::Up(n)),
@@ -361,10 +423,10 @@ impl App {
             Action::ScrollTop => self.scroll_pane(PaneScroll::Top),
             Action::ScrollBottom => self.scroll_pane(PaneScroll::Bottom),
             Action::Edit(EditAction::Left) if plain => {
-                self.sidebar.tab = self.sidebar.tab.step(false);
+                self.sidebar.tab = step_tab(&self.pane_tabs(), self.sidebar.tab, false);
             }
             Action::Edit(EditAction::Right) if plain => {
-                self.sidebar.tab = self.sidebar.tab.step(true);
+                self.sidebar.tab = step_tab(&self.pane_tabs(), self.sidebar.tab, true);
             }
             Action::Escape => self.sidebar.focused = false,
             // Ctrl-C over a helper's view asks whether to stop it, as in
@@ -409,6 +471,28 @@ impl App {
                     PaneScroll::Down(n) => view.down(n),
                     PaneScroll::Top => view.top(),
                     PaneScroll::Bottom => view.bottom(),
+                }
+            }
+            // The Files tab moves its highlighted row (the renderer bounds
+            // it and keeps it in view).
+            PaneTab::Files => {
+                let selected = &mut sidebar.files.selected;
+                *selected = match scroll {
+                    PaneScroll::Up(n) => selected.saturating_sub(n),
+                    PaneScroll::Down(n) => selected.saturating_add(n),
+                    PaneScroll::Top => 0,
+                    PaneScroll::Bottom => usize::MAX,
+                };
+            }
+            PaneTab::File(id) => {
+                if let Some(tab) = sidebar.files.tab_mut(id) {
+                    let top = &mut tab.top;
+                    *top = match scroll {
+                        PaneScroll::Up(n) => top.saturating_sub(n),
+                        PaneScroll::Down(n) => top.saturating_add(n),
+                        PaneScroll::Top => 0,
+                        PaneScroll::Bottom => usize::MAX,
+                    };
                 }
             }
         }
@@ -477,10 +561,12 @@ impl App {
 
     /// The mouse over the pane, before the conversation sees it: a press
     /// on the divider starts a drag that resizes the pane, a press in the
-    /// pane focuses it (on a tab, selects that tab), the wheel over it
-    /// scrolls its tab. A press in the conversation takes the focus back
-    /// and goes on there. `Some(redraw)` when the event was the pane's.
-    pub(super) fn sidebar_mouse(&mut self, m: &MouseEvent) -> Option<bool> {
+    /// pane focuses it (on a tab, selects that tab; on a file tab's `×`,
+    /// closes it; on a row of the Files tab, opens that file), the wheel
+    /// over it scrolls its tab. A press in the conversation takes the
+    /// focus back and goes on there. `Some(redraw)` when the event was the
+    /// pane's.
+    pub(super) fn sidebar_mouse(&mut self, m: &MouseEvent, fx: &mut Vec<Effect>) -> Option<bool> {
         // Any press or release ends a drag of the divider, also one whose
         // release a dialog took.
         if self.sidebar.dragging
@@ -515,13 +601,20 @@ impl App {
             MouseEventKind::Down(MouseButton::Left) if frame.pane.contains(at) => {
                 self.sidebar.focused = true;
                 self.clear_selection();
-                if m.row == frame.pane.y
-                    && let Some((tab, ..)) = frame
+                if m.row == frame.pane.y {
+                    if let Some((id, _)) = frame.closes.iter().find(|(_, x)| *x == m.column) {
+                        self.close_file(*id);
+                    } else if let Some((tab, ..)) = frame
                         .tabs
                         .iter()
                         .find(|(_, first, end)| (*first..*end).contains(&m.column))
+                    {
+                        self.sidebar.tab = *tab;
+                    }
+                } else if self.sidebar.tab == PaneTab::Files
+                    && let Some((_, index)) = frame.rows.iter().find(|(y, _)| *y == m.row)
                 {
-                    self.sidebar.tab = *tab;
+                    self.open_listed(*index, fx);
                 }
                 Some(true)
             }

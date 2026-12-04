@@ -126,6 +126,9 @@ impl Local {
         if !core.revisions.is_bound() {
             unbound.push("the instructions' bring-up hook");
         }
+        if !core.show_files.is_bound() {
+            unbound.push("show_file's agents");
+        }
         unbound
     }
 

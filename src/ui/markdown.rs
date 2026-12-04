@@ -99,7 +99,7 @@ const TABLE_SEP: &str = " │ ";
 /// The colours are theme `t`'s.
 pub fn render_markdown_in(md: &str, width: u16, t: &Theme) -> Vec<Line<'static>> {
     let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
-    let mut r = Renderer::new(usize::from(width), *t);
+    let mut r = Renderer::new(usize::from(width), t);
     for event in Parser::new_ext(md, opts) {
         r.event(event);
     }
@@ -165,9 +165,9 @@ struct Renderer {
 }
 
 impl Renderer {
-    fn new(width: usize, theme: Theme) -> Self {
+    fn new(width: usize, theme: &Theme) -> Self {
         Self {
-            theme,
+            theme: *theme,
             width,
             out: Vec::new(),
             containers: Vec::new(),

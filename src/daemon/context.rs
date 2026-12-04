@@ -33,6 +33,8 @@ pub enum ToolFamily {
     Compaction,
     /// rkat-tui's `web_fetch`.
     Web,
+    /// rkat-tui's `show_file` (the user's side pane).
+    View,
     /// Another host callback tool.
     Callback,
     /// The engine's work graph tools.
@@ -51,7 +53,7 @@ pub enum ToolFamily {
 impl ToolFamily {
     /// Every family.
     #[cfg(test)]
-    const ALL: [Self; 17] = [
+    const ALL: [Self; 18] = [
         Self::Builtin,
         Self::Comms,
         Self::Files,
@@ -63,6 +65,7 @@ impl ToolFamily {
         Self::Skills,
         Self::Compaction,
         Self::Web,
+        Self::View,
         Self::Callback,
         Self::Workgraph,
         Self::Mcp,
@@ -87,6 +90,7 @@ impl ToolFamily {
             Self::Skills => "skills",
             Self::Compaction => "compaction",
             Self::Web => "web",
+            Self::View => "view",
             Self::Callback => "callback",
             Self::Workgraph => "workgraph",
             Self::Mcp => "mcp",
@@ -125,6 +129,7 @@ impl ToolFamily {
                 crate::tools::ASSIGN_TOOLS_SOURCE => Self::Mob,
                 crate::tools::SKILL_TOOLS_SOURCE => Self::Skills,
                 crate::tools::WEB_TOOLS_SOURCE => Self::Web,
+                crate::tools::VIEW_TOOLS_SOURCE => Self::View,
                 _ => Self::Callback,
             },
             ToolSourceKind::Builtin | ToolSourceKind::Shell => Self::Builtin,

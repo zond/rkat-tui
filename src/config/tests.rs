@@ -95,6 +95,7 @@ fn rules_file_round_trip() {
             checkpoint_continues: Some(0),
             web_search: Some(false),
             web_fetch: Some(false),
+            show_file: Some(false),
         }),
         instructions: Some(InstructionsSection {
             files: Some(vec![
@@ -1204,6 +1205,42 @@ fn web_fetch_is_on_unless_a_layer_turns_it_off_and_is_apart_from_web_search() {
     assert_eq!(setting.parse("false").unwrap(), toml::Value::Boolean(false));
     let setting = super::registry::Setting::find("agent.web_search").unwrap();
     assert!(setting.parse("sometimes").is_err());
+}
+
+/// `agent.show_file` is on by default; the user's file and `--set` turn
+/// it off; a project file may turn it off but never back on.
+#[test]
+fn show_file_is_on_unless_a_layer_turns_it_off_and_a_project_only_off() {
+    use super::registry::show_file_in_force;
+    use clap::Parser as _;
+    let tmp = tempfile::tempdir().unwrap();
+    let (realm, project) = (tmp.path().join("realm"), tmp.path().join("p"));
+    let global = tmp.path().join("global.toml");
+    let layered = |global_text: &str, project_text: &str, set: &[&str]| {
+        std::fs::write(&global, global_text).unwrap();
+        write(&realm, "");
+        write(&project, project_text);
+        let mut argv = vec!["rkat-tui".to_string()];
+        for value in set {
+            argv.push("--set".to_string());
+            argv.push((*value).to_string());
+        }
+        let overlay = crate::overlay::ConfigOverlay::from_args(&crate::cli::Args::parse_from(argv))
+            .unwrap()
+            .rules_file()
+            .unwrap();
+        let layered = load_layered_with(&realm, Some(&global), &project, overlay.as_ref()).unwrap();
+        show_file_in_force(&layered.layers)
+    };
+    assert!(layered("", "", &[]));
+    assert!(!layered("[agent]\nshow_file = false\n", "", &[]));
+    assert!(!layered("", "", &["agent.show_file=false"]));
+    assert!(!layered("", "[agent]\nshow_file = false\n", &[]));
+    assert!(!layered(
+        "[agent]\nshow_file = false\n",
+        "[agent]\nshow_file = true\n",
+        &[]
+    ));
 }
 
 /// A relative `instructions.files` entry is refused, naming the key and

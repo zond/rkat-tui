@@ -19,6 +19,12 @@
 //! | `code` | yellow | inline code |
 //! | `code_block` | light yellow | code blocks |
 //! | `link` | blue | link text |
+//! | `syn_comment` | dark grey, italic | a previewed file's comments (`ui::highlight`) |
+//! | `syn_string` | green | its strings and characters |
+//! | `syn_keyword` | magenta | its keywords and storage modifiers |
+//! | `syn_number` | yellow | its numbers and other constants |
+//! | `syn_function` | blue | its function names |
+//! | `syn_type` | cyan | its type names |
 //!
 //! Where colour alone carries a meaning (no glyph or word says it too):
 //! the context gauge's 70% and 90% levels, a notice's warning or error
@@ -54,6 +60,17 @@ pub struct Theme {
     pub code: Style,
     pub code_block: Style,
     pub link: Style,
+    pub syn_comment: Style,
+    pub syn_string: Style,
+    pub syn_keyword: Style,
+    pub syn_number: Style,
+    pub syn_function: Style,
+    pub syn_type: Style,
+}
+
+/// `style` in italics (comments).
+const fn italic(style: Style) -> Style {
+    style.add_modifier(Modifier::ITALIC)
 }
 
 /// A role of foreground `color`.
@@ -83,6 +100,12 @@ pub const TERMINAL: Theme = Theme {
     code: fg(Color::Yellow),
     code_block: fg(Color::LightYellow),
     link: fg(Color::Blue),
+    syn_comment: italic(fg(Color::DarkGray)),
+    syn_string: fg(Color::Green),
+    syn_keyword: fg(Color::Magenta),
+    syn_number: fg(Color::Yellow),
+    syn_function: fg(Color::Blue),
+    syn_type: fg(Color::Cyan),
 };
 
 /// The same hues, softer: mid-tone palette colours that read on dark and
@@ -99,6 +122,12 @@ pub const MUTED: Theme = Theme {
     code: ix(137),
     code_block: ix(101),
     link: ix(67),
+    syn_comment: italic(ix(244)),
+    syn_string: ix(65),
+    syn_keyword: ix(96),
+    syn_number: ix(137),
+    syn_function: ix(67),
+    syn_type: ix(73),
 };
 
 /// For a light background: dark, saturated colours; no light yellow or
@@ -118,6 +147,12 @@ pub const LIGHT: Theme = Theme {
     code: ix(94),
     code_block: ix(58),
     link: ix(25),
+    syn_comment: italic(ix(244)),
+    syn_string: ix(28),
+    syn_keyword: ix(90),
+    syn_number: ix(130),
+    syn_function: ix(25),
+    syn_type: ix(30),
 };
 
 /// For red/green colour blindness: blue where `terminal` has green,
@@ -134,6 +169,12 @@ pub const COLORBLIND: Theme = Theme {
     code: ix(220),
     code_block: ix(187),
     link: ix(33),
+    syn_comment: italic(fg(Color::DarkGray)),
+    syn_string: ix(39),
+    syn_keyword: ix(175),
+    syn_number: ix(220),
+    syn_function: ix(214),
+    syn_type: fg(Color::Cyan),
 };
 
 /// No colour: what a colour said is bold (warnings), bold underline
@@ -150,6 +191,12 @@ pub const MONO: Theme = Theme {
     code: Style::new(),
     code_block: Style::new(),
     link: Style::new().add_modifier(Modifier::UNDERLINED),
+    syn_comment: Style::new().add_modifier(Modifier::DIM.union(Modifier::ITALIC)),
+    syn_string: Style::new(),
+    syn_keyword: Style::new().add_modifier(Modifier::BOLD),
+    syn_number: Style::new(),
+    syn_function: Style::new(),
+    syn_type: Style::new(),
 };
 
 impl Theme {
@@ -169,7 +216,7 @@ impl Theme {
     /// leaves none out: the destructuring names them all).
     #[must_use]
     #[cfg(any(test, feature = "test-support"))]
-    pub fn roles(&self) -> [(&'static str, Style); 11] {
+    pub fn roles(&self) -> [(&'static str, Style); 17] {
         let Self {
             accent,
             warn,
@@ -182,6 +229,12 @@ impl Theme {
             code,
             code_block,
             link,
+            syn_comment,
+            syn_string,
+            syn_keyword,
+            syn_number,
+            syn_function,
+            syn_type,
         } = *self;
         [
             ("accent", accent),
@@ -195,6 +248,12 @@ impl Theme {
             ("code", code),
             ("code_block", code_block),
             ("link", link),
+            ("syn_comment", syn_comment),
+            ("syn_string", syn_string),
+            ("syn_keyword", syn_keyword),
+            ("syn_number", syn_number),
+            ("syn_function", syn_function),
+            ("syn_type", syn_type),
         ]
     }
 }
@@ -205,7 +264,7 @@ impl Theme {
     /// can be judged without provoking each kind of output.
     #[must_use]
     pub fn samples(&self, width: usize) -> Vec<Line<'static>> {
-        let items: [(&'static str, Style); 11] = [
+        let items: [(&'static str, Style); 17] = [
             ("/command, tool call", self.accent),
             ("⚠ warning", self.warn),
             ("✗ error", self.error),
@@ -217,6 +276,12 @@ impl Theme {
             ("`inline code`", self.code),
             ("code block", self.code_block),
             ("link", self.link),
+            ("// comment", self.syn_comment),
+            ("\"string\"", self.syn_string),
+            ("keyword", self.syn_keyword),
+            ("42", self.syn_number),
+            ("function", self.syn_function),
+            ("Type", self.syn_type),
         ];
         const GAP: &str = "   ";
         let mut lines = Vec::new();

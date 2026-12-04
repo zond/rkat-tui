@@ -481,6 +481,12 @@ impl<'a> Action<'a> {
             (ToolFamily::Files, crate::tools::CONTACTS) if !declared_mutating => {
                 ActionKind::ReadOnlyBuiltin
             }
+            // Pointing the user's side pane at a file: the daemon reads
+            // only what `read_file` reads without a question, and shows it
+            // to the user, never to the agent (`crate::daemon::preview`).
+            (ToolFamily::Files, crate::tools::SHOW_FILE) if !declared_mutating => {
+                ActionKind::ReadOnlyBuiltin
+            }
             // Reading a skill of the agent's own inventory, through the
             // engine's skill runtime: no path, nothing written.
             (ToolFamily::Files, crate::tools::SKILL_READ) if !declared_mutating => {
@@ -1037,6 +1043,49 @@ fn classify_target<'c>(
             }
         },
     })
+}
+
+/// Whether `path` is one a file tool reads without a question, and its
+/// canonical path: the target `read_file` of it would have ([`classify_target`]
+/// with [`Access::Read`]) is the project (a protected path included: reads
+/// never are), a directory the user granted, a skill directory or the
+/// session's scratch directory; and no deny rule of the user's names
+/// `read_file` of it. The user's allow rules are not read: a path outside
+/// those roots is refused even where a rule would let the agent read it.
+/// What the side pane's previews and `show_file` may read
+/// (`crate::daemon::preview`).
+///
+/// # Errors
+///
+/// Why not, in words: it does not resolve, it is sealed, outside, or
+/// denied by a rule.
+pub fn read_without_asking(
+    path: &str,
+    rules: &RuleSet,
+    ctx: &PolicyContext<'_>,
+) -> Result<std::path::PathBuf, String> {
+    let resolved = ctx
+        .root
+        .resolve(path)
+        .map_err(|e| format!("`{path}` cannot be read: {e}"))?;
+    let shown = ctx.root.display_of(&resolved).to_string();
+    match classify_target(ctx, path, Access::Read)? {
+        Target::Sealed => {
+            return Err(format!(
+                "`{shown}` is sealed: rkat-tui's own state (an attach token, a realm, the trust records), which is never read for the agent or shown"
+            ));
+        }
+        Target::Outside => {
+            return Err(format!(
+                "`{shown}` is outside the workspace and the directories the agent reads without a question (its scratch directory, your skill directories and the ones you granted)"
+            ));
+        }
+        Target::Project | Target::Protected(..) | Target::Granted(_) => {}
+    }
+    if let Some(id) = rules.matches_deny(READ_FILE, std::slice::from_ref(&shown)) {
+        return Err(format!("`{shown}`: your rule {id} denies reading it"));
+    }
+    Ok(resolved.abs)
 }
 
 /// How a decision names the directory `dir` it found a target in: the

@@ -93,11 +93,11 @@ impl App {
             _ if self.input.is_unedited_recall() => None,
             _ => complete::word_at(self.input.lines(), self.input.cursor()),
         };
-        let word = word
-            .filter(|word| word.kind != complete::CompletionKind::Path || self.workspace.is_some());
+        let word =
+            word.filter(|word| !complete::wants_paths(word.kind) || self.workspace.is_some());
         if word
             .as_ref()
-            .is_none_or(|word| word.kind != complete::CompletionKind::Path)
+            .is_none_or(|word| !complete::wants_paths(word.kind))
         {
             self.completion.path_index = PathIndex::Dropped;
         }
@@ -143,7 +143,8 @@ impl App {
             return;
         }
         let paths: &[crate::mentions::PathEntry] = match (&word.kind, &self.workspace) {
-            (complete::CompletionKind::Path, Some(root)) => match &self.completion.path_index {
+            (kind, Some(root)) if complete::wants_paths(*kind) => match &self.completion.path_index
+            {
                 PathIndex::Ready(paths) => paths,
                 PathIndex::Indexing(_) => &[],
                 PathIndex::Dropped => {
@@ -165,6 +166,9 @@ impl App {
             SkillIndex::Dropped | SkillIndex::Asking(_) => &[],
         };
         let items = match word.kind {
+            complete::CompletionKind::Argument(complete::PATH_ARGUMENT) => {
+                complete::path_candidates(paths, &word.text)
+            }
             complete::CompletionKind::Argument(command) => {
                 complete::argument_candidates(command, &word.text, &self.completion.endpoints)
             }
@@ -287,7 +291,11 @@ impl App {
         }
         // The side pane takes its keys while it has the focus; the rest
         // go on below.
-        if self.sidebar_focused() && self.sidebar_key(key) {
+        if self.sidebar_focused() && self.sidebar_key(key, fx) {
+            return;
+        }
+        // F5 reads the side pane's file again, whatever has the focus.
+        if self.refresh_key(key, fx) {
             return;
         }
         // A helper's full view in place of the transcript has no input.

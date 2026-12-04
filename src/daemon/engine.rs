@@ -141,6 +141,11 @@ pub struct Composed {
     /// and helpers' tool composition reads it per build; the settings hook
     /// sets it).
     pub web_fetch: crate::tools::WebFetchSwitch,
+    /// `agent.show_file` in force (the agents' tool composition reads it
+    /// per build; the settings hook sets it).
+    pub show_file: super::preview::ShowFileSwitch,
+    /// The agents' `show_file` (bound to the agents once they exist).
+    pub show_files: Arc<super::preview::ShowFiles>,
     /// The mobs' definitions the customizer seats members by; followed
     /// once the workspace's mob is ensured ([`crate::mobs::profiles`]).
     pub profiles: Arc<crate::mobs::profiles::MobProfiles>,
@@ -376,6 +381,11 @@ pub fn compose(
         crate::tools::WebFetchSwitch::new(crate::config::registry::web_fetch_in_force(&layers))
             .with_shell_network(confinement.shell_network());
     let web_fetch = Arc::new(crate::tools::WebFetchDispatcher::new());
+    // `agent.show_file`: the agents (never a helper) may point the user's
+    // side pane at a file.
+    let show_file =
+        super::preview::ShowFileSwitch::new(crate::config::registry::show_file_in_force(&layers));
+    let show_files = Arc::new(super::preview::ShowFiles::default());
     let daemon_endpoints = endpoints.clone();
     // `assign` for every agent and helper, held to `helpers.max_live`; it
     // seats through the mob state made below.
@@ -410,6 +420,8 @@ pub fn compose(
         revisions: Arc::clone(&revisions),
         web_fetch_switch: web_fetch_switch.clone(),
         web_fetch: Arc::clone(&web_fetch),
+        show_file: show_file.clone(),
+        show_files: Arc::clone(&show_files),
     });
     let root_plan = RootPlan {
         model: choice.engine_model.clone(),
@@ -633,6 +645,8 @@ pub fn compose(
             instruction_files,
             web_search,
             web_fetch: web_fetch_switch,
+            show_file,
+            show_files,
             profiles,
             revisions,
             mcp_auth,
@@ -911,14 +925,19 @@ fn tool_origins(
     ),
     DaemonError,
 > {
-    // `web_fetch` named whatever `agent.web_fetch` is now: a later change of it
-    // offers the tool to the builds from then on.
+    // `web_fetch` and `show_file` named whatever `agent.web_fetch` and
+    // `agent.show_file` are now: a later change of either offers the tool
+    // to the builds from then on.
     let catalog = agent_tools(
         FileToolDispatcher::new(scope.project_root.clone(), None),
         notes,
         skills,
         None,
         Some(Arc::new(crate::tools::WebFetchDispatcher::new())),
+        Some(Arc::new(crate::tools::ShowFileDispatcher::new(
+            "",
+            Arc::new(crate::tools::NoShows) as Arc<dyn crate::tools::ShowFileHost>,
+        ))),
     )?;
     let deferrable = Arc::new(super::deferral::Deferrable::new());
     let reveals = Arc::new(super::deferral::reveal::Reveals::new(&scope.realm_root()));
@@ -1189,6 +1208,10 @@ struct AgentHost {
     web_fetch_switch: crate::tools::WebFetchSwitch,
     /// `web_fetch` (one for every agent and helper: it holds no state).
     web_fetch: Arc<crate::tools::WebFetchDispatcher>,
+    /// `agent.show_file` in force.
+    show_file: super::preview::ShowFileSwitch,
+    /// Where the agents' `show_file` goes.
+    show_files: Arc<super::preview::ShowFiles>,
 }
 
 impl crate::mobs::customizer::RootHost for AgentHost {
@@ -1222,6 +1245,14 @@ impl crate::mobs::customizer::RootHost for AgentHost {
             identity.to_string(),
             Arc::clone(&self.prepare) as Arc<dyn crate::tools::CompactHost>,
         ));
+        // `show_file` for this agent when `agent.show_file` is on at this
+        // build (a helper's tools never have it: `helper_external_tools`).
+        let show = self.show_file.offered().then(|| {
+            Arc::new(crate::tools::ShowFileDispatcher::new(
+                identity.to_string(),
+                Arc::clone(&self.show_files) as Arc<dyn crate::tools::ShowFileHost>,
+            ))
+        });
         match agent_tools(
             files,
             &self.notes,
@@ -1230,6 +1261,7 @@ impl crate::mobs::customizer::RootHost for AgentHost {
             self.web_fetch_switch
                 .offered()
                 .then(|| Arc::clone(&self.web_fetch)),
+            show,
         ) {
             Ok(tools) => tools,
             Err(err) => {
@@ -1327,15 +1359,16 @@ type AgentOwn = (
 /// One agent's external tools: its own file tools (`files`, reporting
 /// every change they make as a diff the clients show), the shared note
 /// and skill tools, its watch tools and its `compact_ready`, behind one
-/// gateway, and `web_fetch` when `fetch` holds it. Without `own` (the
-/// catalog read at start) the watch tools and `compact_ready` are named
-/// over hosts that do nothing.
+/// gateway, `web_fetch` when `fetch` holds it and `show_file` when `show`
+/// does. Without `own` (the catalog read at start) the watch tools and
+/// `compact_ready` are named over hosts that do nothing.
 fn agent_tools(
     files: FileToolDispatcher,
     notes: &Arc<NoteToolDispatcher>,
     skills: &Arc<crate::tools::SkillToolDispatcher>,
     own: Option<AgentOwn>,
     fetch: Option<Arc<crate::tools::WebFetchDispatcher>>,
+    show: Option<Arc<crate::tools::ShowFileDispatcher>>,
 ) -> Result<Arc<dyn AgentToolDispatcher>, DaemonError> {
     let files = Arc::new(files);
     let (watch, compact, assign) = own.unwrap_or_else(|| {
@@ -1362,6 +1395,9 @@ fn agent_tools(
         .add_dispatcher(assign as Arc<dyn AgentToolDispatcher>);
     if let Some(fetch) = fetch {
         builder = builder.add_dispatcher(fetch as Arc<dyn AgentToolDispatcher>);
+    }
+    if let Some(show) = show {
+        builder = builder.add_dispatcher(show as Arc<dyn AgentToolDispatcher>);
     }
     let gateway = builder.build().map_err(TuiError::ToolGateway)?;
     Ok(Arc::new(gateway))

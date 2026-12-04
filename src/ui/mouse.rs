@@ -8,8 +8,8 @@ use ratatui::layout::Rect;
 use ratatui::text::Line;
 
 use super::{
-    App, Block, BlockId, CellPos, InputMode, MULTI_CLICK_WINDOW, Modal, NoticeLevel, QueuedCopy,
-    SelectMode, Selection, keymap, selection,
+    App, Block, BlockId, CellPos, Effect, InputMode, MULTI_CLICK_WINDOW, Modal, NoticeLevel,
+    QueuedCopy, SelectMode, Selection, keymap, selection,
 };
 
 /// A left button press not yet released.
@@ -142,9 +142,9 @@ impl App {
         self.view_lines(idx, 1).pop()
     }
 
-    pub(super) fn mouse(&mut self, m: MouseEvent, now: Instant) -> bool {
+    pub(super) fn mouse(&mut self, m: MouseEvent, now: Instant, fx: &mut Vec<Effect>) -> bool {
         // The side pane's divider, tabs and wheel first.
-        if let Some(redraw) = self.sidebar_mouse(&m) {
+        if let Some(redraw) = self.sidebar_mouse(&m, fx) {
             return redraw;
         }
         match m.kind {
@@ -161,7 +161,7 @@ impl App {
                 return self.mouse_down(m.row, m.column, now);
             }
             MouseEventKind::Drag(MouseButton::Left) => return self.mouse_drag(m.row, m.column),
-            MouseEventKind::Up(MouseButton::Left) => return self.mouse_up(),
+            MouseEventKind::Up(MouseButton::Left) => return self.mouse_up(fx),
             // With Shift held the terminal's own paste is wanted (most
             // terminals never report it then).
             MouseEventKind::Down(MouseButton::Middle)
@@ -318,7 +318,7 @@ impl App {
 
     /// Left release: a press without drag is a click (expand/collapse a tool
     /// block); after a drag or a double/triple click the selection is copied.
-    pub(super) fn mouse_up(&mut self) -> bool {
+    pub(super) fn mouse_up(&mut self, fx: &mut Vec<Effect>) -> bool {
         let Some(press) = self.mouse.press.take() else {
             return false;
         };
@@ -326,6 +326,12 @@ impl App {
             return false;
         }
         if !press.dragged && press.clicks == 1 {
+            // A path (a file tool's, a link's, the agent's `show_file`
+            // notice) opens its preview; any other click is the block's.
+            if let Some((path, line)) = self.path_at(press.row, press.pos) {
+                self.open_clicked(&path, line, fx);
+                return true;
+            }
             return self.click(press.row);
         }
         self.copy_selection();
@@ -417,6 +423,34 @@ impl App {
             }
         };
         Some(line.saturating_sub(first))
+    }
+
+    /// The file a click at screen `row`, cell `pos` names, with its line:
+    /// the path on the first line of a `read_file`, `write_file` or
+    /// `edit_file` call, a Markdown link (or inline code) of the agent's
+    /// that names a local file, or the notice of the agent's `show_file`.
+    /// `None`: the click is the block's own (it folds or unfolds it).
+    fn path_at(&mut self, row: u16, pos: CellPos) -> Option<(String, Option<usize>)> {
+        use crate::tools::{EDIT_FILE, READ_FILE, WRITE_FILE};
+        let id = self.block_at_row(row)?;
+        let first = self.line_in_block(row, id) == Some(0);
+        let line = self.layout_line(pos.line)?;
+        let word = selection::word_at(&line, pos.col);
+        match self.transcript.block(id)? {
+            Block::Tool {
+                tool, args, head, ..
+            } if first && matches!(tool.as_str(), READ_FILE | WRITE_FILE | EDIT_FILE) => {
+                let word = word?;
+                let path = args.get("path")?.as_str()?;
+                (word.chars().count() >= 2
+                    && word != head.verb
+                    && head.object.contains(word.as_str()))
+                .then(|| (path.to_string(), None))
+            }
+            Block::Assistant { md } => super::sidebar::files::link_target(md, &word?),
+            Block::Notice { text, .. } => super::sidebar::files::notice_target(text),
+            _ => None,
+        }
     }
 
     /// A left click: expand or collapse the tool block under it; the line

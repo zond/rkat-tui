@@ -797,6 +797,51 @@ impl Runner {
         });
     }
 
+    /// A file for the side pane's tab `id` (`rkat/preview`); answered with
+    /// [`Msg::Previewed`].
+    pub(super) fn preview(&self, id: u64, path: String) {
+        let link = self.conn.link().map(|link| Arc::clone(&link.connection));
+        let ui_tx = self.ui_tx.clone();
+        let unattached = self.unattached();
+        tokio::spawn(async move {
+            let read = match link {
+                Some(connection) => bounded(
+                    CALL_TIMEOUT,
+                    remote::call::<protocol::method::Preview>(
+                        &connection,
+                        &protocol::PreviewParams { path },
+                    ),
+                )
+                .await
+                .map_err(|err| err.to_string()),
+                None => Err(unattached),
+            };
+            let _ = ui_tx.send(Msg::Previewed { id, read });
+        });
+    }
+
+    /// Tell the daemon what this client did with the agent's `show_file`
+    /// `id` (`rkat/show_file_ack`); a failure is only logged (the agent's
+    /// tool says the client did not answer).
+    pub(super) fn show_file_ack(&self, id: u64, shown: bool) {
+        let Some(connection) = self.connection() else {
+            return;
+        };
+        tokio::spawn(async move {
+            if let Err(err) = bounded(
+                CALL_TIMEOUT,
+                remote::call::<protocol::method::ShowFileAck>(
+                    &connection,
+                    &protocol::ShowFileAckParams { id, shown },
+                ),
+            )
+            .await
+            {
+                tracing::debug!(error = %err, "show_file's answer was not taken");
+            }
+        });
+    }
+
     /// A compaction of the conversation completed: read the summary it left
     /// from the conversation's committed messages (`rkat/transcript`; the
     /// engine's event carries only the figures, and publishes it once the

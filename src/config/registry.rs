@@ -390,6 +390,9 @@ pub enum Hook {
     /// The conversations and helpers built from then on take
     /// `agent.web_fetch`.
     WebFetch,
+    /// The agents' conversations built from then on take
+    /// `agent.show_file`.
+    ShowFile,
 }
 
 /// Every scalar setting in force over `layers` as one table, each value at
@@ -1038,6 +1041,32 @@ pub fn web_fetch_in_force(layers: &Layers) -> bool {
         .unwrap_or(true)
 }
 
+/// Whether the agents are offered `show_file` ([`crate::tools::SHOW_FILE`]):
+/// `false` builds every agent's conversation without it. Helpers never
+/// have it. A project file may only turn it off.
+pub const SHOW_FILE: Setting = Setting {
+    key: "agent.show_file",
+    kind: Kind::Bool,
+    default: Fallback::Bool(true),
+    project: ProjectRule::OnlyFalse,
+    applies: Applies::NextConversation,
+    about: "The agents' `show_file` tool (an agent opens a file in your side pane, which it never opens itself; with the pane off you are told the path): `false` builds every conversation started from then on, and a resumed one at its next build, without it. Helpers never have it.",
+    flags: &[],
+    command: None,
+    hook: Hook::ShowFile,
+};
+
+/// [`SHOW_FILE`] in force over `layers`.
+#[must_use]
+pub fn show_file_in_force(layers: &Layers) -> bool {
+    SHOW_FILE
+        .resolve(layers)
+        .value
+        .as_ref()
+        .and_then(Value::as_bool)
+        .unwrap_or(true)
+}
+
 /// [`CHECKPOINT_STEPS`]'s default: the engine's own turn limit.
 pub const DEFAULT_CHECKPOINT_STEPS: u64 = 100;
 /// The fewest model calls a run may make before its checkpoint.
@@ -1356,6 +1385,7 @@ pub static SETTINGS: &[Setting] = &[
     CHECKPOINT_CONTINUES,
     WEB_SEARCH,
     WEB_FETCH,
+    SHOW_FILE,
     INSTRUCTION_FILES,
     SKILL_DIRECTORIES,
     SKILLS_SHARED,

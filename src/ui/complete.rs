@@ -140,12 +140,42 @@ pub fn word_at(lines: &[String], cursor: (usize, usize)) -> Option<Word> {
 
 /// The commands whose argument completes: their name, and the words
 /// that may come between the name and the argument.
-const ARGUMENT_COMMANDS: [(&str, &[&str]); 4] = [
+const ARGUMENT_COMMANDS: [(&str, &[&str]); 5] = [
     ("theme", &["--user", "--global"]),
     ("sidebar", &[]),
     ("model", &[]),
     ("auto", &["model", "--user", "--global"]),
+    ("open", &[]),
 ];
+
+/// The command whose argument is a workspace path, completed from the
+/// `@` menu's index ([`path_candidates`]).
+pub const PATH_ARGUMENT: &str = "open";
+
+/// Whether a menu for `kind` completes workspace paths (an `@` word, or
+/// `/open`'s argument).
+#[must_use]
+pub fn wants_paths(kind: CompletionKind) -> bool {
+    matches!(
+        kind,
+        CompletionKind::Path | CompletionKind::Argument(PATH_ARGUMENT)
+    )
+}
+
+/// The rows `/open`'s argument `text` completes to: the `@` menu's
+/// matches in `paths`, without the `@` (a directory keeps the menu open).
+#[must_use]
+pub fn path_candidates(paths: &[PathEntry], text: &str) -> Vec<Candidate> {
+    mentions::match_paths(paths, text, MAX_ROWS)
+        .into_iter()
+        .map(|entry| Candidate {
+            insert: entry.path.clone(),
+            label: entry.path.clone(),
+            detail: String::new(),
+            keep_open: entry.is_dir(),
+        })
+        .collect()
+}
 
 /// The argument of a `/theme`, `/model` or `/auto model` line the cursor
 /// ends: a one-line input, the command's name, its flags, then the word

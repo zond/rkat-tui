@@ -211,7 +211,11 @@ fn tabs_change_by_key_and_by_click() {
     app.update(key(KeyCode::Right));
     assert_eq!(app.sidebar_tab(), PaneTab::Helper);
     app.update(key(KeyCode::Right));
+    assert_eq!(app.sidebar_tab(), PaneTab::Files);
+    app.update(key(KeyCode::Right));
     assert_eq!(app.sidebar_tab(), PaneTab::Status);
+    app.update(key(KeyCode::Left));
+    assert_eq!(app.sidebar_tab(), PaneTab::Files);
     app.update(key(KeyCode::Left));
     assert_eq!(app.sidebar_tab(), PaneTab::Helper);
     let buffer = draw(&mut app, 120, 24);

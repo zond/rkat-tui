@@ -149,7 +149,8 @@ impl Local {
             | Hook::ClaudeProject
             | Hook::McpProjectFiles
             | Hook::WebSearch
-            | Hook::WebFetch => {
+            | Hook::WebFetch
+            | Hook::ShowFile => {
                 return Ok(());
             }
         }
@@ -360,6 +361,16 @@ impl Local {
                     (false, _) => {
                         "the conversations and helpers started from now on, and a resumed one at its next build, are built without web_fetch"
                     }
+                };
+                (vec![line.to_string()], None)
+            }
+            Hook::ShowFile => {
+                let on = crate::config::registry::show_file_in_force(&self.core.settings.layers());
+                self.core.show_file.set(on);
+                let line = if on {
+                    "the conversations started from now on, and a resumed one at its next build, give the agent show_file"
+                } else {
+                    "the conversations started from now on, and a resumed one at its next build, are built without show_file"
                 };
                 (vec![line.to_string()], None)
             }

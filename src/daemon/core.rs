@@ -67,6 +67,12 @@ pub struct Core {
     /// and helpers' tool composition reads it at every build, the settings
     /// hook sets it.
     pub web_fetch: crate::tools::WebFetchSwitch,
+    /// `agent.show_file` in force: the agents' tool composition reads it
+    /// at every build, the settings hook sets it.
+    pub show_file: super::preview::ShowFileSwitch,
+    /// The agents' `show_file` pushes waiting for their clients' answers
+    /// (`rkat/show_file_ack`).
+    pub show_files: Arc<super::preview::ShowFiles>,
     /// Every `tui.toml` layer's values now and the one path a change of a
     /// setting takes.
     pub settings: Arc<super::settings::Settings>,

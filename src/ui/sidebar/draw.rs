@@ -1,6 +1,9 @@
 //! Drawing the side pane: the divider, the tab bar and the tab's view,
 //! and the record of where they went for the mouse
-//! ([`App::set_sidebar_frame`]). A tab's view is one function here.
+//! ([`App::set_sidebar_frame`]). A tab's view is one function here (the
+//! file tabs' and the Files tab's in [`files`]).
+
+mod files;
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -37,9 +40,30 @@ pub(in crate::ui) fn draw_pane(frame: &mut Frame<'_>, app: &mut App, divider: Re
         .collect();
     frame.render_widget(Paragraph::new(column), divider);
 
-    let (bar, tabs) = tab_bar(app.sidebar.tab, focused, pane, t);
+    // A file tab closed meanwhile: the Files tab.
+    if let PaneTab::File(id) = app.sidebar.tab
+        && app.sidebar.files.tab(id).is_none()
+    {
+        app.sidebar.tab = PaneTab::Files;
+    }
+    let labels: Vec<(PaneTab, String)> = app
+        .pane_tabs()
+        .into_iter()
+        .map(|tab| match tab {
+            PaneTab::File(id) => (
+                tab,
+                app.sidebar
+                    .files
+                    .tab(id)
+                    .map(super::files::FileTab::label)
+                    .unwrap_or_default(),
+            ),
+            _ => (tab, tab.title().to_string()),
+        })
+        .collect();
+    let bar = tab_bar(&labels, app.sidebar.tab, focused, pane, t);
     frame.render_widget(
-        Paragraph::new(bar),
+        Paragraph::new(bar.line),
         Rect {
             height: pane.height.min(1),
             ..pane
@@ -50,45 +74,178 @@ pub(in crate::ui) fn draw_pane(frame: &mut Frame<'_>, app: &mut App, divider: Re
         height: pane.height.saturating_sub(1),
         ..pane
     };
+    let mut rows = Vec::new();
     let lines = match app.sidebar.tab {
         PaneTab::Status => status_tab(app, body),
         PaneTab::Helper => helper_tab(app, body),
+        PaneTab::Files => {
+            let (lines, hits) = files::files_tab(app, body, focused);
+            rows = hits;
+            lines
+        }
+        PaneTab::File(id) => files::file_tab(app, id, body),
     };
     frame.render_widget(Paragraph::new(lines), body);
     app.set_sidebar_frame(Some(PaneFrame {
         divider,
         pane,
-        tabs,
+        tabs: bar.tabs,
+        closes: bar.closes,
         body,
+        rows,
     }));
 }
 
-/// The tab bar: each tab's name, the current one reversed and bold while
-/// the pane has the focus (underlined and bold while it has not), the
-/// others faint; and each tab's columns.
+/// The tab bar as drawn, and where each tab and each `×` went.
+struct TabBar {
+    line: Line<'static>,
+    tabs: Vec<(PaneTab, u16, u16)>,
+    closes: Vec<(u64, u16)>,
+}
+
+/// The fewest columns a file name is shortened to.
+const NAME_MIN: usize = 6;
+
+/// `name` in at most `width` columns, its extension kept whole when it
+/// can be: `very_long_name.rs` in 10 is `very_l….rs`.
+#[must_use]
+pub fn shorten_name(name: &str, width: usize) -> String {
+    if display_width(name) <= width {
+        return name.to_string();
+    }
+    let ext = std::path::Path::new(name)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .filter(|ext| display_width(ext) + 3 <= width)
+        .map(|ext| format!(".{ext}"));
+    match ext {
+        Some(ext) => {
+            let stem = name.strip_suffix(ext.as_str()).unwrap_or(name);
+            let room = width.saturating_sub(display_width(&ext));
+            // `truncate_to_width` ends its cut with `…`.
+            format!("{}{ext}", truncate_to_width(stem, room))
+        }
+        None => truncate_to_width(name, width),
+    }
+}
+
+/// The tab bar: each tab's name (a file tab's with a `×` that closes
+/// it), the current one reversed and bold while the pane has the focus
+/// (underlined and bold while it has not), the others faint. When the
+/// names do not fit, the file names are shortened (their extensions
+/// kept), and then the bar shows the tabs around the current one, `‹`
+/// and `›` marking the ones left out.
 fn tab_bar(
+    labels: &[(PaneTab, String)],
     current: PaneTab,
     focused: bool,
     pane: Rect,
     t: &Theme,
-) -> (Line<'static>, Vec<(PaneTab, u16, u16)>) {
+) -> TabBar {
+    let width = usize::from(pane.width);
+    let render = |name: &str, tab: PaneTab| match tab {
+        PaneTab::File(_) => format!(" {name} × "),
+        _ => format!(" {name} "),
+    };
+    let widths = |cap: usize| -> Vec<String> {
+        labels
+            .iter()
+            .map(|(tab, name)| match tab {
+                PaneTab::File(_) => render(&shorten_name(name, cap), *tab),
+                _ => render(name, *tab),
+            })
+            .collect()
+    };
+    let total =
+        |shown: &[String]| -> usize { shown.iter().map(|label| display_width(label) + 1).sum() };
+    // The longest file name the bar has room for, down to `NAME_MIN`.
+    let longest = labels
+        .iter()
+        .filter(|(tab, _)| matches!(tab, PaneTab::File(_)))
+        .map(|(_, name)| display_width(name))
+        .max()
+        .unwrap_or(0);
+    let mut cap = longest.max(NAME_MIN);
+    let mut shown = widths(cap);
+    while total(&shown) > width && cap > NAME_MIN {
+        cap -= 1;
+        shown = widths(cap);
+    }
+    // Still too wide: a window of tabs around the current one.
+    let at = labels
+        .iter()
+        .position(|(tab, _)| *tab == current)
+        .unwrap_or(0);
+    let (mut first, mut last) = (0, shown.len().saturating_sub(1));
+    if total(&shown) > width {
+        let marks = 4;
+        let room = width.saturating_sub(marks);
+        let cost = |i: usize| display_width(&shown[i]) + 1;
+        first = at;
+        last = at;
+        let mut used = cost(at);
+        loop {
+            let mut grew = false;
+            if last + 1 < shown.len() && used + cost(last + 1) <= room {
+                last += 1;
+                used += cost(last);
+                grew = true;
+            }
+            if first > 0 && used + cost(first - 1) <= room {
+                first -= 1;
+                used += cost(first);
+                grew = true;
+            }
+            if !grew {
+                break;
+            }
+        }
+    }
     let mut spans = Vec::new();
     let mut tabs = Vec::new();
+    let mut closes = Vec::new();
     let mut x = pane.x;
-    for tab in PaneTab::ALL {
-        let label = format!(" {} ", tab.title());
-        let width = u16::try_from(display_width(&label)).unwrap_or(u16::MAX);
-        let style = match (tab == current, focused) {
+    let faint = t.faint;
+    if first > 0 {
+        spans.push(Span::styled("‹ ", faint));
+        x = x.saturating_add(2);
+    }
+    for (i, (tab, _)) in labels.iter().enumerate().take(last + 1).skip(first) {
+        let label = &shown[i];
+        let w = u16::try_from(display_width(label)).unwrap_or(u16::MAX);
+        let style = match (*tab == current, focused) {
             (true, true) => t.accent.add_modifier(Modifier::REVERSED | Modifier::BOLD),
             (true, false) => Style::default().add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
             (false, _) => t.faint,
         };
-        tabs.push((tab, x, x.saturating_add(width)));
-        x = x.saturating_add(width + 1);
-        spans.push(Span::styled(label, style));
+        tabs.push((*tab, x, x.saturating_add(w)));
+        match tab {
+            PaneTab::File(id) => {
+                // ` name × `: the `×` is its own target.
+                let name = label.strip_suffix(" × ").unwrap_or(label);
+                spans.push(Span::styled(name.to_string(), style));
+                spans.push(Span::styled(" ", style));
+                let cross = x.saturating_add(u16::try_from(display_width(name)).unwrap_or(0) + 1);
+                closes.push((*id, cross));
+                spans.push(Span::styled(
+                    "×",
+                    style.patch(faint).remove_modifier(Modifier::BOLD),
+                ));
+                spans.push(Span::styled(" ", style));
+            }
+            _ => spans.push(Span::styled(label.clone(), style)),
+        }
         spans.push(Span::raw(" "));
+        x = x.saturating_add(w + 1);
     }
-    (Line::from(spans), tabs)
+    if last + 1 < labels.len() {
+        spans.push(Span::styled("›", faint));
+    }
+    TabBar {
+        line: Line::from(spans),
+        tabs,
+        closes,
+    }
 }
 
 /// A heading of the Status tab.

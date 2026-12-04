@@ -529,6 +529,13 @@ impl Runner {
                     value: note.value,
                 });
             }
+            // Another agent's `show_file`.
+            Push::ShowFile(note) if note.agent != link.connection.agent() => {}
+            Push::ShowFile(note) => self.send(Msg::ShowFile {
+                id: note.id,
+                display: note.display,
+                line: note.line.and_then(|line| usize::try_from(line).ok()),
+            }),
             Push::Idle(note)
                 if note.agent == link.connection.agent() && note.session_id == link.session =>
             {

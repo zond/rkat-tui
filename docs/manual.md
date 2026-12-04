@@ -1402,6 +1402,7 @@ says when a change made while the daemon runs applies.
 | `agent.checkpoint_continues`: How many checkpoints in a row may continue automatically before the run stops and waits for you (0: every checkpoint stops); a message of yours starts the count again. | a whole number from 0 to 1000 | 5 | may not set it | at once | — |
 | `agent.web_search`: Web search through the model provider: `false` builds every conversation and helper started from then on with the engine's web search off (no provider-native search tool, no fallback `web_search` tool; a conversation built so keeps it off when resumed); `true` leaves it to the engine, which sends none under rkat-tui's approval gate today. | `true` or `false` | true | may only set `false` | from the next conversation | — |
 | `agent.web_fetch`: The `web_fetch` tool (one reviewed HTTP GET of a web page or text document, run by the daemon): `false` builds every conversation and helper started from then on, and a resumed one at its next build, without it; `true` offers it, except where `--confinement strict` denies the shell the network. No effect on web search (`agent.web_search`). | `true` or `false` | true | may only set `false` | from the next conversation | — |
+| `agent.show_file`: The agents' `show_file` tool (an agent opens a file in your side pane, which it never opens itself; with the pane off you are told the path): `false` builds every conversation started from then on, and a resumed one at its next build, without it. Helpers never have it. | `true` or `false` | true | may only set `false` | from the next conversation | — |
 | `instructions.files`: Files whose text every new conversation and every fresh helper gets in its system prompt, each as an `# Instructions (from <path>)` section after your own AGENTS.md (each capped at 32 KiB, as AGENTS.md is); a file missing or empty is skipped with a warning at start. For a wrapper that tells the agents about the environment it starts rkat-tui in. | a list of absolute file paths, `~` expanded (`["~/notes.md"]`; `/set` also takes `a, b`); the user's, the workspace's and the command line's lists add up | none | may not set it | from the next conversation | — |
 | `skills.directories`: More skill directories, read after your own `<config-dir>/skills/` and before the realm config's repositories and the project's `.rkat/skills/`; on a name two of your directories share, the first one's skill is the one listed, and a project skill never stands in for one of yours. A directory that does not exist is skipped with a warning at start. For a wrapper that keeps its skills outside the config directory. | a list of absolute directory paths, `~` expanded (`["~/skills"]`; `/set` also takes `a, b`); the user's, the workspace's and the command line's lists add up | none | may not set it | from the next conversation | — |
 | `skills.shared`: Read the skills of the directory other tools share, `$XDG_CONFIG_HOME/agents/skills/` (else `~/.config/agents/skills/`), as one more of your skill directories, after `skills.directories`; a missing directory is not mentioned. `false` turns this default off. | `true` or `false` | true | may not set it | from the next conversation | — |
@@ -1639,6 +1640,18 @@ no network, it is not offered at all. `workspace` (the default),
 conversation and helper started from then on, and a resumed one at its
 next build, without it. It is a setting apart from `agent.web_search`:
 neither changes what the other does.
+
+**Show file.** An agent points you at a file with `show_file` (a path,
+optionally a line): your client opens it in a tab of the [side
+pane](#side-pane), scrolled to the line, without taking the focus from
+the input. The agent never opens the pane: with it off, or the terminal
+too narrow, you get one line naming the path and the `/open` that
+shows it (a click on that line opens it once the pane shows). The tool
+reads nothing the agent's `read_file` could not read without asking, so
+it needs no approval; the agent is told whether the file was shown,
+whether your pane was closed, or that no client is attached. Helpers do
+not have it. `agent.show_file = false` (a project file may only set
+`false`) builds the conversations started from then on without it.
 
 ### Choosing a model
 
@@ -2320,6 +2333,7 @@ skill](#skills)); `/help` says so in one line.
 | `/mode [[--user] default\|accept-edits\|plan\|auto]` | Pick or set the permission mode ([Permission modes](#permission-modes)) |
 | `/theme [[--user] terminal\|muted\|light\|colorblind\|mono]` | Pick (with a preview) or set the colour theme ([Themes](#themes)) |
 | `/sidebar [on\|off]` | Show, hide or toggle the [side pane](#side-pane) |
+| `/open <path>[:line]` | Preview a file in a tab of the [side pane](#side-pane) (Tab completes the path) |
 | `/auto [on\|off\|resume\|stats]` | Show auto mode; switch it on or off; resume it after a denial pause; its review numbers |
 | `/auto model [[--user] [endpoint:]<id>]` | Pick or set the classifier's model |
 | `/auto check [all\|statements\|<n>\|<case id>…]` | Measure the classifier's model on built-in cases, one paid call each ([Checking your classifier model](#checking-your-classifier-model)) |
@@ -2521,6 +2535,35 @@ Its tabs are read-only:
   or `/helpers`), live. While the pane shows, a helper opens here and the
   transcript and the input stay as they are; Enter on the helper shown
   closes it, Ctrl+↑/↓ show the next one.
+- **Files**: the files this conversation's `read_file`, `write_file` and
+  `edit_file` calls read or wrote, the latest first, an edited one
+  marked `✎` (read from the transcript, so it is the same after
+  `/resume` and a reattach). Up/Down choose one, Enter or a click opens
+  it.
+- **One tab per open file** (at most 8; opening a ninth closes the
+  oldest), opened by `/open <path>[:line]`, by the Files tab, by a click
+  on a path in the transcript (the path of a file tool's line, a
+  Markdown link or an inline code path in the agent's answer) or by the
+  agent's `show_file` (see "Show file" under
+  [How endpoints reach the engine](#how-endpoints-reach-the-engine)). It shows the file
+  with line numbers, its code highlighted in the theme's colours (a
+  Markdown file is rendered instead); its first row says the path, the
+  line count, and when the file was cut (only the first 512 KiB is read)
+  or is too large to highlight (over 256 KiB: plain). An image, a binary
+  file, a directory, a missing file or one outside where the agent's
+  file tools read without asking (the workspace, its scratch directory,
+  your skill directories and granted directories; never rkat-tui's own
+  state) says so instead. A file the agent writes is read again when its
+  change arrives, and F5 reads the shown one again; one deleted since
+  keeps the text read and says so. Opening a file that is open selects
+  its tab. Ctrl-W (the pane focused) or a click on a tab's `×` closes
+  it. When the tabs do not fit, the file names are shortened (their
+  extensions kept) and the bar scrolls to the current tab, `‹` and `›`
+  marking the others. The tabs belong to the conversation: `/new`,
+  `/resume` and switching agents close them; a reattach to the same
+  conversation keeps them and reads them again. `/open` with the pane
+  off opens the tab for when it shows and says so; a click on a path
+  with the pane off only names the path.
 
 Alt+O (or a click in the pane) moves the focus into it: its border turns
 heavy and its tab reversed. There Up/Down, PgUp/PgDn and Home/End scroll

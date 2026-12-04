@@ -295,6 +295,8 @@ pub enum Command {
     },
     /// `/sidebar [on|off]`: show or hide the side pane (`None`: toggle).
     Sidebar(Option<bool>),
+    /// `/open <path>[:line]`: preview a file in a tab of the side pane.
+    Open(String),
     /// `/model [id | refresh]`.
     Model(ModelCommand),
     /// `/help`.
@@ -736,6 +738,17 @@ pub static COMMANDS: &[CommandSpec] = &[
         parse: parse_sidebar,
     },
     CommandSpec {
+        name: "open",
+        aliases: &[],
+        usage: "<path>[:line]",
+        summary: "preview a file in the side pane",
+        help: &[(
+            "/open <path>[:line]",
+            "open a file of the workspace (or of a directory the agent reads\nwithout asking) in a tab of the side pane, scrolled to the line;\nTab completes the path; up to 8 tabs, the oldest closed first;\nCtrl-W (the pane focused) or a click on its × closes one, F5\nreads it again",
+        )],
+        parse: parse_open,
+    },
+    CommandSpec {
         name: "auto",
         aliases: &[],
         usage: "[on | off | resume | stats | check | model]",
@@ -1132,6 +1145,12 @@ fn parse_sidebar(rest: &str) -> Option<Command> {
     }
 }
 
+/// `/open <path>[:line]`: the path is the rest of the line.
+fn parse_open(rest: &str) -> Option<Command> {
+    let path = rest.trim();
+    (!path.is_empty()).then(|| Command::Open(path.to_string()))
+}
+
 /// `/set <key> <value> [--user]`: the value is the rest of the line.
 fn parse_set(rest: &str) -> Option<Command> {
     let (rest, user) = split_user(rest);
@@ -1288,8 +1307,15 @@ Approval prompt:
   s                              stop the turn; on a helper's prompt it stops that helper only
                                  (Ctrl-C stops the open prompt and the others of its caller)
 Side pane (focused: its border is heavy, its tab reversed):
-  Up/Down, PgUp/PgDn, Home/End   scroll the tab (the mouse wheel over the pane too)
-  Left/Right                     the other tab (Status, Helper; a click on a tab too)
+  Up/Down, PgUp/PgDn, Home/End   scroll the tab (the mouse wheel over the pane too); on the
+                                 Files tab, move between the files
+  Left/Right                     the other tab (Status, Helper, Files, then one per open file;
+                                 a click on a tab too)
+  Enter                          on the Files tab: open the file (a click on it too)
+  Ctrl-W                         on a file's tab: close it (a click on its × too)
+  F5                             read the file shown again (also with the focus on the
+                                 conversation); /open <path> opens one, a click on a path in
+                                 the transcript too
   Esc, Alt+O                     focus back on the conversation
   Ctrl-C                         on the Helper tab: ask whether to stop its helper (y stops it;
                                  n, Esc or Ctrl-C keep it); on the Status tab, and with the
@@ -1554,6 +1580,7 @@ mod tests {
             "daemon" => " stop",
             "set" => " ui.bell false",
             "unset" => " ui.bell",
+            "open" => " src/main.rs",
             _ => "",
         };
         let mut seen = std::collections::HashSet::new();
@@ -1611,6 +1638,7 @@ mod tests {
             "rehome",
             "schedules",
             "btw",
+            "open",
         ] {
             assert!(super::spec(name).is_some(), "/{name} has no spec");
         }
@@ -1618,7 +1646,7 @@ mod tests {
         // alias left behind.
         assert!(super::spec("approve").is_none());
         assert!(!help_text().contains("/approve"), "{}", help_text());
-        assert_eq!(seen.len(), 40);
+        assert_eq!(seen.len(), 41);
         // `/help`'s "Commands:" rows come from the specs, in their order.
         let commands = HelpView::Commands.text();
         let mut at = 0;

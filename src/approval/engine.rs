@@ -1478,6 +1478,39 @@ impl ApprovalEngine {
         self.emit(ApprovalEvent::Notice(BUILD_AFTER_CHANGE_NOTICE.to_string()));
     }
 
+    /// Whether `session_id`'s file tools read `path` without a question,
+    /// and its canonical path ([`super::policy::read_without_asking`]:
+    /// the gate's own read target, with the session's scratch directory
+    /// and the directories granted now, and the user's deny rules).
+    ///
+    /// # Errors
+    ///
+    /// Why not, in words.
+    pub fn read_without_asking(
+        &self,
+        session_id: &SessionId,
+        path: &str,
+    ) -> Result<std::path::PathBuf, String> {
+        let granted = self.grants.dirs_for(session_id);
+        let ctx = PolicyContext {
+            root: &self.root,
+            trust_project_builds: false,
+            posix_shell: self.posix_shell,
+            granted: &granted,
+        };
+        super::policy::read_without_asking(path, &self.rules_for(session_id), &ctx)
+    }
+
+    /// `abs` as the gate shows a path: relative to the workspace inside
+    /// it, else whole.
+    #[must_use]
+    pub fn display_path(&self, abs: &std::path::Path) -> String {
+        match abs.strip_prefix(self.root.as_path()) {
+            Ok(relative) if !relative.as_os_str().is_empty() => relative.display().to_string(),
+            _ => abs.display().to_string(),
+        }
+    }
+
     /// The tier of `facts`' call for `session_id`. A shell call that
     /// touches git's configuration marks the session first (this call
     /// included: `git config … && git status` is reviewed whole), after

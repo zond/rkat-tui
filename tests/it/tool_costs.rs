@@ -52,6 +52,7 @@ async fn an_agent_s_request_carries_every_tool_definition() {
         "mob",
         "notes",
         "skills",
+        "view",
         "watch",
         "web",
     ] {
@@ -107,6 +108,9 @@ async fn an_agent_s_request_carries_every_tool_definition() {
     // bytes on every request; the bounds below still hold with it.
     assert_eq!(main.tools_of("web"), ["web_fetch"], "{report}");
     assert!(bytes["web"] < 1_000, "{report}");
+    // `show_file` is the agents' own, direct, two small arguments.
+    assert_eq!(main.tools_of("view"), ["show_file"], "{report}");
+    assert!(bytes["view"] < 600, "{report}");
     assert!(
         bytes["files"] + bytes["notes"] + bytes["watch"] + bytes["skills"] + bytes["compaction"]
             < 10_700,
@@ -190,6 +194,8 @@ async fn an_agent_s_request_carries_every_tool_definition() {
         "{helper_bytes:?}"
     );
     assert_eq!(helper.tools_of("web"), ["web_fetch"], "{helper_bytes:?}");
+    // A helper never points the user's side pane anywhere.
+    assert!(helper.tools_of("view").is_empty(), "{helper_bytes:?}");
     assert!(helper.total_tool_bytes() < 45_000, "{helper_bytes:?}");
     // The shell alone of its family, for the agent and the helper: no
     // background job, so neither the job controls nor `monitor_start`,

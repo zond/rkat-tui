@@ -105,6 +105,8 @@ async fn every_offered_builtin_is_classified_and_memory_search_is_tier_one() {
             || name == rkat_tui::daemon::deferral::reveal::TOOL_SEARCH
             || name == rkat_tui::tools::SKILL_READ
             || name == rkat_tui::tools::COMPACT_READY
+            // Tier 1, judged with rkat-tui's own tools (below).
+            || name == rkat_tui::tools::SHOW_FILE
             // Reviewed (`ActionKind::WebFetch`), never tier 1.
             || name == rkat_tui::tools::WEB_FETCH
             || name == rkat_tui::tools::ASSIGN
@@ -134,6 +136,15 @@ async fn every_offered_builtin_is_classified_and_memory_search_is_tier_one() {
         &args,
         Some(&origin),
     );
+    assert_eq!(classify_tier(&action, &rules, &ctx).tier, Tier::AlwaysAllow);
+    // `show_file` too: it reads only what `read_file` reads unasked, for
+    // the user's eyes.
+    let args = serde_json::value::RawValue::from_string(r#"{"path": "a.rs"}"#.to_string()).unwrap();
+    let origin = ToolOrigin::tui(
+        rkat_tui::tools::VIEW_TOOLS_SOURCE,
+        rkat_tui::tools::SHOW_FILE,
+    );
+    let action = Action::parse(rkat_tui::tools::SHOW_FILE, &args, Some(&origin));
     assert_eq!(classify_tier(&action, &rules, &ctx).tier, Tier::AlwaysAllow);
     assert!(
         unclassified.is_empty(),

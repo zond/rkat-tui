@@ -123,6 +123,7 @@ impl ToolOrigin {
                     || provenance.source_id.as_str() == crate::tools::ASSIGN_TOOLS_SOURCE
                     || provenance.source_id.as_str() == SKILL_TOOLS_SOURCE
                     || provenance.source_id.as_str() == crate::tools::WEB_TOOLS_SOURCE
+                    || provenance.source_id.as_str() == crate::tools::VIEW_TOOLS_SOURCE
                     || provenance.source_id.as_str() == TOOL_SEARCH_SOURCE =>
             {
                 ToolFamily::Files
@@ -149,6 +150,7 @@ fn tui_mutation(name: &str) -> ToolMutationClass {
         | UNWATCH
         | TOOL_SEARCH
         | SKILL_READ
+        | crate::tools::SHOW_FILE
         | crate::tools::COMPACT_READY => ToolMutationClass::ReadOnly,
         WRITE_FILE | EDIT_FILE | NOTE_SAVE | NOTE_FORGET => ToolMutationClass::Mutating,
         _ => ToolMutationClass::Unknown,

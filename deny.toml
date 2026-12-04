@@ -39,6 +39,12 @@ ignore = [
     # 2026-11-17; each lifts with the Meerkat release that moves off it.
     { id = "RUSTSEC-2026-0543", reason = "unmaintained notice, not a vulnerability: chrono comes in through meerkat, meerkat-anthropic, meerkat-atif, chrono-tz (meerkat-schedule) and other Meerkat 0.9.18 crates; rkat-tui also uses it directly for UTC RFC 3339 timestamps (daemon/endpoint.rs, daemon/audit.rs, daemon/schedules.rs, bootstrap/realm_home.rs, ui/checklist.rs, client/list.rs), but dropping that use would not take it out of the graph while the engine depends on it (docs/evidence.md names the replacement); ignored 2026-11-17, remove with the Meerkat release that moves off chrono" },
     { id = "RUSTSEC-2026-0555", reason = "unmaintained notice, not a vulnerability: chrono-tz comes in through meerkat-schedule 0.9.19 only (rkat-tui does not use it); ignored 2026-11-17, remove with the Meerkat release that moves off it" },
+    # bincode 1.3.3 is unmaintained (no vulnerability): syntect 5.3 loads
+    # its bundled grammars with it, and syntect comes in through two-face
+    # 0.5.3 (the side pane's file previews, `ui::highlight`). Ignored
+    # 2026-12-04; lifts when syntect 6 (which drops bincode) and a two-face
+    # release on it ship.
+    { id = "RUSTSEC-2025-0141", reason = "unmaintained notice, not a vulnerability: bincode 1.3.3 comes in through syntect 5.3 (two-face 0.5.3), which only deserializes the grammars compiled into the binary with it; ignored 2026-12-04, remove when syntect 6 (without bincode) and a two-face release on it ship" },
     { id = "RUSTSEC-2026-0542", reason = "unmaintained notice, not a vulnerability: humantime comes in through meerkat-tools 0.9.19 and through humantime-serde, which meerkat-core 0.9.19 uses (rkat-tui does not use it); ignored 2026-11-17, remove with the Meerkat release that moves off it" },
 ]
 

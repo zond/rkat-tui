@@ -38,8 +38,9 @@
 //! leaving ([`lifecycle`]), the inputs a client sent ([`inputs`]), the
 //! user's interrupt, bound to one run ([`interrupt`]), the
 //! model and the permission mode ([`model`]), the wires to other
-//! workspaces ([`wires`]), and the reads behind `/status`, `/context`,
-//! `/audit` and `/trust` ([`report`]).
+//! workspaces ([`wires`]), the side pane's file previews ([`preview`]),
+//! and the reads behind `/status`, `/context`, `/audit` and `/trust`
+//! ([`report`]).
 
 /// The longest a prompt waits for a mode change the same client sent
 /// before it ([`Local::observe`]).
@@ -49,6 +50,7 @@ mod inputs;
 mod interrupt;
 mod lifecycle;
 mod model;
+mod preview;
 #[cfg(any(test, feature = "test-support"))]
 mod probe;
 mod report;
@@ -411,6 +413,8 @@ impl Local {
             method::Context, Empty {} => self.context(&caller).await;
             method::Skills, Empty {} => self.skill_list().await;
             method::Endpoints, Empty {} => Ok(self.endpoint_list());
+            method::Preview, protocol::PreviewParams { path } => self.preview(&caller, &path).await;
+            method::ShowFileAck, protocol::ShowFileAckParams { id, shown } => self.show_file_ack(&caller, id, shown);
             method::Endpoint, protocol::SessionParams { session_id } => Ok(self.endpoint_of(&session_id).await);
             method::Usage, protocol::SessionParams { session_id } => self.usage(session_id).await;
             method::Tasks, protocol::SessionParams { session_id } => self.tasks(&session_id).await;

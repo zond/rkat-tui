@@ -149,6 +149,26 @@ fn word_bounds(line: &Line<'_>, col: usize) -> (usize, usize) {
     (start, end)
 }
 
+/// The word (letters, digits and `_ . / - ~ :`, a path's characters) at
+/// display column `col` of `line`, as a double click selects it; `None`
+/// when the cell there is no word's.
+#[must_use]
+pub(crate) fn word_at(line: &Line<'_>, col: usize) -> Option<String> {
+    let cells = line_cells(line);
+    let hit = cells.iter().find(|c| col < c.col + c.width.max(1))?;
+    if !is_word(hit.text) {
+        return None;
+    }
+    let (start, end) = word_bounds(line, col);
+    Some(
+        cells
+            .iter()
+            .filter(|c| (start..=end).contains(&c.col))
+            .map(|c| c.text)
+            .collect(),
+    )
+}
+
 /// The unit (first cell, last cell) containing `pos` in `mode`.
 fn unit(pos: CellPos, mode: SelectMode, line: Option<&Line<'_>>) -> (CellPos, CellPos) {
     match mode {

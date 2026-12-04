@@ -648,6 +648,13 @@ impl Agents {
             .find(|name| self.core.conversations.current(name).as_ref() == Some(session))
     }
 
+    /// How many clients are bound to the live agent `name` (0 for one
+    /// that is not live).
+    #[must_use]
+    pub fn clients_of(&self, name: &str) -> usize {
+        self.table.lock().get(name).map_or(0, |agent| agent.clients)
+    }
+
     /// Whether a client is bound to the live agent that runs as `session`.
     #[must_use]
     pub fn attended(&self, session: &SessionId) -> bool {

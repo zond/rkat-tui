@@ -145,6 +145,8 @@ struct LocalEffects {
     index: Option<(u64, crate::paths::ProjectRoot)>,
     /// The realm changed: its directory.
     reroot: Option<std::path::PathBuf>,
+    /// File previews to highlight.
+    highlights: Vec<crate::ui::sidebar::files::HighlightJob>,
 }
 
 /// Leave TUI mode, run `job` with the terminal in cooked mode, then come
@@ -332,6 +334,18 @@ pub async fn run_ui(
                 let _ = tx.send(Msg::PathIndex { generation, paths });
             });
         }
+        // Highlighting reads the whole file with regular expressions: off
+        // the UI thread, one blocking task each.
+        for job in local.highlights.drain(..) {
+            let tx = index_tx.clone();
+            tokio::task::spawn_blocking(move || {
+                let lines = crate::ui::highlight::highlight(&job.name, &job.text);
+                let _ = tx.send(Msg::Highlighted {
+                    key: job.key,
+                    lines,
+                });
+            });
+        }
         if let Some(realm) = local.reroot.take() {
             reroot(&mut app, &mut histories, &realm);
             scratch = realm.join(DRAFTS);
@@ -484,6 +498,7 @@ fn absorb(
             LocalEffect::IndexPaths { generation, root } => local.index = Some((generation, root)),
             LocalEffect::Draw => local.draw = true,
             LocalEffect::Reroot(realm) => local.reroot = Some(realm),
+            LocalEffect::Highlight(job) => local.highlights.push(job),
         }
     }
 }

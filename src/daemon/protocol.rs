@@ -65,6 +65,129 @@ pub const RUNNING: &str = "rkat/running";
 /// transcript (the smart compaction's steps): [`AgentNotice`].
 pub const AGENT_NOTICE: &str = "rkat/agent_notice";
 
+/// The notification that an agent's `show_file` asks its clients to open
+/// a file in their side pane: [`ShowFileNote`]. Each client of the agent
+/// answers with [`method::ShowFileAck`].
+pub const SHOW_FILE: &str = "rkat/show_file";
+
+/// What [`SHOW_FILE`] carries.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShowFileNote {
+    /// The agent that asked.
+    pub agent: String,
+    /// What the client's answer names.
+    pub id: u64,
+    /// The file, canonical.
+    pub path: std::path::PathBuf,
+    /// As the workspace shows it (relative inside it).
+    pub display: String,
+    /// The 1-based line to scroll to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
+}
+
+/// [`method::ShowFileAck`]'s parameters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShowFileAckParams {
+    pub id: u64,
+    /// The side pane opened it (else the user was told its path).
+    pub shown: bool,
+}
+
+/// [`method::Preview`]'s parameters.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PreviewParams {
+    /// Absolute, or relative to the workspace.
+    pub path: String,
+}
+
+/// The file a preview read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PreviewedFile {
+    /// Canonical.
+    pub path: std::path::PathBuf,
+    /// As the workspace shows it (relative inside it).
+    pub display: String,
+    /// Its size in bytes.
+    pub len: u64,
+    /// When it was last modified, in milliseconds since the Unix epoch
+    /// (a client tells a changed file by it and `len`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modified_ms: Option<u64>,
+}
+
+/// [`method::Preview`]'s answer: the file's text, or what it is instead.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum FilePreview {
+    /// Text (decoded lossily), at most
+    /// [`crate::daemon::preview::PREVIEW_TEXT_BYTES`] of it.
+    Text {
+        file: PreviewedFile,
+        text: String,
+        /// The file is longer than `text`.
+        truncated: bool,
+    },
+    /// An image (the side pane does not show images yet).
+    Image {
+        file: PreviewedFile,
+    },
+    /// Not text.
+    Binary {
+        file: PreviewedFile,
+    },
+    /// Over [`crate::daemon::preview::PREVIEW_MAX_FILE`]: not read.
+    TooLarge {
+        file: PreviewedFile,
+    },
+    Directory {
+        file: PreviewedFile,
+    },
+    /// No such file (the path as asked).
+    NotFound {
+        path: String,
+    },
+    /// Outside where the agent's file tools read without a question, or
+    /// sealed: why, in plain words.
+    NotPermitted {
+        path: String,
+        why: String,
+    },
+    /// It could not be read (a device, permissions): why.
+    Unreadable {
+        path: String,
+        why: String,
+    },
+}
+
+impl FilePreview {
+    /// The file read, for every kind that found one.
+    #[must_use]
+    pub fn file(&self) -> Option<&PreviewedFile> {
+        match self {
+            Self::Text { file, .. }
+            | Self::Image { file }
+            | Self::Binary { file }
+            | Self::TooLarge { file }
+            | Self::Directory { file } => Some(file),
+            Self::NotFound { .. } | Self::NotPermitted { .. } | Self::Unreadable { .. } => None,
+        }
+    }
+
+    /// The path as the workspace shows it, else as asked.
+    #[must_use]
+    pub fn display(&self) -> &str {
+        match self {
+            Self::NotFound { path }
+            | Self::NotPermitted { path, .. }
+            | Self::Unreadable { path, .. } => path,
+            _ => self.file().map_or("", |file| file.display.as_str()),
+        }
+    }
+}
+
 /// The notification that a helper ended and how its parent was told:
 /// [`HelperEnded`].
 pub const HELPER_ENDED: &str = "rkat/helper_ended";
@@ -431,6 +554,14 @@ methods! {
     /// and its bare-id resolution may offer. Names and what labels them,
     /// never a key, a key's variable or a header.
     Endpoints = "rkat/endpoints" (Empty) -> EndpointList;
+    /// A file for the side pane's preview, read for a client bound to an
+    /// agent only where that agent's file tools read without a question
+    /// ([`crate::daemon::preview`]): its text (capped), or what it is
+    /// instead (an image, a binary, a directory, missing, refused).
+    Preview = "rkat/preview" (PreviewParams) -> FilePreview;
+    /// A client's answer to [`SHOW_FILE`]: it opened the file in its side
+    /// pane (`shown`), or told the user its path.
+    ShowFileAck = "rkat/show_file_ack" (ShowFileAckParams) -> Empty;
     /// The configured endpoint a conversation's durable auth binding names
     /// (the status bar shows it).
     Endpoint = "rkat/endpoint" (SessionParams) -> SessionEndpoint;
