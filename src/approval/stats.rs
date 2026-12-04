@@ -15,6 +15,12 @@ use serde::{Deserialize, Serialize};
 
 use super::audit::ReviewRecord;
 
+/// The audit verdict of a plan-mode review that found the call only reads.
+pub const PLAN_READ_ONLY: &str = "read-only";
+/// The audit verdict of a plan-mode review that found the call changes
+/// something.
+pub const PLAN_CHANGES: &str = "changes";
+
 /// One set of review numbers.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReviewStats {
@@ -55,6 +61,18 @@ pub struct ReviewStats {
     /// And the ones that stopped.
     #[serde(default)]
     pub checkpoint_stops: u64,
+    /// Plan mode's read-only reviews (a cached allow is none): not auto
+    /// mode's reviews, so none of them is in [`Self::reviews`] or the
+    /// blocks, and none pauses auto mode; what they cost is added to the
+    /// classifier's numbers.
+    #[serde(default)]
+    pub plan_reviews: u64,
+    /// Of those, the calls found to only read (they ran).
+    #[serde(default)]
+    pub plan_read_only: u64,
+    /// And the calls found to change something (denied as plan mode's).
+    #[serde(default)]
+    pub plan_changes: u64,
 }
 
 impl ReviewStats {
@@ -95,8 +113,20 @@ impl ReviewStats {
                 self.checkpoints, self.checkpoint_continues, self.checkpoint_stops
             )
         };
+        let plan = if self.plan_reviews == 0 {
+            String::new()
+        } else {
+            format!(
+                " · plan mode's read-only reviews {}: read-only {}, changes {}, no verdict {}",
+                self.plan_reviews,
+                self.plan_read_only,
+                self.plan_changes,
+                self.plan_reviews
+                    .saturating_sub(self.plan_read_only + self.plan_changes)
+            )
+        };
         format!(
-            "reviews {} · flagged by stage 1 {} ({}) · blocked {blocked}{rules} · no clear verdict {} · failed {} · pauses {} · approved in /permissions {} ({} of blocks) · asked you {}, allowed {} ({}) · classifier {} in / {} out tokens, {:.1} s{checkpoints}",
+            "reviews {} · flagged by stage 1 {} ({}) · blocked {blocked}{rules} · no clear verdict {} · failed {} · pauses {} · approved in /permissions {} ({} of blocks) · asked you {}, allowed {} ({}) · classifier {} in / {} out tokens, {:.1} s{checkpoints}{plan}",
             self.reviews,
             self.flagged,
             pct(self.flagged, self.reviews),
@@ -168,6 +198,22 @@ impl Stats {
         });
     }
 
+    /// Count one plan-mode read-only review of a call of `session`
+    /// (its `record.verdict`: `read-only`, `changes`, else no verdict).
+    pub(super) fn plan_review(&self, session: &SessionId, record: &ReviewRecord) {
+        self.add(Some(session), |stats| {
+            stats.plan_reviews += 1;
+            match record.verdict.as_str() {
+                PLAN_READ_ONLY => stats.plan_read_only += 1,
+                PLAN_CHANGES => stats.plan_changes += 1,
+                _ => {}
+            }
+            stats.input_tokens += record.input_tokens;
+            stats.output_tokens += record.output_tokens;
+            stats.review_ms += record.latency_ms;
+        });
+    }
+
     /// The numbers since the daemon started, and `session`'s.
     #[must_use]
     pub fn of(&self, session: Option<&SessionId>) -> (ReviewStats, ReviewStats) {
@@ -226,5 +272,45 @@ mod tests {
             "{}",
             stats.describe()
         );
+    }
+
+    /// Plan mode's reviews are their own numbers: none is an auto-mode
+    /// review or block, and their cost is the classifier's.
+    #[test]
+    fn plan_reviews_are_counted_apart() {
+        let stats = Stats::default();
+        let session = SessionId::new();
+        let record = |verdict: &str| ReviewRecord {
+            stage: 1,
+            verdict: verdict.into(),
+            rule: None,
+            latency_ms: 500,
+            input_tokens: 100,
+            output_tokens: 10,
+        };
+        for verdict in [PLAN_READ_ONLY, PLAN_READ_ONLY, PLAN_CHANGES, "unclear"] {
+            stats.plan_review(&session, &record(verdict));
+        }
+        let (total, mine) = stats.of(Some(&session));
+        assert_eq!(total, mine);
+        assert_eq!(
+            (
+                mine.plan_reviews,
+                mine.plan_read_only,
+                mine.plan_changes,
+                mine.reviews,
+                mine.blocked()
+            ),
+            (4, 2, 1, 0, 0)
+        );
+        assert_eq!((mine.input_tokens, mine.output_tokens), (400, 40));
+        let text = mine.describe();
+        assert!(
+            text.ends_with(
+                " · plan mode's read-only reviews 4: read-only 2, changes 1, no verdict 1"
+            ),
+            "{text}"
+        );
+        assert!(text.contains("400 in / 40 out tokens, 2.0 s"), "{text}");
     }
 }

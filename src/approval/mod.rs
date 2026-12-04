@@ -84,8 +84,21 @@ pub const DENIAL_CODE: &str = "auto_mode";
 
 /// Why plan mode denied a call: the tool error the model reads.
 pub const PLAN_MODE_DENIAL: &str = "plan mode is on: the user wants a plan before any change, \
-so file writes, edits and commands that are not read-only are not run. Do not try another way \
-to make the change. Keep researching with read-only tools, then present your plan and wait for \
+so file writes, edits and anything else that would change something are not run (commands and \
+tools that only read are reviewed and run). Do not try another way to make the change: it needs \
+the user to leave plan mode. Keep researching with read-only calls, then present your plan and \
+wait for the user to approve it";
+
+/// How a call plan mode's read-only review found to change something is
+/// denied (the review's reason follows, then [`PLAN_REVIEW_GUIDANCE`]).
+pub const PLAN_REVIEW_DENIAL: &str =
+    "plan mode is on, and its read-only review found that this call would change something: ";
+
+/// What the agent is told after [`PLAN_REVIEW_DENIAL`]'s reason.
+pub const PLAN_REVIEW_GUIDANCE: &str = "The user wants a plan before any change: do not try \
+another way to make the change, which needs the user to leave plan mode. If the call only \
+reads, write it so that this is plain (no redirect into a file, no in-place flag, no command \
+that writes); else keep researching with read-only calls, then present your plan and wait for \
 the user to approve it";
 
 /// Why an unattended call was denied: the tool error the model reads.
@@ -181,8 +194,15 @@ pub enum DenyReason {
     /// The human interrupted the turn (Esc, Ctrl+C): a call of the
     /// interrupted run that still asked for review.
     Interrupted,
-    /// Plan mode is on: the call would change something.
+    /// Plan mode is on: the call would change something (a write), or it
+    /// could not be reviewed and nobody could be asked.
     PlanMode,
+    /// Plan mode is on, and its read-only review found that the call
+    /// would change something (`reason`, the review's one line).
+    PlanReview {
+        /// What the review says it would change.
+        reason: String,
+    },
     /// No classifier or human could review the call (none is configured,
     /// or the call is too large to review and no human can be asked).
     ClassifierUnavailable(String),
@@ -217,7 +237,7 @@ impl DenyReason {
             | Self::Unattended
             | Self::ClassifierUnavailable(_)
             | Self::ReviewIncomplete(_) => Decider::Policy,
-            Self::Classifier { .. } => Decider::Classifier,
+            Self::Classifier { .. } | Self::PlanReview { .. } => Decider::Classifier,
             Self::Human { .. } | Self::Stopped | Self::Interrupted | Self::EscalationTimedOut => {
                 Decider::Human
             }
@@ -276,6 +296,10 @@ impl fmt::Display for DenyReason {
                 f.write_str("the user interrupted this turn; the call was not run")
             }
             Self::PlanMode => f.write_str(PLAN_MODE_DENIAL),
+            Self::PlanReview { reason } => {
+                let reason = reason.trim_end_matches(['.', ' ']);
+                write!(f, "{PLAN_REVIEW_DENIAL}{reason}. {PLAN_REVIEW_GUIDANCE}")
+            }
             Self::ClassifierUnavailable(err) => write!(
                 f,
                 "{UNAVAILABLE_DENIAL} ({err}) and no user could be asked; \
@@ -369,6 +393,8 @@ pub fn deny_message(reason: &DenyReason) -> String {
         DenyReason::Unavailable { .. } => format!("Not available: {text}."),
         // Not a judgement of the action either: the review failed.
         DenyReason::ReviewIncomplete(_) => format!("Not run: {text}."),
+        // Plan mode's own guidance says what to do.
+        DenyReason::PlanReview { .. } => format!("Not run: {text}."),
         // The user said what to do instead: that is the way forward, not a
         // detour around the denial.
         DenyReason::Human {
@@ -566,6 +592,12 @@ mod tests {
             ),
             (DenyReason::PlanMode, "plan mode is on"),
             (
+                DenyReason::PlanReview {
+                    reason: "it writes out.txt".into(),
+                },
+                "plan mode is on, and its read-only review found that this call would change something: it writes out.txt. The user wants a plan",
+            ),
+            (
                 DenyReason::Human { comment: None },
                 "the user denied this action in the approval dialog",
             ),
@@ -680,6 +712,10 @@ mod tests {
         );
         assert_eq!(DenyReason::EscalationTimedOut.decider(), Decider::Human);
         assert_eq!(DenyReason::PlanMode.decider(), Decider::Policy);
+        assert_eq!(
+            DenyReason::PlanReview { reason: "x".into() }.decider(),
+            Decider::Classifier
+        );
         assert_eq!(DenyReason::Stopped.rule_label(), None);
     }
 }

@@ -30,6 +30,7 @@ pub mod paste;
 pub mod peer;
 pub mod permissions;
 pub mod picker;
+pub mod plan;
 #[cfg(any(test, feature = "test-support"))]
 mod probe;
 pub mod render;
@@ -78,7 +79,7 @@ pub use keymap::{Action, EditAction};
 pub use modal::ModelPicker;
 pub use modal::{
     EscalationAnswer, EscalationDialog, EscalationId, HelpDialog, HelpView, Modal, ModalKey,
-    PlanChoice, PlanDialog, QuitChoice, QuitDialog, ResumePicker,
+    QuitChoice, QuitDialog, ResumePicker,
 };
 pub use permissions::{Section, permissions_dialog};
 #[cfg(any(test, feature = "test-support"))]
@@ -88,6 +89,7 @@ pub use picker::{
     AgentEntry, Field, FieldFor, ListPicker, PermissionAct, PickAct, PickKey, PickRow, PickerKind,
     trust_picker,
 };
+pub use plan::PlanQuestion;
 
 /// A picker's lines as text, `width` wide (tests of pickers built
 /// elsewhere).
@@ -1519,9 +1521,11 @@ pub struct App {
     /// displaced; restored once no escalation remains.
     parked: Option<Modal>,
     /// The dialog the application opened by itself (an approval, the
-    /// next one queued, "Plan ready", a picker an approval had displaced)
-    /// takes no answer yet ([`Arming`]).
+    /// next one queued, a picker an approval had displaced) takes no
+    /// answer yet ([`Arming`]).
     arming: Option<Arming>,
+    /// Plan mode's "Plan ready" question above the input ([`plan`]).
+    plan_question: Option<PlanQuestion>,
     submitted: Vec<String>,
     run_first_block: BlockId,
     /// What the current run's failures said, and who started it.
@@ -1638,6 +1642,7 @@ impl App {
             pending_escalations: VecDeque::new(),
             parked: None,
             arming: None,
+            plan_question: None,
             submitted: Vec::new(),
             run_first_block: BlockId(0),
             failures: failures::RunFailures::default(),
@@ -1970,13 +1975,23 @@ impl App {
                 }
                 if self.modal.is_some() {
                     self.modal_key(&key, now, &mut fx);
-                } else {
+                } else if !self.plan_key(&key, now, &mut fx) {
                     // A dialog the user opens with this key is armed.
                     self.arming = None;
+                    let before = self.plan_question.is_some().then(|| self.input.text());
                     self.main_key(&key, now, &mut fx);
+                    if before.is_some_and(|before| before != self.input.text()) {
+                        self.plan_typed();
+                    }
                 }
             }
-            Msg::Paste(text) => self.paste_text(&text),
+            Msg::Paste(text) => {
+                // Pasted into a dialog's field, it is the dialog's.
+                if self.modal.is_none() && !text.is_empty() {
+                    self.plan_typed();
+                }
+                self.paste_text(&text);
+            }
             Msg::Resize => {
                 // Logical lines change with the width.
                 self.clear_selection();
@@ -2142,12 +2157,19 @@ impl App {
                 // Envelope sequence numbers restart with every session task.
                 if let StatusUpdate::Session(session) = &update {
                     self.last_seq = 0;
-                    // The side pane's file tabs are the conversation's.
-                    self.files_follow_session(session, &mut fx);
+                    // The side pane's file tabs are the conversation's, and
+                    // so are the plan's question and tab.
+                    if self.files_follow_session(session, &mut fx) {
+                        self.drop_plan_question();
+                        self.close_plan_tab();
+                    }
                 }
                 if let StatusUpdate::Agent(agent) = &update {
                     self.transcript.set_agent_name(agent.clone());
-                    self.files_follow_agent(agent.as_deref());
+                    if self.files_follow_agent(agent.as_deref()) {
+                        self.drop_plan_question();
+                        self.close_plan_tab();
+                    }
                 }
                 if let StatusUpdate::Classifying(running) = &update {
                     self.status.classifying_since = if *running {
@@ -2227,6 +2249,10 @@ impl App {
                     .helper_ended(&path, ending, &how, told.as_deref());
             }
             Msg::ResetTranscript(blocks) => {
+                // A switch or a reattach: the plan's question was the
+                // transcript's (its Plan tab stays while the conversation
+                // does).
+                self.drop_plan_question();
                 self.clear_selection();
                 self.panel_selected = None;
                 self.helper_view = None;
@@ -2317,6 +2343,12 @@ impl App {
                     self.quit.confirm = None;
                 }
             }
+        }
+        // A turn under way (this client's, another's, a peer's message):
+        // the last one's plan question is gone; so is it under another
+        // mode than plan mode (a switch here or by another client).
+        if self.turn.is_running() || self.status.mode != Some(PermissionMode::Plan) {
+            self.drop_plan_question();
         }
         self.status.queued = self.pending.len();
         self.status.send_now = self.turn.is_running() && self.has_waiting_messages();

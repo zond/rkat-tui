@@ -1,14 +1,10 @@
-//! Approval prompts (escalations) and plan mode's "Plan ready" dialog:
-//! queueing, answering and stopping them.
+//! Approval prompts (escalations): queueing, answering and stopping them.
+//! Plan mode's "Plan ready" question is no dialog ([`super::plan`]).
 
 use std::time::Instant;
 
-use super::{
-    App, Effect, EscalationAnswer, EscalationDialog, EscalationId, Modal, PROCEED_PROMPT,
-    PlanChoice, PlanDialog,
-};
+use super::{App, Effect, EscalationAnswer, EscalationDialog, EscalationId, Modal};
 use crate::approval::escalation::RecordedPrompt;
-use crate::approval::mode::PermissionMode;
 
 impl App {
     /// Escalations waiting behind the open modal.
@@ -22,40 +18,7 @@ impl App {
     #[cfg(any(test, feature = "test-support"))]
     pub fn quiet_past_arming(&mut self) {
         self.arming = None;
-    }
-
-    /// The answer to the "Plan ready" dialog: proceed in accept-edits or
-    /// manual mode with a fixed prompt, or keep planning.
-    pub(super) fn plan_chosen(&mut self, choice: PlanChoice, now: Instant, fx: &mut Vec<Effect>) {
-        let mode = match choice {
-            PlanChoice::KeepPlanning => return,
-            PlanChoice::Proceed => PermissionMode::AcceptEdits,
-            PlanChoice::ProceedManual => PermissionMode::Manual,
-        };
-        fx.push(Effect::SetMode(mode));
-        let prompt = PROCEED_PROMPT.to_string();
-        if self.turn.is_running() {
-            self.enqueue(prompt, fx);
-        } else if self.shell_busy() {
-            self.hold(prompt);
-        } else {
-            self.start_turn(prompt, now, fx);
-        }
-    }
-
-    /// After a turn: in plan mode an answer opens the "Plan ready" dialog
-    /// (unless another dialog is open or the next turn already started).
-    /// It opens by itself, at `now`: armed only once the user has been
-    /// quiet ([`super::Arming`]).
-    pub(super) fn offer_plan(&mut self, answered: bool, now: Instant) {
-        if answered
-            && !self.turn.is_running()
-            && self.status.mode == Some(PermissionMode::Plan)
-            && self.modal.is_none()
-        {
-            self.modal = Some(Modal::PlanReady(PlanDialog::default()));
-            self.arming = Some(super::Arming::opened(now));
-        }
+        self.arm_plan_question();
     }
 
     /// An approval asked at `now`: shown at once (armed only once the

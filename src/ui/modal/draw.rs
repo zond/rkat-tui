@@ -15,7 +15,7 @@ use crate::ui::theme::Theme;
 
 use super::{
     ENTER_NEEDS_A_ROW, EscalationDialog, HelpDialog, HelpView, MAX_ARGS_LINES, Modal, ModelPicker,
-    PLAN_CHOICES, PlanDialog, QuitDialog, ResumePicker,
+    QuitDialog, ResumePicker,
 };
 use crate::approval::escalation::RecordedPrompt;
 use crate::endpoints::describe_endpoint;
@@ -139,7 +139,6 @@ pub fn draw_modal(
                 list_picker_lines_padded(picker, inner_w, room, steady, t),
             )
         }
-        Modal::PlanReady(dialog) => (" Plan ready ".to_string(), plan_lines(*dialog, inner_w, t)),
         Modal::Quit(dialog) => (" Quit ".to_string(), quit_lines(dialog, inner_w, t)),
         Modal::McpLogin(dialog) => {
             let (mut lines, link) = mcp_login_lines(dialog, inner_w, t);
@@ -671,43 +670,6 @@ fn hyperlink_rows(buffer: &mut ratatui::buffer::Buffer, rect: Rect, link: &LinkR
             }
         }
     }
-}
-
-fn plan_lines(dialog: PlanDialog, width: usize, t: &Theme) -> Vec<Line<'static>> {
-    let dim = Style::default().add_modifier(Modifier::DIM);
-    let highlight = t.accent.add_modifier(Modifier::BOLD);
-    let mut lines: Vec<Line<'static>> = wrap_text(
-        "The agent answered in plan mode. Proceed with its plan?",
-        width,
-    )
-    .into_iter()
-    .map(Line::from)
-    .collect();
-    lines.push(Line::default());
-    for (i, (_, choice)) in PLAN_CHOICES.iter().enumerate() {
-        let (mark, style) = if i == dialog.cursor {
-            ("❯ ", highlight)
-        } else {
-            ("  ", Style::default())
-        };
-        lines.push(Line::styled(
-            truncate_to_width(&format!("{mark}{}. {choice}", i + 1), width),
-            style,
-        ));
-    }
-    lines.push(Line::default());
-    if dialog.enter_unmoved {
-        lines.extend(
-            wrap_text(ENTER_NEEDS_A_ROW, width)
-                .into_iter()
-                .map(|l| Line::styled(l, t.warn)),
-        );
-    }
-    lines.push(Line::styled(
-        "↑/↓ then Enter · 1-3 pick · Esc keep planning",
-        dim,
-    ));
-    lines
 }
 
 fn picker_lines(picker: &ResumePicker, width: usize, max_rows: usize) -> Vec<Line<'static>> {

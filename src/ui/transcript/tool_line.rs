@@ -1367,6 +1367,12 @@ mod tests {
             (DenyReason::Stopped, "stopped by you"),
             (DenyReason::PlanMode, "plan mode"),
             (
+                DenyReason::PlanReview {
+                    reason: "it writes out.txt".into(),
+                },
+                "plan mode",
+            ),
+            (
                 DenyReason::ClassifierUnavailable("no client for m".into()),
                 "classifier unavailable",
             ),

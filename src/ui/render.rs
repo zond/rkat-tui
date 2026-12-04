@@ -197,18 +197,35 @@ pub fn draw_at(frame: &mut Frame<'_>, app: &mut App, now: Instant) {
     let panel_rows = panel.len().min(MAX_PANEL_LINES) as u16;
     // The checklist comes first under the input, then the helper panel.
     let checklist_rows = app.checklist_panel().map_or(0, |list| list.rows()) as u16;
-    let [transcript_area, input_area, checklist_area, panel_area] = Layout::vertical([
+    // Plan mode's question sits directly above the input, the transcript
+    // above it still in view (none in a helper's view in place).
+    let t = app.theme();
+    let question = match app.plan_question() {
+        Some(question) if !in_view => question.lines(usize::from(main.width).max(1), now, t),
+        _ => Vec::new(),
+    };
+    let question_rows = u16::try_from(question.len()).unwrap_or(u16::MAX);
+    let [
+        transcript_area,
+        question_area,
+        input_area,
+        checklist_area,
+        panel_area,
+    ] = Layout::vertical([
         Constraint::Min(1),
+        Constraint::Length(question_rows),
         Constraint::Length(input_rows + 1),
         Constraint::Length(checklist_rows),
         Constraint::Length(panel_rows),
     ])
     .areas(main);
 
-    let t = app.theme();
     match app.helper_view() {
         Some(header) => draw_helper_view(frame, app, header, transcript_area),
         None => draw_transcript(frame, app, transcript_area),
+    }
+    if !question.is_empty() {
+        frame.render_widget(Paragraph::new(question), question_area);
     }
     if in_view {
         draw_view_hint(frame, app, input_area);

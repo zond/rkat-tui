@@ -548,7 +548,8 @@ impl App {
             Err(TurnFailure::Interrupted | TurnFailure::Unconfirmed)
         );
         let succeeded = result.is_ok();
-        let answered = matches!(&result, Ok(summary) if !summary.text.trim().is_empty());
+        // The turn's answer: in plan mode, the plan under review.
+        let plan = result.as_ref().ok().map(|summary| summary.text.clone());
         // An interrupt returns every message the agent did not read to the
         // editor, in the order typed: the ones it took back from the agent
         // and the ones the UI still held; nothing typed during the
@@ -653,7 +654,7 @@ impl App {
         if self.shell.running.is_none() && !self.turn.is_running() {
             self.run_next_shell(now, fx);
         }
-        self.offer_plan(answered, now);
+        self.offer_plan(plan.as_deref(), now);
         self.check_context();
     }
 

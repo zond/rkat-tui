@@ -34,8 +34,33 @@
 - Alt+S and Ctrl+T under a project's `.rkat/tui.toml` (or the command
   line) that sets `ui.sidebar` or `ui.checklist` warn that the change
   holds for this run only, and name the file that decides.
+- The side pane's Plan tab: the plan of a turn that ended in plan mode,
+  rendered as in the transcript, opens there by itself without taking
+  the focus, stays while the agent carries it out, and closes on a
+  switch of conversation or agent.
 
 ### Changed
+
+- Plan mode reviews what it cannot prove read-only instead of refusing
+  it: a shell command off the read-only list (a pipeline, `sed -n`,
+  `awk`, `jq`, a path outside the project), an MCP tool, `web_fetch` or
+  a read outside the project goes to the classifier's model with plan
+  mode's own question (does it only read, changing nothing here or
+  anywhere else?), shown the call and its script but not your messages.
+  A read-only verdict runs it, any other refuses it with the review's
+  reason; no verdict (no classifier, a failed or cut-off review) asks
+  you, and is refused when nobody attends. Writes stay refused without
+  a review. An allowed call is not reviewed again in the conversation,
+  from a cache kept apart from auto mode's; the reviews have their own
+  numbers in `/auto stats` and never pause auto mode. The agent's
+  plan-mode note and the plan error say so.
+- "Plan ready" is no longer a dialog over the plan: the same three
+  choices (1-3, ↑/↓ then Enter, Esc keeps planning) show directly above
+  the input, the transcript above them in view and scrollable. Typing or
+  pasting answers in words (the question goes as "keep planning");
+  an approval dialog takes the keys over it and leaves it; it goes when
+  a turn starts, another mode is set, or the conversation or agent
+  changes.
 
 - `helpers.allow_models` and `helpers.deny_models` take globs as the
   permission rules do: `*`, `?`, `[abc]` and `{a,b}` anywhere in an

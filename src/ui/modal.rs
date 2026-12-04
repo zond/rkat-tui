@@ -298,82 +298,6 @@ pub(super) fn push_line_text(buf: &mut String, text: &str, max: usize) {
     );
 }
 
-/// What the user chose in the "Plan ready" dialog.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PlanChoice {
-    /// Switch to accept-edits mode and tell the agent to proceed.
-    Proceed,
-    /// Stay in plan mode (the dialog closes).
-    KeepPlanning,
-    /// Switch to manual mode and tell the agent to proceed.
-    ProceedManual,
-}
-
-/// The rows of the "Plan ready" dialog, in order.
-pub const PLAN_CHOICES: [(PlanChoice, &str); 3] = [
-    (
-        PlanChoice::Proceed,
-        "Proceed (switch to accept edits and send \"Proceed with the plan\")",
-    ),
-    (PlanChoice::KeepPlanning, "Keep planning (Esc)"),
-    (PlanChoice::ProceedManual, "Proceed in manual mode"),
-];
-
-/// The "Plan ready" dialog, shown when a turn ends in plan mode with an
-/// answer: the highlighted row.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct PlanDialog {
-    /// Index into [`PLAN_CHOICES`].
-    pub cursor: usize,
-    /// The cursor was moved with ↑/↓: Enter answers the row it is on
-    /// (until then Enter answers nothing, as in the approval dialog).
-    pub moved: bool,
-    /// Enter was pressed before the cursor was moved.
-    pub enter_unmoved: bool,
-}
-
-impl PlanDialog {
-    /// A key: arrows (and `j`/`k`) move, Enter picks the highlighted row,
-    /// `1`-`3` pick directly, Esc keeps planning and Ctrl-C closes. A held
-    /// key only moves; other Ctrl/Alt keys do nothing.
-    pub fn key(&mut self, key: &KeyEvent) -> ModalKey<PlanChoice> {
-        if let Some(answer) = ctrl_c_answer(key) {
-            return answer;
-        }
-        if ignored_key(key) {
-            return ModalKey::Stay;
-        }
-        self.choice(key.code)
-            .map_or(ModalKey::Stay, ModalKey::Choose)
-    }
-
-    fn choice(&mut self, code: KeyCode) -> Option<PlanChoice> {
-        self.enter_unmoved = false;
-        match code {
-            KeyCode::Up | KeyCode::Char('k') => {
-                self.moved |= code == KeyCode::Up;
-                self.cursor = self.cursor.saturating_sub(1);
-                None
-            }
-            KeyCode::Down | KeyCode::Char('j') => {
-                self.moved |= code == KeyCode::Down;
-                self.cursor = (self.cursor + 1).min(PLAN_CHOICES.len() - 1);
-                None
-            }
-            KeyCode::Enter if !self.moved => {
-                self.enter_unmoved = true;
-                None
-            }
-            KeyCode::Enter => PLAN_CHOICES.get(self.cursor).map(|(choice, _)| *choice),
-            KeyCode::Char(c @ '1'..='3') => PLAN_CHOICES
-                .get(usize::from(c as u8 - b'1'))
-                .map(|(choice, _)| *choice),
-            KeyCode::Esc => Some(PlanChoice::KeepPlanning),
-            _ => None,
-        }
-    }
-}
-
 /// What the user chose in the attached `/quit` dialog.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QuitChoice {
@@ -749,8 +673,6 @@ pub enum Modal {
     List(ListPicker),
     /// The help (`/help`, `?`).
     Help(HelpDialog),
-    /// A turn ended in plan mode with an answer: proceed or keep planning.
-    PlanReady(PlanDialog),
     /// `/quit` asks whether to detach or stop the daemon.
     Quit(QuitDialog),
     /// `/mcp login`: the question for a project server, then the
@@ -798,13 +720,6 @@ mod tests {
             models.key(&KeyEvent::from(KeyCode::Char(c)));
         }
         assert_eq!(models.key(&KeyEvent::from(KeyCode::Enter)), ModalKey::Stay);
-        let mut plan = PlanDialog::default();
-        assert_eq!(plan.key(&held_ctrl_c), ModalKey::Stay);
-        assert_eq!(plan.key(&ctrl_c), ModalKey::Close);
-        assert_eq!(
-            plan.key(&KeyEvent::from(KeyCode::Esc)),
-            ModalKey::Choose(PlanChoice::KeepPlanning)
-        );
         let mut escalation = EscalationDialog::default();
         assert_eq!(escalation.key(&held_ctrl_c), ModalKey::Stay);
         assert_eq!(escalation.key(&ctrl_c), ModalKey::Close);

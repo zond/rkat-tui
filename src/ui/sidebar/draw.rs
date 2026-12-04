@@ -46,6 +46,9 @@ pub(in crate::ui) fn draw_pane(frame: &mut Frame<'_>, app: &mut App, divider: Re
     {
         app.sidebar.tab = PaneTab::Files;
     }
+    if app.sidebar.tab == PaneTab::Plan && app.sidebar.plan.is_none() {
+        app.sidebar.tab = PaneTab::Status;
+    }
     let labels: Vec<(PaneTab, String)> = app
         .pane_tabs()
         .into_iter()
@@ -83,6 +86,7 @@ pub(in crate::ui) fn draw_pane(frame: &mut Frame<'_>, app: &mut App, divider: Re
             rows = hits;
             lines
         }
+        PaneTab::Plan => plan_tab(app, body),
         PaneTab::File(id) => files::file_tab(app, id, body),
     };
     frame.render_widget(Paragraph::new(lines), body);
@@ -339,6 +343,28 @@ fn status_tab(app: &mut App, body: Rect) -> Vec<Line<'static>> {
         .min(lines.len().saturating_sub(height));
     app.sidebar.status_top = top;
     lines.into_iter().skip(top).take(height).collect()
+}
+
+/// The Plan tab: the plan under review (the agent's last answer in plan
+/// mode), rendered as the transcript renders Markdown, its window from the
+/// tab's first line, bounded here.
+fn plan_tab(app: &mut App, body: Rect) -> Vec<Line<'static>> {
+    let t = app.theme();
+    let width = body.width.saturating_sub(1).max(1);
+    let Some(plan) = app.sidebar.plan.as_mut() else {
+        return Vec::new();
+    };
+    let lines: Vec<Line<'static>> = crate::ui::markdown::render_markdown_in(&plan.text, width, t)
+        .into_iter()
+        .map(|line| {
+            let mut spans = vec![Span::raw(" ")];
+            spans.extend(line.spans);
+            Line::from(spans).style(line.style)
+        })
+        .collect();
+    let height = usize::from(body.height);
+    plan.top = plan.top.min(lines.len().saturating_sub(height));
+    lines.into_iter().skip(plan.top).take(height).collect()
 }
 
 /// The Helper tab: the full view of the helper opened in the pane, its

@@ -1,4 +1,4 @@
-//! Approval prompts and the "Plan ready" dialog.
+//! Approval prompts (plan mode's "Plan ready" question: `plan.rs`).
 
 use super::*;
 
@@ -428,96 +428,6 @@ fn escalation_parks_the_resume_picker_and_restores_it() {
     assert!(matches!(app.modal, Some(Modal::Resume(_))));
 }
 
-/// A turn that ends in plan mode with an answer opens "Plan ready":
-/// 1 proceeds in accept-edits mode, 3 in manual mode, Esc (or 2) keeps
-/// planning; nothing opens outside plan mode or without an answer.
-#[test]
-fn plan_ready_dialog() {
-    let mut app = App::new(StatusInfo::default());
-    app.status.apply(StatusUpdate::Mode {
-        mode: PermissionMode::Plan,
-        paused: false,
-        denials: crate::approval::desk::Denials {
-            consecutive: 0,
-            consecutive_limit: 3,
-            total: 0,
-            total_limit: 20,
-        },
-    });
-    submit(&mut app, "plan the refactor");
-    app.update(answered("1. Split the module\n2. Move the tests"));
-    assert_eq!(app.modal, Some(Modal::PlanReady(PlanDialog::default())));
-    app.quiet_past_arming();
-    // A held key does not choose.
-    let mut held = KeyEvent::from(KeyCode::Char('1'));
-    held.kind = KeyEventKind::Repeat;
-    assert!(app.update(Msg::Key(held)).is_empty());
-    assert!(app.modal.is_some());
-    assert_eq!(
-        app.update(key(KeyCode::Char('1'))),
-        vec![
-            Effect::SetMode(PermissionMode::AcceptEdits),
-            Effect::StartTurn(PROCEED_PROMPT.into())
-        ]
-    );
-    assert_eq!(app.modal, None);
-    assert!(app.is_running());
-
-    // Esc keeps planning: no effect, the mode stays.
-    app.update(answered("revised plan"));
-    assert!(matches!(app.modal, Some(Modal::PlanReady(_))));
-    app.quiet_past_arming();
-    assert!(app.update(key(KeyCode::Esc)).is_empty());
-    assert_eq!(app.modal, None);
-    assert!(!app.is_running());
-
-    // Down to row 3, Enter: proceed in manual mode.
-    submit(&mut app, "again");
-    app.update(answered("plan"));
-    app.quiet_past_arming();
-    app.update(key(KeyCode::Down));
-    app.update(key(KeyCode::Down));
-    assert_eq!(
-        app.modal,
-        Some(Modal::PlanReady(PlanDialog {
-            cursor: 2,
-            moved: true,
-            enter_unmoved: false
-        }))
-    );
-    assert_eq!(
-        app.update(key(KeyCode::Enter)),
-        vec![
-            Effect::SetMode(PermissionMode::Manual),
-            Effect::StartTurn(PROCEED_PROMPT.into())
-        ]
-    );
-
-    // Row 2 keeps planning too.
-    app.update(answered("plan"));
-    app.quiet_past_arming();
-    assert!(app.update(key(KeyCode::Char('2'))).is_empty());
-    assert_eq!(app.modal, None);
-
-    // An empty answer, or another mode, opens nothing.
-    submit(&mut app, "x");
-    app.update(answered("  "));
-    assert_eq!(app.modal, None);
-    app.status.apply(StatusUpdate::Mode {
-        mode: PermissionMode::AcceptEdits,
-        paused: false,
-        denials: crate::approval::desk::Denials {
-            consecutive: 0,
-            consecutive_limit: 3,
-            total: 0,
-            total_limit: 20,
-        },
-    });
-    submit(&mut app, "y");
-    app.update(answered("done"));
-    assert_eq!(app.modal, None);
-}
-
 /// The dialog says when the arguments are abbreviated and Ctrl+O shows
 /// the end that the preview cut, reachable with PgDn/End on an ordinary
 /// 80x24 terminal, so the tail of an oversized command can be read before
@@ -705,41 +615,6 @@ fn each_dialog_is_armed_on_its_own_and_enter_needs_a_chosen_row() {
             EscalationId(2),
             EscalationAnswer::AllowOnce
         )]
-    );
-}
-
-/// "Plan ready" opens by itself at a turn's end: the same arming, and
-/// Enter needs a chosen row.
-#[test]
-fn plan_ready_is_armed_and_enter_needs_a_chosen_row() {
-    let mut app = App::new(StatusInfo::default());
-    app.status.apply(StatusUpdate::Mode {
-        mode: PermissionMode::Plan,
-        paused: false,
-        denials: crate::approval::desk::Denials {
-            consecutive: 0,
-            consecutive_limit: 3,
-            total: 0,
-            total_limit: 20,
-        },
-    });
-    submit(&mut app, "plan it");
-    let t0 = Instant::now();
-    app.update_at(answered("1. do it"), t0);
-    assert!(matches!(app.modal, Some(Modal::PlanReady(_))));
-    assert!(
-        app.update_at(key(KeyCode::Char('1')), t0 + Duration::from_millis(50))
-            .is_empty()
-    );
-    let armed = t0 + Duration::from_millis(50) + ARM_AFTER;
-    assert!(app.update_at(key(KeyCode::Enter), armed).is_empty());
-    assert!(matches!(app.modal, Some(Modal::PlanReady(d)) if d.enter_unmoved));
-    assert_eq!(
-        app.update_at(key(KeyCode::Char('1')), armed),
-        vec![
-            Effect::SetMode(PermissionMode::AcceptEdits),
-            Effect::StartTurn(PROCEED_PROMPT.into())
-        ]
     );
 }
 

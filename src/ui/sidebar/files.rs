@@ -669,8 +669,13 @@ impl App {
 
     /// The conversation this client shows is `session` now: another one
     /// than the tabs were opened in closes them; the same one again (a
-    /// reattach, a reseat) reads each again.
-    pub(in crate::ui) fn files_follow_session(&mut self, session: &str, fx: &mut Vec<Effect>) {
+    /// reattach, a reseat) reads each again. Answers whether it was
+    /// another one.
+    pub(in crate::ui) fn files_follow_session(
+        &mut self,
+        session: &str,
+        fx: &mut Vec<Effect>,
+    ) -> bool {
         let files = &mut self.sidebar.files;
         let changed = files.session.as_deref().is_some_and(|old| old != session);
         files.session = Some(session.to_string());
@@ -682,17 +687,20 @@ impl App {
                 self.reload_file(id, fx);
             }
         }
+        changed
     }
 
     /// The agent this client works with is `agent` now: another one than
-    /// the tabs were opened with closes them.
-    pub(in crate::ui) fn files_follow_agent(&mut self, agent: Option<&str>) {
+    /// the tabs were opened with closes them. Answers whether it was
+    /// another one.
+    pub(in crate::ui) fn files_follow_agent(&mut self, agent: Option<&str>) -> bool {
         let files = &mut self.sidebar.files;
         let changed = files.agent.as_deref().is_some_and(|old| Some(old) != agent);
         files.agent = agent.map(str::to_string);
         if changed {
             self.close_files();
         }
+        changed
     }
 
     /// Close every file tab.

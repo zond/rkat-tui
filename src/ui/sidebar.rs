@@ -61,6 +61,9 @@ pub enum PaneTab {
     Helper,
     /// The files this conversation's file tools read or wrote.
     Files,
+    /// The plan of the last turn that ended in plan mode, while there is
+    /// one ([`super::plan`]).
+    Plan,
     /// The open file of this id ([`files::FileTab`]).
     File(u64),
 }
@@ -77,6 +80,7 @@ impl PaneTab {
             Self::Status => "Status",
             Self::Helper => "Helper",
             Self::Files => "Files",
+            Self::Plan => "Plan",
             Self::File(_) => "File",
         }
     }
@@ -175,6 +179,8 @@ pub(super) struct Sidebar {
     pub(super) frame: Option<PaneFrame>,
     /// The open file tabs and the Files tab ([`files`]).
     pub(super) files: files::Files,
+    /// The Plan tab, while there is a plan ([`super::plan`]).
+    pub(super) plan: Option<super::plan::PlanTab>,
 }
 
 impl Default for Sidebar {
@@ -191,6 +197,7 @@ impl Default for Sidebar {
             screen: 0,
             frame: None,
             files: files::Files::default(),
+            plan: None,
         }
     }
 }
@@ -248,12 +255,13 @@ impl App {
         self.sidebar.tab
     }
 
-    /// The pane's tabs in the tab bar's order: the fixed ones, then one
-    /// per open file, the oldest first.
+    /// The pane's tabs in the tab bar's order: the fixed ones, the plan
+    /// while there is one, then one per open file, the oldest first.
     #[must_use]
     pub fn pane_tabs(&self) -> Vec<PaneTab> {
         PaneTab::FIXED
             .into_iter()
+            .chain(self.sidebar.plan.as_ref().map(|_| PaneTab::Plan))
             .chain(
                 self.sidebar
                     .files
@@ -483,6 +491,17 @@ impl App {
                     PaneScroll::Top => 0,
                     PaneScroll::Bottom => usize::MAX,
                 };
+            }
+            PaneTab::Plan => {
+                if let Some(plan) = sidebar.plan.as_mut() {
+                    let top = &mut plan.top;
+                    *top = match scroll {
+                        PaneScroll::Up(n) => top.saturating_sub(n),
+                        PaneScroll::Down(n) => top.saturating_add(n),
+                        PaneScroll::Top => 0,
+                        PaneScroll::Bottom => usize::MAX,
+                    };
+                }
             }
             PaneTab::File(id) => {
                 if let Some(tab) = sidebar.files.tab_mut(id) {

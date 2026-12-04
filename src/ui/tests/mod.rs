@@ -17,6 +17,7 @@ mod helpers;
 mod keys;
 mod mouse;
 mod permissions;
+mod plan;
 mod previews;
 mod rehome;
 mod runs;

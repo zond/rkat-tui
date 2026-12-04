@@ -581,14 +581,6 @@ impl App {
                     self.leave(Some(departure), fx);
                 }
             },
-            Some(Modal::PlanReady(dialog)) => match dialog.key(key) {
-                ModalKey::Stay => {}
-                ModalKey::Close => self.modal = None,
-                ModalKey::Choose(choice) => {
-                    self.modal = None;
-                    self.plan_chosen(choice, now, fx);
-                }
-            },
             Some(Modal::Help(dialog)) => match dialog.key(key) {
                 ModalKey::Stay | ModalKey::Choose(()) => {}
                 ModalKey::Close => self.modal = None,

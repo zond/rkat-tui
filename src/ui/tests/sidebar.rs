@@ -692,3 +692,122 @@ fn tab_and_ctrl_x_with_the_focus_in_the_pane() {
     assert!(!app.sidebar_focused());
     assert!(app.chord_pending(now));
 }
+
+fn plan_mode() -> Msg {
+    Msg::Status(StatusUpdate::Mode {
+        mode: PermissionMode::Plan,
+        paused: false,
+        denials: crate::approval::desk::Denials {
+            consecutive: 0,
+            consecutive_limit: 3,
+            total: 0,
+            total_limit: 20,
+        },
+    })
+}
+
+/// A turn of `app`'s in plan mode that ends with `plan`.
+fn plan_turn(app: &mut App, plan: &str) {
+    submit(app, "plan it");
+    app.update(answered(plan));
+}
+
+/// With the pane showing, a plan opens in its Plan tab, after the fixed
+/// tabs, rendered as Markdown and without the focus; it stays once the
+/// question is answered, a newer plan replaces it, it scrolls with the
+/// pane's keys, and a switch of conversation or agent closes it.
+#[test]
+fn a_plan_opens_in_the_pane_s_plan_tab_without_the_focus() {
+    let mut app = pane_app();
+    app.update(Msg::Status(StatusUpdate::Session("s1".into())));
+    app.update(Msg::Status(StatusUpdate::Agent(Some("main-a".into()))));
+    app.update(plan_mode());
+    let long = (1..=40)
+        .map(|n| format!("{n}. **Step** number {n}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    plan_turn(&mut app, &format!("# The plan\n\n{long}"));
+    assert_eq!(app.sidebar_tab(), PaneTab::Plan);
+    assert!(
+        !app.sidebar_focused(),
+        "the focus stays in the conversation"
+    );
+    assert_eq!(
+        app.pane_tabs()[..4],
+        [
+            PaneTab::Status,
+            PaneTab::Helper,
+            PaneTab::Files,
+            PaneTab::Plan
+        ]
+    );
+    let buffer = draw(&mut app, 120, 24);
+    let bar = cells(&buffer, 0, PANE_X, 120);
+    assert!(bar.ends_with("Files   Plan"), "{bar}");
+    let pane = column_rows(&buffer, PANE_X, 120).join("\n");
+    assert!(pane.contains("The plan"), "{pane}");
+    assert!(!pane.contains("# The plan"), "rendered, not raw: {pane}");
+    assert!(!pane.contains("**Step**"), "rendered, not raw: {pane}");
+    assert!(pane.contains("Step number 1"), "{pane}");
+    // Answered (keep planning): the tab stays.
+    app.quiet_past_arming();
+    app.update(key(KeyCode::Esc));
+    assert!(app.plan_question().is_none());
+    assert_eq!(app.sidebar_tab(), PaneTab::Plan);
+    // It scrolls with the pane's keys.
+    app.update(alt('o'));
+    app.update(key(KeyCode::End));
+    let buffer = draw(&mut app, 120, 24);
+    let pane = column_rows(&buffer, PANE_X, 120).join("\n");
+    assert!(pane.contains("Step number 40"), "{pane}");
+    assert!(!pane.contains("The plan"), "{pane}");
+    app.update(key(KeyCode::Esc));
+    // A newer plan replaces it, from its top.
+    plan_turn(&mut app, "1. A shorter plan");
+    assert_eq!(app.plan_tab_text(), Some("1. A shorter plan"));
+    assert_eq!(
+        app.pane_tabs()
+            .iter()
+            .filter(|t| **t == PaneTab::Plan)
+            .count(),
+        1
+    );
+    let buffer = draw(&mut app, 120, 24);
+    assert!(
+        column_rows(&buffer, PANE_X, 120)
+            .join("\n")
+            .contains("A shorter plan")
+    );
+    // The same conversation again keeps it; another closes it.
+    app.update(Msg::Status(StatusUpdate::Session("s1".into())));
+    assert_eq!(app.sidebar_tab(), PaneTab::Plan);
+    app.update(Msg::Status(StatusUpdate::Session("s2".into())));
+    assert_eq!(app.plan_tab_text(), None);
+    assert_eq!(app.sidebar_tab(), PaneTab::Status);
+    assert!(!app.pane_tabs().contains(&PaneTab::Plan));
+    // So does another agent.
+    app.update(plan_mode());
+    plan_turn(&mut app, "1. Again");
+    assert_eq!(app.sidebar_tab(), PaneTab::Plan);
+    app.update(Msg::Status(StatusUpdate::Agent(Some("main-b".into()))));
+    assert_eq!(app.plan_tab_text(), None);
+    assert_eq!(app.sidebar_tab(), PaneTab::Status);
+}
+
+/// With the pane off, or on a terminal too narrow for it, no Plan tab
+/// opens: the plan is in the transcript.
+#[test]
+fn no_plan_tab_opens_while_the_pane_does_not_show() {
+    let mut app = App::new(StatusInfo::default());
+    draw(&mut app, 120, 24);
+    app.update(plan_mode());
+    plan_turn(&mut app, "1. Do it");
+    assert!(app.plan_question().is_some());
+    assert_eq!(app.plan_tab_text(), None);
+    let mut app = App::new(StatusInfo::default()).with_sidebar(true);
+    draw(&mut app, 90, 24);
+    app.update(plan_mode());
+    plan_turn(&mut app, "1. Do it");
+    assert_eq!(app.plan_tab_text(), None);
+    assert!(!app.pane_tabs().contains(&PaneTab::Plan));
+}

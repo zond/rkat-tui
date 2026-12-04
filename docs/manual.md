@@ -730,7 +730,7 @@ pause.
 |---|---|---|---|
 | `default` (shown as `manual`) | asks you | asks you | read-only commands run, others ask |
 | `accept-edits` | allowed | asks you | as manual |
-| `plan` | denied | denied | only commands tier 1 itself finds read-only (not an allow rule's) |
+| `plan` | denied | the read-only review | commands tier 1 itself finds read-only run, others (an allow rule's too) go to the read-only review |
 | `auto` (the default) | allowed | the classifier | read-only commands run, others go to the classifier |
 
 In every mode deny rules and sealed paths deny, tier-1 reads run, and a
@@ -747,9 +747,47 @@ pause; entering it resets the counters.
 | `/auto` | The mode and the counters |
 
 **Plan mode** is read-only: the agent is told to research and present a
-plan. When a turn ends in plan mode with an answer, "Plan ready" offers
-to proceed (switching to accept edits), keep planning, or proceed in
-manual mode.
+plan. Writes and edits (protected ones included) and note changes are
+refused at once. What the fixed policy cannot prove read-only (a
+pipeline such as `cd src && grep … | head`, `sed -n`, `awk`, `jq`, a path
+outside the project, an MCP tool, `web_fetch`) is not refused outright:
+the classifier's model is asked plan mode's own question, whether the
+call only reads, changing nothing on this machine or anywhere else (no
+file, no process left running, no state on a remote service). It is
+shown the call and the script it runs, not your messages: what you asked
+for plays no part. A read-only verdict runs the call; any other refuses
+it with the review's reason, and the agent is told that a change needs
+you to leave plan mode. A GET or a search counts as a read; a redirect
+into a file, `tee`, an in-place edit, an install, a build or test that
+writes artefacts, and a git command that moves a ref or touches the index
+or the worktree do not; when unsure, it refuses. A call the review
+allowed runs again without another review in the same conversation (auto
+mode's allows and plan mode's are kept apart: neither says anything of
+the other's question). With no verdict (no classifier model, a failed or
+cut-off review, a call too large to review) you are asked, the dialog
+saying plan mode could not verify the call only reads; in a turn nobody
+attends it is refused. These reviews are counted on their own in `/auto
+stats` (`plan mode's read-only reviews`; what they cost is added to the
+classifier's) and never pause auto mode. An MCP server's `readOnlyHint` is not used:
+the engine does not pass a tool's annotations on, and treats them as
+untrusted.
+
+When a turn ends in plan mode with an answer, a "Plan ready" question
+shows directly above the input, the plan still in view above it: 1 (or
+↑/↓ then Enter) proceeds, switching to accept edits and sending "Proceed
+with the plan"; 2 or Esc keeps planning; 3 proceeds in manual mode. Its
+keys act while the input is empty; the transcript scrolls as always
+(PgUp/PgDn, Shift+↑/↓, the wheel). Typing (or pasting) answers in words
+instead: the question goes, as "keep planning", and the text stays in
+the input to send. As with a dialog that opens by itself, it takes its
+keys only once you have been quiet a moment (a digit typed sooner is
+typed). An approval dialog takes the keys over it and leaves it as it
+was. It goes when a turn starts, when another mode is set (here or by
+another client), and on a switch of conversation or agent or a
+reattach. With the side pane showing, the plan also opens in the
+pane's Plan tab, rendered as in the transcript, without taking the
+focus; the tab stays while the agent carries the plan out, a newer plan
+replaces it, and a switch of conversation or agent closes it.
 
 The mode is saved as `[auto] mode` in the workspace's `tui.toml` (with
 `--user`, your own). `--no-auto` starts one run in manual mode, `--set
@@ -934,7 +972,8 @@ remains, so run unconfined only inside a sandbox of your own.
   file, manual or accept-edits mode, paused auto mode, an action too
   large to review, a failed review) is denied, the agent is told it needs
   you, and the next TUI to attach shows it ([Several
-  agents](#several-agents)). Plan mode stays plan mode. A turn you
+  agents](#several-agents)). Plan mode stays plan mode: its read-only
+  review still judges, and what it cannot verify is refused. A turn you
   started stays reviewed as usual after you detach.
 - **The audit log** records every approval decision and who made it,
   and every change of mode, rules and trust
@@ -952,7 +991,8 @@ Each limit is deliberate; *to tighten* says what a cautious user can do.
   In the project and directories you named, reads are allowed and edits
   follow the permission mode. Anything else outside the project is
   reviewed (classifier in auto mode, you in manual and accept-edits,
-  refused in plan mode). Refused outright: the workspace's state
+  plan mode's read-only review in plan mode, which refuses any write).
+  Refused outright: the workspace's state
   directory, the attach token's directory (never read) and the sealed
   paths (`~/.rkat/tui`, the project's `.rkat/` and `.git/`, never
   written). *To tighten:* deny per file tool; a rule's subject is the
@@ -1627,7 +1667,8 @@ Every call is reviewed, never allowed as read-only, because the URL
 itself can carry data out: auto mode's classifier judges it (with the
 project's own hosts and your `auto.trusted_hosts` in front of it, as for
 a shell command naming a host), manual and accept-edits mode ask (the
-dialog and the transcript line show the URL), plan mode denies it. A
+dialog and the transcript line show the URL), plan mode's read-only
+review judges it (a GET only reads, so it usually runs). A
 rule names it by its URL: `allow = [{ tool = "web_fetch", arg =
 "https://docs.rs/*" }]` (a deny rule likewise).
 
@@ -2540,6 +2581,14 @@ Its tabs are read-only:
   marked `✎` (read from the transcript, so it is the same after
   `/resume` and a reattach). Up/Down choose one, Enter or a click opens
   it.
+- **Plan**: the plan of the last turn that ended in [plan
+  mode](#permission-modes) with an answer, rendered as in the
+  transcript. It opens by itself when the plan arrives (the "Plan ready"
+  question asks under the conversation), without taking the focus, and
+  stays after you answer so you can read the plan while the agent
+  carries it out; a newer plan replaces it, and `/new`, `/resume` and
+  switching agents close it. With the pane off or too narrow nothing
+  opens: the plan is in the transcript.
 - **One tab per open file** (at most 8; opening a ninth closes the
   oldest), opened by `/open <path>[:line]`, by the Files tab, by a click
   on a path in the transcript (the path of a file tool's line, a

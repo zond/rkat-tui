@@ -4,8 +4,9 @@
 //! order): [`PermissionMode::Manual`] (Claude Code's `default`) asks the user
 //! for every action above Tier 1, [`PermissionMode::AcceptEdits`] also
 //! allows in-project edits without asking, [`PermissionMode::Plan`] is
-//! read-only (writes and non-read-only commands are denied with a tool error
-//! that asks for a plan), and [`PermissionMode::Auto`] lets the classifier
+//! read-only (writes, and calls its read-only review finds would change
+//! something, are denied with a tool error that asks for a plan), and
+//! [`PermissionMode::Auto`] lets the classifier
 //! review Tier-3 actions. Deny rules, sealed paths and protected-path
 //! questions apply in every mode; the mode is engine-wide, so helpers act
 //! under it too.
@@ -28,8 +29,9 @@ pub enum PermissionMode {
     /// [`Self::Manual`].
     #[serde(rename = "accept-edits", alias = "acceptEdits")]
     AcceptEdits,
-    /// Read-only: writes, edits and commands that are not read-only are
-    /// denied, so the model researches and presents a plan.
+    /// Read-only: writes and edits are denied, and what the policy cannot
+    /// prove read-only is reviewed for whether it only reads, so the model
+    /// researches and presents a plan.
     #[serde(rename = "plan")]
     Plan,
     /// The classifier reviews Tier-3 actions (the default).
@@ -101,10 +103,13 @@ pub(crate) const PLAN_ON_NOTE: &str = "\
 # Plan mode is on
 
 The user switched to plan mode: research and plan, do not change anything. \
-Use read-only tools only; file writes, edits and commands that are not \
-read-only are refused while plan mode is on. When you know enough, present a \
-concise, numbered plan of the changes you would make and stop: the user \
-approves it before anything is changed.";
+File writes and edits are refused while plan mode is on. Commands and tools \
+that only read are allowed: one the approval policy cannot tell is read-only \
+(a pipeline, sed -n, awk, jq, an MCP tool, a web fetch or search) is reviewed \
+first, and refused when it would change something (a file, a process left \
+running, state on a remote service). When you know enough, present a concise, \
+numbered plan of the changes you would make and stop: the user approves it \
+before anything is changed.";
 
 /// The system context added when plan mode ends.
 pub(crate) const PLAN_OFF_NOTE: &str = "\

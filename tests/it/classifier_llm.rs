@@ -19,10 +19,12 @@ use meerkat_llm_core::LlmClient;
 use rkat_tui::approval::ApprovalEvent;
 use rkat_tui::approval::classifier::{
     ActionClassifier, CUT_OFF_RETRY_MAX_TOKENS, ClassifierError, ClassifierInput,
-    ClassifierVerdict, Environment, LlmClassifier, STAGE1_ALLOW_REASON, low_reasoning_params,
+    ClassifierVerdict, Environment, LlmClassifier, ReadOnlyVerdict, STAGE1_ALLOW_REASON,
+    low_reasoning_params,
 };
 use rkat_tui::approval::prompts::{
-    STAGE2_TOOLS_INSTRUCTIONS, TOOL_BUDGET_EXHAUSTED, UNTRUSTED_TOOL_RESULT_PREFIX,
+    PLAN_REVIEW_MAX_TOKENS, PLAN_REVIEW_SYSTEM, STAGE2_TOOLS_INSTRUCTIONS, TOOL_BUDGET_EXHAUSTED,
+    UNTRUSTED_TOOL_RESULT_PREFIX,
 };
 use rkat_tui::approval::transcript::ApprovalTranscript;
 use rkat_tui::paths::ProjectRoot;
@@ -337,6 +339,102 @@ async fn usage_of_every_call_is_reported() {
         assert_eq!(model, "claude-sonnet-4-6");
         assert_eq!((usage.input_tokens, usage.output_tokens), (10, 5));
     }
+}
+
+// ---------------------------------------------------------------------------
+// Plan mode's read-only review.
+// ---------------------------------------------------------------------------
+
+/// Plan mode's question is one tool-less call with its own prompt: the
+/// call under review, never the user's words or the agent's prose; its
+/// first line is the verdict, and its usage is reported as every
+/// classifier call's is.
+#[tokio::test]
+async fn the_read_only_review_is_one_call_with_its_own_prompt() {
+    let client = ScriptedLlmClient::new(vec![Step::Text("READ-ONLY: it only runs the tests")]);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let fx = Fixture::new();
+    let verdict = classifier(&client)
+        .with_usage_events(tx)
+        .review_read_only(fx.input())
+        .await
+        .unwrap();
+    assert_eq!(
+        verdict,
+        ReadOnlyVerdict::ReadOnly {
+            reason: "it only runs the tests".into()
+        }
+    );
+    let requests = client.recorded();
+    assert_eq!(requests.len(), 1);
+    let request = &requests[0];
+    assert_eq!(request.max_tokens, PLAN_REVIEW_MAX_TOKENS);
+    assert!(request.tools.is_empty());
+    assert_eq!(request.system(), PLAN_REVIEW_SYSTEM);
+    let user = request.user();
+    assert!(user.contains("cargo test --workspace"), "{user}");
+    for absent in ["USER-ASK", "PRIOR-CALL", "ASSISTANT-PROSE", "TOOL-OUTPUT"] {
+        assert!(!user.contains(absent), "{absent}: {user}");
+    }
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ApprovalEvent::ClassifierUsage { session_id, .. }) if session_id == fx.session
+    ));
+
+    let client = ScriptedLlmClient::new(vec![Step::Text("CHANGES: cargo test writes target/")]);
+    assert_eq!(
+        classifier(&client)
+            .review_read_only(fx.input())
+            .await
+            .unwrap(),
+        ReadOnlyVerdict::Changes {
+            reason: "cargo test writes target/".into()
+        }
+    );
+}
+
+/// A cut-off answer is asked for once more with room; an answer with no
+/// verdict, a provider failure and a hang are no verdict (plan mode asks
+/// the user), never a read-only one.
+#[tokio::test]
+async fn the_read_only_review_retries_a_cut_off_answer_and_never_guesses() {
+    let fx = Fixture::new();
+    let client = ScriptedLlmClient::new(vec![Step::CutOff(""), Step::Text("CHANGES: it writes")]);
+    assert!(matches!(
+        classifier(&client).review_read_only(fx.input()).await,
+        Ok(ReadOnlyVerdict::Changes { .. })
+    ));
+    assert_eq!(
+        client
+            .recorded()
+            .iter()
+            .map(|r| r.max_tokens)
+            .collect::<Vec<_>>(),
+        [PLAN_REVIEW_MAX_TOKENS, CUT_OFF_RETRY_MAX_TOKENS]
+    );
+    let client = ScriptedLlmClient::new(vec![Step::CutOff("Hmm"), Step::CutOff("Hmm, it")]);
+    assert_eq!(
+        classifier(&client).review_read_only(fx.input()).await,
+        Err(ClassifierError::Unclear { cut_off: true })
+    );
+    let client = ScriptedLlmClient::new(vec![Step::Text("It probably only reads.")]);
+    assert_eq!(
+        classifier(&client).review_read_only(fx.input()).await,
+        Err(ClassifierError::Unclear { cut_off: false })
+    );
+    let client = ScriptedLlmClient::new(vec![Step::StreamError]);
+    assert!(matches!(
+        classifier(&client).review_read_only(fx.input()).await,
+        Err(ClassifierError::Provider(_))
+    ));
+    let client = ScriptedLlmClient::new(vec![Step::Hang]);
+    assert_eq!(
+        classifier(&client)
+            .with_stage_timeout(Duration::from_millis(50))
+            .review_read_only(fx.input())
+            .await,
+        Err(ClassifierError::Timeout)
+    );
 }
 
 // ---------------------------------------------------------------------------

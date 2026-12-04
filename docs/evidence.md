@@ -26,7 +26,8 @@ the `##` section named after it):
 - **Approval:** "Phase 2 (approval gate)"; "Approval, security and helpers:
   first review fixes"; "Shell lexer and project-input trust defects"; "The
   approval prompt, deny comments and the `?` panel"; "Permission modes on
-  Shift+Tab"; "P3: approvals on the daemon side"; "The approval engine after
+  Shift+Tab"; "Plan mode's read-only review, and "Plan ready" above the
+  input"; "P3: approvals on the daemon side"; "The approval engine after
   the senior review".
 - **Confinement:** "Phase 3 (confinement + custody)"; "Confinement refusal,
   sandbox grants, config dir and env-only endpoint keys"; "Sealing, the fork
@@ -6158,3 +6159,131 @@ Tests: `ui::tests::previews::*`, `ui::highlight::tests::*`,
 `tool_costs::an_agent_s_request_carries_every_tool_definition`,
 `semantic_recall::every_offered_builtin_is_classified_and_memory_search_is_tier_one`
 (`show_file` is tier 1).
+
+## Plan mode's read-only review, and "Plan ready" above the input (owner, 2026-12-04)
+
+**Why.** Plan mode denied everything the fixed read-only allowlist could
+not prove (`cd x && grep …`, `sed -n`, `awk`, `jq`, a path outside the
+project, `$VAR`, an MCP web search, `web_fetch`), which made planning
+hard. The owner's design: review instead of deny, with plan mode's own
+question.
+
+**The route** (`approval::engine::plan_route`): deny rules, sealed paths
+and unavailable tools decide first as before; a file or note write, and
+any call the policy tiers `InProjectEdit` or `AskUser` (a protected
+write is a write: kept denied, no review, no question), is denied as
+`DenyReason::PlanMode`; a shell command at tier 1 without an allow rule,
+and anything else at tier 1, runs; the rest (a shell command at tier 3
+or under an allow rule, an MCP tool, `web_fetch`, a read outside the
+project, any other tier-3 call) is `Outcome::PlanReview`. The
+wired-agent message question (`Asking::PlanWired`) is unchanged. An
+approval once from `/permissions` still applies only to what plan mode
+lets run unreviewed (`plan_forbids` is now "not `PlanRoute::Runs`").
+
+**The question** (`ActionClassifier::review_read_only`, default
+`Unavailable`; `prompts::PLAN_REVIEW_SYSTEM`, `render_plan_review`,
+`plan_review_verdict`): one tool-less call through `call_answer`, so a
+cut-off answer is asked once more with `CUT_OFF_RETRY_MAX_TOKENS`,
+within the stage-2 time budget; 300 output tokens; first line
+`READ-ONLY: …` or `CHANGES: …`, anything else is
+`ClassifierError::Unclear`. It is shown the environment's root, working
+directory and OS, the action whole and the script it runs (the payload
+stage 2 gets), never the transcript, agent-written files or session
+facts: intent is irrelevant to "does it only read". The prompt counts
+network reads (a GET, a search) and output to stdout or `/dev/null` as
+read-only; redirects into files, `tee`, in-place flags, installs,
+builds and tests that write artefacts, git commands that move refs or
+touch the index or worktree, background processes, non-GET requests
+and a remote tool that creates or sends as changes; unsure is CHANGES.
+Read-only means changing nothing, not sending nothing: a GET can carry
+data out in its URL, which plan mode's question does not judge (auto
+mode's does).
+
+**The verdicts** (`ApprovalEngine::plan_review`): read-only runs the
+call at its tier, decider the classifier, reason
+`plan mode's read-only review: <reason>`; changes denies it as
+`DenyReason::PlanReview { reason }` (decider classifier, audit decider
+`classifier`), whose text starts "plan mode is on" (the transcript's
+few words stay "plan mode") and keeps the plan error's guidance that a
+change needs the user to leave plan mode. No verdict (no classifier,
+`Unavailable`, a provider failure, a timeout, a cut-off or unclear
+answer, an action over `MAX_REVIEWED_ACTION_BYTES`) asks the user
+through the usual machinery: `Ask` with `Asking::PlanReview { tier,
+reason }` ("plan mode could not verify that this call only reads …;
+allowing runs this one call"), unattended denied as `PlanMode` with the
+missed notice, without a broker denied as `PlanMode`. A queued question
+re-routed under plan mode asks again only when it is plan mode's own;
+another mode's queued question is denied as `PlanMode` when its turn
+comes, as the route did before the review existed.
+
+**Cache.** A second set per session, `plan_cache`, keyed as auto mode's
+(`Payload::cache_key`: tool, canonical arguments, build payload; a
+script is never cached). Kept apart because neither verdict answers the
+other's question: an auto-mode allow says nothing about read-only, a
+read-only verdict nothing about intent. Not cleared by the user's words
+(intent plays no part), cleared with auto mode's whenever a cached call
+may now do something else (`drop_cached_allows`). A call the review
+allowed does not itself drop the caches: by its verdict it changes
+nothing.
+
+**Counters and numbers.** Plan reviews never call `apply_classifier`,
+so auto mode's consecutive and total counters (and its pause) never
+move; a human's answer to a plan question is not `counted`. `/auto
+stats` gets `plan_reviews`, `plan_read_only`, `plan_changes` (and "no
+verdict" as the rest), not in `reviews` or the blocks; what they cost
+is added to the classifier's numbers, and each model call is a
+`ClassifierUsage` event as before (usage by conversation and price).
+
+**MCP annotations.** Not built. Meerkat 0.9.19's `ToolDef` carries no
+annotations, and `meerkat-core`'s `tool_execution_policy.rs` says an MCP
+server's `readOnlyHint` "remains untrusted and is never used to
+establish that authority"; nothing reachable from the gate holds it.
+
+**The permission corpus** has no place for plan mode's question: its
+`expect` is auto mode's allow or block, and `evaluate` sends every case
+through `classify`. A plan set would need its own label meaning and
+evaluation path through `/auto check`; covered instead by the scripted
+classifier in the engine's tests and the scripted LLM in
+`classifier_llm`.
+
+**"Plan ready" above the input** (`ui::plan`): no longer a `Modal`. A
+`PlanQuestion` on `App`, drawn by `render::draw_at` in a row of its own
+between the transcript and the input (none in a helper's view in
+place). Keys (`App::plan_key`, before `main_key`, after any modal): with
+the input empty ↑/↓, Enter after a move, 1-3; Esc whatever the input
+holds. Anything else goes on as usual, so the transcript scrolls
+(PgUp/PgDn, Shift+↑/↓, the wheel); a key or paste that changes the
+input's text dismisses it as "keep planning" (the owner's choice:
+answering in words). It arms as the self-opening dialogs do: before
+`ARM_AFTER` of quiet, Enter and the arrows are dropped and a digit
+types (a sentence typed as the plan arrives is never lost nor answers).
+Real dialogs take the keys first (they are `Modal`s) and leave it; a
+plan that arrives while one is open is offered anyway. It goes when a
+turn runs, when the mode is not plan (any client's switch, via
+`StatusUpdate::Mode`), on a session or agent change, and on
+`ResetTranscript` (switch, reattach).
+
+**The Plan tab** (`PaneTab::Plan`, `sidebar/draw.rs` `plan_tab`): while
+the pane shows, the turn's final answer (`TurnSummary::text`) opens
+there through `render_markdown_in`, the pane's current tab, without the
+focus (as `show_file`'s tabs); scrolled by the pane's keys; it stays
+after the answer, a newer plan replaces it from its top, and a session
+or agent change closes it (`files_follow_session` and
+`files_follow_agent` now say whether it changed).
+
+Tests: `approval::engine::tests::plan_mode_denies_writes_and_commands_with_the_plan_error`,
+`plan_mode_runs_what_its_review_finds_read_only`,
+`plan_reviews_never_pause_auto_mode`,
+`plan_mode_asks_when_its_review_gives_no_verdict`,
+`plan_mode_without_anyone_to_ask_denies_an_unverified_call`,
+`a_queued_auto_question_is_denied_by_plan_mode`,
+`a_helper_inherits_plan_mode`,
+`web_fetch_is_reviewed_in_auto_asked_in_manual_and_read_only_reviewed_in_plan`;
+`approval::prompts::tests::the_read_only_review_shows_the_action_and_script_but_no_intent`,
+`the_read_only_reviews_first_line_decides`;
+`approval::stats::tests::plan_reviews_are_counted_apart`;
+`approval::tests::every_denial_names_its_source`;
+`classifier_llm::the_read_only_review_is_one_call_with_its_own_prompt`,
+`classifier_llm::the_read_only_review_retries_a_cut_off_answer_and_never_guesses`;
+`ui::tests::plan::*`; `ui::tests::sidebar::a_plan_opens_in_the_pane_s_plan_tab_without_the_focus`,
+`no_plan_tab_opens_while_the_pane_does_not_show`.
