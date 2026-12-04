@@ -36,6 +36,7 @@ pub mod runtime;
 pub mod search;
 pub mod selection;
 mod shell;
+pub mod sidebar;
 pub mod skill_call;
 mod skills;
 pub mod theme;
@@ -435,6 +436,12 @@ pub enum Msg {
         key: String,
         value: Option<String>,
     },
+    /// Every write of the view setting `key` this client toggled (Alt+S,
+    /// Ctrl+T) is answered, the last one being the value it shows: its
+    /// pushes apply again.
+    ViewRecorded {
+        key: String,
+    },
     /// Open the resume picker with `(ref, label)` items.
     ShowResumePicker(Vec<(String, String)>),
     /// Open the model picker (answer to [`Effect::RequestModelPicker`]): one
@@ -831,6 +838,9 @@ pub enum Effect {
     /// Record the checklist panel's view (Ctrl+T) as `[ui] checklist` in
     /// the realm `tui.toml`.
     SetChecklistView(ChecklistView),
+    /// Record whether the side pane shows (Alt+S, `/sidebar`) as `[ui]
+    /// sidebar` in the realm `tui.toml`.
+    SetSidebar(bool),
     SetModel(String),
     /// `/auto model`: open the model picker for the classifier (answered
     /// with [`Msg::ShowClassifierPicker`]).
@@ -1504,6 +1514,15 @@ pub struct App {
     helpers_all: bool,
     /// The helper whose full view replaces the transcript, if one is open.
     helper_view: Option<OpenHelperView>,
+    /// The side pane right of the conversation ([`sidebar::Sidebar`]).
+    sidebar: sidebar::Sidebar,
+    /// Ctrl-C in a full view asked whether to stop its helper.
+    stop_asked: Option<helpers::StopAsk>,
+    /// The view settings (`ui.sidebar`, `ui.checklist`) this client
+    /// toggled whose writes the daemon has not all answered: the pushes of
+    /// them meanwhile are this client's own, older than what it shows, and
+    /// are not applied ([`Msg::ViewRecorded`]).
+    recording: Vec<String>,
     /// Ring the bell when a turn ends or an approval prompt opens while the
     /// terminal is unfocused (`[ui] bell`).
     bell: bool,
@@ -1593,6 +1612,9 @@ impl App {
             panel_rows: Vec::new(),
             helpers_all: false,
             helper_view: None,
+            sidebar: sidebar::Sidebar::default(),
+            stop_asked: None,
+            recording: Vec::new(),
             bell: true,
             focused: true,
             ring: false,
@@ -1750,6 +1772,11 @@ impl App {
                 .and_then(|value| toml::Value::String(value.to_string()).try_into().ok())
                 .unwrap_or_default()
         }
+        // A view this client toggled and is still recording: the push is
+        // of an older write of its own.
+        if self.recording.iter().any(|recording| recording == key) {
+            return;
+        }
         match key {
             "ui.bell" => self.bell = value != Some("false"),
             "ui.checklist" => self.checklist.view = read(value),
@@ -1758,7 +1785,16 @@ impl App {
                 self.theme.chosen = value.and_then(theme::ThemeName::parse);
                 self.sync_theme();
             }
+            "ui.sidebar" => self.show_sidebar(value == Some("true")),
             _ => {}
+        }
+    }
+
+    /// A view setting toggled here goes to the daemon: until every write
+    /// of it is answered ([`Msg::ViewRecorded`]) its pushes are ignored.
+    fn recording_view(&mut self, key: &str) {
+        if !self.recording.iter().any(|recording| recording == key) {
+            self.recording.push(key.to_string());
         }
     }
 
@@ -1786,6 +1822,7 @@ impl App {
     /// named once.
     fn toggle_checklist(&mut self, fx: &mut Vec<Effect>) {
         self.checklist.view = self.checklist.view.toggled();
+        self.recording_view("ui.checklist");
         fx.push(Effect::SetChecklistView(self.checklist.view));
         if let Some(why) = self.checklist.note.take() {
             self.transcript.push_notice(
@@ -2056,6 +2093,7 @@ impl App {
                 self.transcript.push_notice(level, text);
             }
             Msg::Setting { key, value } => self.apply_setting(&key, value.as_deref()),
+            Msg::ViewRecorded { key } => self.recording.retain(|recording| *recording != key),
             Msg::Status(update) => {
                 // Envelope sequence numbers restart with every session task.
                 if matches!(update, StatusUpdate::Session(_)) {
@@ -2145,6 +2183,7 @@ impl App {
                 self.clear_selection();
                 self.panel_selected = None;
                 self.helper_view = None;
+                self.sidebar.helper = None;
                 self.transcript.reset(blocks);
                 self.last_seq = 0;
                 // Keep placeholders for messages still in flight.
@@ -2242,6 +2281,10 @@ impl App {
             None
         };
         self.transcript.settle_helpers(now);
+        // A dialog takes the mouse: a drag of the pane's divider ends.
+        if self.modal.is_some() {
+            self.sidebar.dragging = false;
+        }
         self.settle_panel();
         self.status.helper_panel = !self.panel_rows.is_empty();
         self.follow_helper_picker();

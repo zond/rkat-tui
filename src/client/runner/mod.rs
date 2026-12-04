@@ -667,7 +667,22 @@ pub struct Runner {
     departing: depart::Departing,
     /// The `/mcp login` attempt this client waits for.
     mcp: mcp::McpLogins,
+    /// The view settings toggled here, written one at a time
+    /// ([`Runner::record_view`]).
+    views: ViewWrites,
 }
+
+/// The writes of toggled view settings (`ui.sidebar`, `ui.checklist`)
+/// still to make, one per key (the latest value), oldest first, and
+/// whether a task writes them now.
+#[derive(Debug, Default)]
+struct ViewQueue {
+    waiting: Vec<(&'static str, String, &'static str)>,
+    writing: bool,
+}
+
+/// [`ViewQueue`] shared with the task that writes it.
+type ViewWrites = Arc<parking_lot::Mutex<ViewQueue>>;
 
 /// What a background task says to the UI ([`Runner::say`]).
 #[derive(Clone)]
@@ -744,6 +759,7 @@ impl Runner {
             held: Some(Vec::new()),
             departing: depart::Departing::default(),
             mcp: mcp::McpLogins::default(),
+            views: ViewWrites::default(),
         }
     }
 
@@ -1297,6 +1313,7 @@ impl Runner {
             }
             Effect::SaveUnsent(held) => self.bench.hold_unsent(held),
             Effect::SetChecklistView(view) => self.set_checklist_view(view),
+            Effect::SetSidebar(on) => self.set_sidebar(on),
             Effect::Quit => {}
         }
     }

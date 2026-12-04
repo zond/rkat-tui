@@ -1243,11 +1243,12 @@ fn a_helper_full_view_renders_title_prose_reasoning_and_tools() {
     assert_eq!(rows[5], "  ○ [scout · opus] find *.rs ▸");
     // The transcript's own blocks are not drawn.
     assert!(rows.iter().all(|r| !r.contains("find it")), "{rows:?}");
+    // No input under the view: one row names the keys in its place.
     assert!(
-        rows[8].contains("Esc back · Ctrl-C stops a running helper"),
-        "{:?}",
-        rows[8]
+        rows[9].starts_with(" Esc/Enter back · Ctrl-C stops it · PgUp/PgDn scroll"),
+        "{rows:?}"
     );
+    assert!(rows.iter().all(|r| !r.starts_with("› ")), "{rows:?}");
 }
 
 #[test]

@@ -373,6 +373,9 @@ pub struct UiSection {
     /// See [`UiSettings::theme`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub theme: Option<ThemeName>,
+    /// See [`UiSettings::sidebar`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sidebar: Option<bool>,
 }
 
 /// `[ui]` settings after layering (deserialized as [`AutoSettings`] is).
@@ -395,6 +398,10 @@ pub struct UiSettings {
     /// 256 colours; [`ThemeName::effective`]).
     #[serde(default)]
     pub theme: Option<ThemeName>,
+    /// Whether the side pane shows right of the conversation (Alt+S and
+    /// `/sidebar` toggle it and record the choice; default off; hidden on
+    /// a terminal under 100 columns whatever it says).
+    pub sidebar: bool,
 }
 
 /// One `[[allow]]` / `[[deny]]` entry.

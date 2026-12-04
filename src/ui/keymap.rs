@@ -93,6 +93,10 @@ pub enum Action {
     HelperPrev,
     /// Move the helper panel selection down (Ctrl+Down; the newest first).
     HelperNext,
+    /// Alt+S: show or hide the side pane (`ui.sidebar`, as `/sidebar`).
+    ToggleSidebar,
+    /// Alt+O: move the focus between the conversation and the side pane.
+    SidebarFocus,
     Edit(EditAction),
     /// Unbound key.
     None,
@@ -135,6 +139,8 @@ pub fn map_key(key: &KeyEvent, input_empty: bool) -> Action {
         KeyCode::Char('d') if alt => Action::Edit(EditAction::KillWordForward),
         KeyCode::Char('y') if alt => Action::Edit(EditAction::YankPop),
         KeyCode::Char('p') if alt => Action::ModelPicker,
+        KeyCode::Char('s') if alt && !ctrl => Action::ToggleSidebar,
+        KeyCode::Char('o') if alt && !ctrl => Action::SidebarFocus,
         KeyCode::Char(_) if ctrl || alt => Action::None,
         KeyCode::Char(c) => Action::Edit(EditAction::Insert(c)),
         KeyCode::Esc => Action::Escape,
@@ -231,6 +237,19 @@ mod tests {
         assert_eq!(
             map_key(&k(KeyCode::Char('z'), KeyModifiers::CONTROL), false),
             Action::Suspend
+        );
+        assert_eq!(
+            map_key(&k(KeyCode::Char('s'), KeyModifiers::ALT), true),
+            Action::ToggleSidebar
+        );
+        assert_eq!(
+            map_key(&k(KeyCode::Char('o'), KeyModifiers::ALT), false),
+            Action::SidebarFocus
+        );
+        // Ctrl-S stays the stash, Ctrl-O the detail toggle.
+        assert_eq!(
+            map_key(&k(KeyCode::Char('o'), KeyModifiers::CONTROL), false),
+            Action::ToggleDetail
         );
         assert_eq!(
             map_key(&k(KeyCode::Char('g'), KeyModifiers::CONTROL), false),

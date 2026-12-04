@@ -107,7 +107,7 @@ fn typed_value(key: &str, layered: &Layered) -> Option<Value> {
         )),
         "helpers.max_depth" => int(u64::from(layered.helpers.max_depth)),
         "helpers.model" | "helpers.allow_models" | "helpers.deny_models" => {
-            use crate::config::helper_models::{HelperModels, ModelRule};
+            use crate::config::helper_models::HelperModels;
             let models = HelperModels::of(&layered.layers).unwrap();
             let list = |patterns: &[crate::config::helper_models::ModelPattern]| {
                 Some(Value::Array(
@@ -117,10 +117,11 @@ fn typed_value(key: &str, layered: &Layered) -> Option<Value> {
                         .collect(),
                 ))
             };
-            match (key, &models.rule) {
-                ("helpers.model", _) => models.default.map(Value::String),
-                ("helpers.allow_models", ModelRule::Allow(patterns))
-                | ("helpers.deny_models", ModelRule::Deny(patterns)) => list(patterns),
+            let rule = &models.rule;
+            match key {
+                "helpers.model" => models.default.map(Value::String),
+                "helpers.allow_models" if !rule.allow.is_empty() => list(&rule.allow),
+                "helpers.deny_models" if !rule.deny.is_empty() => list(&rule.deny),
                 _ => None,
             }
         }
@@ -161,6 +162,7 @@ fn typed_value(key: &str, layered: &Layered) -> Option<Value> {
             .ui
             .theme
             .map(|theme| Value::try_from(theme).unwrap()),
+        "ui.sidebar" => to(Value::Boolean(layered.ui.sidebar)),
         "mcp.oauth_servers" => {
             let names = mcp_oauth_servers_in_force(&layered.layers);
             (!names.is_empty())
@@ -393,9 +395,9 @@ fn values_are_parsed_checked_and_refused_with_what_the_key_takes() {
         find("helpers.deny_models").parse(r#"["claude-haiku-*", "gpt-5.5"]"#),
         Ok(list)
     );
-    let refused = find("helpers.allow_models").parse("a*b").unwrap_err();
+    let refused = find("helpers.allow_models").parse("a[b").unwrap_err();
     assert!(
-        refused.starts_with("helpers.allow_models") && refused.contains("`a*b`"),
+        refused.starts_with("helpers.allow_models") && refused.contains("`a[b`"),
         "{refused}"
     );
     assert_eq!(

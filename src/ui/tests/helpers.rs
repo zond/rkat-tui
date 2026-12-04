@@ -257,29 +257,193 @@ fn enter_with_an_empty_input_opens_the_full_view_without_submitting() {
     assert_eq!(app.helper_view(), Some(fork));
     // The inline header is not expanded by the view.
     assert!(!expanded(&app, fork));
-    // Another selection switches the view; Enter on the open one
-    // closes it.
+    // Another selection in the view switches it; Enter goes back.
     app.update(ctrl_key(KeyCode::Down));
+    assert_eq!(app.panel_selection(), Some(scout));
+    assert_eq!(app.helper_view(), Some(scout));
+    assert!(app.update(key(KeyCode::Enter)).is_empty());
+    assert_eq!(app.helper_view(), None);
+    assert_eq!(app.panel_selection(), Some(scout));
+    // Enter on the selection opens it again.
     app.update(key(KeyCode::Enter));
     assert_eq!(app.helper_view(), Some(scout));
-    app.update(key(KeyCode::Enter));
-    assert_eq!(app.helper_view(), None);
 }
 
 #[test]
 fn enter_with_text_submits_despite_a_selection() {
     let (mut app, _, fork) = helper_app();
     app.update(ctrl_key(KeyCode::Down));
-    app.update(key(KeyCode::Enter));
-    assert_eq!(app.helper_view(), Some(fork));
-    // The editor keeps working while the view is open.
     type_str(&mut app, "draft");
     let fx = app.update(key(KeyCode::Enter));
     assert_eq!(fx, vec![Effect::StartTurn("draft".into())]);
     assert!(app.input.is_empty());
-    // The view and the selection stay.
-    assert_eq!(app.helper_view(), Some(fork));
+    // No view opened; the selection stays.
+    assert_eq!(app.helper_view(), None);
     assert_eq!(app.panel_selection(), Some(fork));
+}
+
+/// The rows of the whole app drawn `width` columns wide (trailing blanks
+/// trimmed).
+fn rows_at(app: &mut App, width: u16, height: u16) -> Vec<String> {
+    let mut terminal =
+        ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
+    terminal
+        .draw(|f| render::draw_at(f, app, Instant::now()))
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    (0..height)
+        .map(|y| {
+            (0..width)
+                .map(|x| buffer[(x, y)].symbol())
+                .collect::<String>()
+                .trim_end()
+                .to_string()
+        })
+        .collect()
+}
+
+/// A helper's full view in place of the transcript has no input: no
+/// prompt row is drawn, one row says the keys (and that a draft waits);
+/// typed keys, editing keys and a paste change nothing; Esc or Enter go
+/// back to the draft as it was, its cursor where it was. Opened from
+/// `/helpers` with a draft in the input, as the panel's Enter cannot.
+#[test]
+fn a_helper_s_full_view_has_no_input_and_keeps_the_draft() {
+    let (mut app, _, fork) = helper_app();
+    type_str(&mut app, "hello world");
+    for _ in 0..3 {
+        app.update(key(KeyCode::Left));
+    }
+    let cursor = app.input.cursor();
+    let open = |app: &mut App| {
+        app.helpers_command(HelpersCommand::Pick);
+        app.quiet_past_arming();
+        // fork-1 is the newest live helper, the picker's second row.
+        app.update(key(KeyCode::Down));
+        app.update(key(KeyCode::Enter));
+    };
+    open(&mut app);
+    assert!(app.modal.is_none(), "{:?}", app.modal);
+    assert_eq!(app.helper_view(), Some(fork));
+    let rows = rows_at(&mut app, 80, 16);
+    assert!(
+        rows.iter()
+            .all(|r| !r.contains("hello world") && !r.starts_with("› ")),
+        "{rows:#?}"
+    );
+    let hint = rows
+        .iter()
+        .position(|r| r.contains("Esc/Enter back · Ctrl-C stops it · your draft is kept"))
+        .unwrap_or_else(|| panic!("no hint row: {rows:#?}"));
+    // The panel stays under the hint.
+    let below = rows[hint + 1..].join("\n");
+    assert!(
+        below.contains("[scout") && below.contains("[fork-1"),
+        "{rows:#?}"
+    );
+    // Nothing reaches the input.
+    for msg in [
+        key(KeyCode::Char('x')),
+        key(KeyCode::Backspace),
+        key(KeyCode::Delete),
+        key(KeyCode::Left),
+        key(KeyCode::Home),
+        ctrl('u'),
+        ctrl('w'),
+        ctrl('k'),
+        ctrl('y'),
+        ctrl('s'),
+        ctrl('_'),
+        ctrl('j'),
+        Msg::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT)),
+        Msg::Paste("pasted".into()),
+    ] {
+        let what = format!("{msg:?}");
+        let fx = app.update(msg);
+        assert!(fx.is_empty(), "{what}: {fx:?}");
+        assert_eq!(app.input.text(), "hello world", "{what}");
+        assert_eq!(app.input.cursor(), cursor, "{what}");
+        assert_eq!(app.helper_view(), Some(fork), "{what}");
+    }
+    assert!(!app.input.has_stash());
+    assert!(app.search().is_none());
+    // Esc goes back to the draft, cursor and all.
+    app.update(key(KeyCode::Esc));
+    assert_eq!(app.helper_view(), None);
+    assert_eq!(app.input.text(), "hello world");
+    assert_eq!(app.input.cursor(), cursor);
+    let rows = rows_at(&mut app, 80, 16);
+    assert!(rows.iter().any(|r| r == "› hello world"), "{rows:#?}");
+    // Enter goes back too, sending nothing.
+    open(&mut app);
+    assert_eq!(app.helper_view(), Some(fork));
+    assert!(app.update(key(KeyCode::Enter)).is_empty());
+    assert_eq!(app.helper_view(), None);
+    assert_eq!(app.input.text(), "hello world");
+    assert_eq!(app.input.cursor(), cursor);
+    // Typing goes to the input again.
+    type_str(&mut app, "!");
+    assert_eq!(app.input.text(), "hello wo!rld");
+}
+
+/// In a helper's full view the scroll keys, plain Up/Down among them,
+/// scroll the view; `?` opens the keys' help.
+#[test]
+fn a_helper_s_full_view_scrolls_with_the_arrows_and_opens_the_help() {
+    let (mut app, _, fork) = helper_app();
+    for i in 0..30 {
+        app.update(fork_call(&format!("f{i}")));
+    }
+    app.update(ctrl_key(KeyCode::Down));
+    app.update(key(KeyCode::Enter));
+    assert_eq!(app.helper_view(), Some(fork));
+    rows_at(&mut app, 80, 12);
+    assert_eq!(app.unread_below(), 0);
+    app.update(key(KeyCode::Up));
+    app.update(key(KeyCode::Up));
+    assert_eq!(
+        app.helper_view.as_ref().unwrap().scroll.offset_from_bottom,
+        2
+    );
+    app.update(key(KeyCode::Down));
+    assert_eq!(
+        app.helper_view.as_ref().unwrap().scroll.offset_from_bottom,
+        1
+    );
+    app.update(key(KeyCode::Home));
+    assert!(!app.helper_view.as_ref().unwrap().scroll.follow);
+    app.update(key(KeyCode::End));
+    assert!(app.helper_view.as_ref().unwrap().scroll.follow);
+    app.update(key(KeyCode::Char('?')));
+    assert!(matches!(app.modal, Some(Modal::Help(_))), "{:?}", app.modal);
+    assert!(app.input.is_empty());
+}
+
+/// An approval request that arrives while a helper's full view is open
+/// is answered as anywhere: the dialog takes the keys, the view stays
+/// and gets them back after.
+#[test]
+fn an_approval_is_answerable_in_a_helper_s_full_view() {
+    let (mut app, _, fork) = helper_app();
+    app.update(ctrl_key(KeyCode::Down));
+    app.update(key(KeyCode::Enter));
+    assert_eq!(app.helper_view(), Some(fork));
+    app.update(Msg::Escalation(shell_prompt(), EscalationId(4)));
+    app.quiet_past_arming();
+    let rows = rows_at(&mut app, 80, 30).join("\n");
+    assert!(rows.contains("shell"), "{rows}");
+    assert_eq!(
+        app.update(key(KeyCode::Char('y'))),
+        vec![Effect::RespondEscalation(
+            EscalationId(4),
+            EscalationAnswer::AllowOnce
+        )]
+    );
+    assert!(app.modal.is_none());
+    assert_eq!(app.helper_view(), Some(fork));
+    // The view's keys are its own again.
+    app.update(key(KeyCode::Esc));
+    assert_eq!(app.helper_view(), None);
 }
 
 /// The owner's rule: Esc in a helper's view, running or not, goes
@@ -319,15 +483,21 @@ fn esc_in_a_helper_s_view_goes_back_at_once() {
     assert!(!rows[0].contains("Ctrl-C"), "{rows:#?}");
     app.update(key(KeyCode::Esc));
     assert_eq!(app.helper_view(), None);
-    // A pending `/btw` takes the first Esc; the next one goes back.
-    app.update(key(KeyCode::Enter));
-    assert_eq!(app.helper_view(), Some(fork));
+    // A `/btw` asked before the view stays pending: Esc in the view goes
+    // back, the next Esc (on the transcript, where its answer shows)
+    // cancels it.
     submit(&mut app, "/btw how far is it?");
     assert!(app.btw_pending());
-    assert_eq!(app.update(key(KeyCode::Esc)), vec![Effect::CancelBtw]);
+    app.update(key(KeyCode::Enter));
     assert_eq!(app.helper_view(), Some(fork));
-    app.update(key(KeyCode::Esc));
+    assert!(app.update(key(KeyCode::Esc)).is_empty());
     assert_eq!(app.helper_view(), None);
+    assert!(app.btw_pending());
+    // The next Esc drops the panel's selection, as always; the one after
+    // cancels the `/btw`.
+    assert!(app.update(key(KeyCode::Esc)).is_empty());
+    assert_eq!(app.panel_selection(), None);
+    assert_eq!(app.update(key(KeyCode::Esc)), vec![Effect::CancelBtw]);
 }
 
 /// Ctrl-C in a running helper's view asks whether to stop it: the
@@ -665,14 +835,14 @@ fn the_helper_view_follows_new_output_while_at_the_bottom() {
     for i in 0..10 {
         app.update(fork_call(&format!("f{i}")));
     }
-    // 12 rows: the view gets 7 (title + 6), then the input, the panel
-    // (two helpers) and the status bar.
+    // 12 rows: the view gets 8 (title + 7), then the keys' row in place
+    // of the input, the panel (two helpers) and the status bar.
     let rows = screen(&mut app, 12);
     assert!(rows[0].starts_with("◂ [fork-1 · m]"), "{rows:?}");
-    assert!(rows[5].contains("read f9"), "{rows:?}");
+    assert!(rows[6].contains("read f9"), "{rows:?}");
     app.update(fork_call("f10"));
     let rows = screen(&mut app, 12);
-    assert!(rows[5].contains("read f10"), "{rows:?}");
+    assert!(rows[6].contains("read f10"), "{rows:?}");
     // Scrolled back, new output does not move the view.
     app.update(key(KeyCode::PageUp));
     let before = screen(&mut app, 12);
@@ -684,7 +854,7 @@ fn the_helper_view_follows_new_output_while_at_the_bottom() {
     // Back at the bottom it follows again.
     app.update(Msg::Key(KeyEvent::new(KeyCode::End, KeyModifiers::CONTROL)));
     let rows = screen(&mut app, 12);
-    assert!(rows[5].contains("read f11"), "{rows:?}");
+    assert!(rows[6].contains("read f11"), "{rows:?}");
 }
 
 #[test]

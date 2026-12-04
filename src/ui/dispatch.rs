@@ -267,6 +267,7 @@ impl App {
                 let current = self.theme_in_force();
                 self.show_modal(Modal::List(super::picker::theme_picker(current, user)));
             }
+            Command::Sidebar(on) => self.sidebar_command(on, fx),
             Command::Rules(RulesCommand::Pick(section)) => {
                 fx.push(Effect::RequestPermissions(section));
             }

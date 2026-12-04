@@ -214,6 +214,7 @@ async fn the_settings_picker_shows_and_changes_a_setting() {
             "ui.mouse  true  (default)",
             "ui.checklist  hidden  (default)",
             "ui.theme  `muted` (`mono` under `NO_COLOR`, `terminal` on a terminal without 256 colours)  (default)",
+            "ui.sidebar  false  (default)",
         ]
     );
     rig.send(Effect::PickedSetting {
@@ -248,6 +249,7 @@ async fn the_settings_picker_shows_and_changes_a_setting() {
             "ui.mouse  true  (default)",
             "ui.checklist  shown  (user)",
             "ui.theme  `muted` (`mono` under `NO_COLOR`, `terminal` on a terminal without 256 colours)  (default)",
+            "ui.sidebar  false  (default)",
         ]
     );
     let refreshed = picker.at(3).refreshed(fresh);
@@ -499,4 +501,56 @@ async fn two_daemons_on_one_users_file_follow_each_others_changes_and_hand_edits
     );
     a.quit().await;
     b.quit().await;
+}
+
+/// Alt+S's write comes back to the client that made it as the daemon's
+/// push of the changed `[ui]` setting (as to every other client), and
+/// the client hears when every write of the view is answered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_toggled_view_is_pushed_back_to_its_own_client_and_its_writes_reported() {
+    let ws = Workspace::new();
+    let llm = ScriptedLlmClient::new(vec![]);
+    let mut rig = Attached::start_with(&ws.root, &llm, Setup::default()).await;
+    rig.send(Effect::SetSidebar(true));
+    rig.saw(|m| matches!(m, Msg::Setting { key, value } if key == "ui.sidebar" && value.as_deref() == Some("true")))
+        .await;
+    rig.saw(|m| matches!(m, Msg::ViewRecorded { key } if key == "ui.sidebar"))
+        .await;
+    // Saved quietly: no notice.
+    assert!(!rig.notices().contains("side pane"), "{}", rig.notices());
+    rig.quit().await;
+}
+
+/// A view toggled while the project's `.rkat/tui.toml` sets it (Alt+S's
+/// `ui.sidebar`, Ctrl+T's `ui.checklist`): written to the workspace's
+/// file, and one warning says it holds for this run only and which file
+/// decides, in `/set`'s words.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_view_toggled_under_the_project_s_setting_says_which_file_decides() {
+    let ws = Workspace::new();
+    std::fs::create_dir_all(ws.root.join(".rkat")).unwrap();
+    std::fs::write(
+        ws.root.join(".rkat/tui.toml"),
+        "[ui]\nsidebar = false\nchecklist = \"hidden\"\n",
+    )
+    .unwrap();
+    let llm = ScriptedLlmClient::new(vec![]);
+    let mut rig = Attached::start_with(&ws.root, &llm, Setup::default()).await;
+    rig.send(Effect::SetSidebar(true));
+    rig.saw(|m| matches!(m, Msg::Notice { text, .. } if text == "the side pane applies to this run only: the project's .rkat/tui.toml sets it (false), which wins"))
+        .await;
+    rig.saw(|m| matches!(m, Msg::ViewRecorded { key } if key == "ui.sidebar"))
+        .await;
+    rig.send(Effect::SetChecklistView(rkat_tui::ui::ChecklistView::Shown));
+    rig.saw(|m| matches!(m, Msg::Notice { text, .. } if text.starts_with("the checklist view applies to this run only: the project's .rkat/tui.toml sets it")))
+        .await;
+    rig.saw(|m| matches!(m, Msg::ViewRecorded { key } if key == "ui.checklist"))
+        .await;
+    // No push: the value in force did not change.
+    assert!(
+        !rig.seen
+            .iter()
+            .any(|m| matches!(m, Msg::Setting { key, .. } if key == "ui.sidebar")),
+    );
+    rig.quit().await;
 }

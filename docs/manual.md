@@ -18,7 +18,7 @@ on rkat-tui itself.
 - [Models, endpoints and cost](#models-endpoints-and-cost): [Setting up an endpoint](#setting-up-an-endpoint), [Allowed models](#allowed-models-endpointsnamemodels), [How endpoints reach the engine](#how-endpoints-reach-the-engine), [Choosing a model](#choosing-a-model), [Thinking](#thinking), [Context gauge and cost](#context-gauge-and-cost)
 - [Instructions and memory](#instructions-and-memory): [Context and compaction](#context-and-compaction)
 - [Skills](#skills)
-- [Keys and commands](#keys-and-commands): [Commands](#commands), [Keys](#keys), [Task checklist](#task-checklist)
+- [Keys and commands](#keys-and-commands): [Commands](#commands), [Keys](#keys), [Task checklist](#task-checklist), [Side pane](#side-pane)
 - [Where things live](#where-things-live): [Moving or renaming a workspace](#moving-or-renaming-a-workspace), [Deleting a workspace's state](#deleting-a-workspaces-state), [The audit log](#the-audit-log), [When the disk fills](#when-the-disk-fills)
 - [The workspace daemon](#the-workspace-daemon): [Which daemon, which agent](#which-daemon-which-agent)
 - [Several agents](#several-agents): [`/agents`](#agents), [`/quit` and `/detach`](#quit-and-detach), [Messages between agents](#messages-between-agents), [`contacts`](#contacts), [Connecting helpers](#connecting-helpers), [What is and is not kept apart](#what-is-and-is-not-kept-apart)
@@ -1146,8 +1146,9 @@ Esc, Ctrl-C and Ctrl-X Ctrl-S stop the agent's **own** run only. Its
 helpers keep working, their calls are still judged, and their approval
 prompts stay open. Stopping the daemon ends every helper.
 
-To stop one helper: Ctrl-C in its full view, `s` in `/helpers`, or `s`
-on the approval prompt of its call; each asks first. A stop cancels the
+To stop one helper: Ctrl-C in its full view (in place, or in the side
+pane's Helper tab while the pane has the focus), `s` in `/helpers`, or
+`s` on the approval prompt of its call; each asks first. A stop cancels the
 helper's run and retires it, but the helpers it started keep running.
 Ctrl-C in a helper's view never interrupts the agent or counts toward
 quitting.
@@ -1157,11 +1158,24 @@ quitting.
 A panel under the input lists the agent's live helpers, indented by
 depth, running ones first, each with its current activity; an ended one
 stays dim for a few seconds. Ctrl+↓/Ctrl+↑ select one, and Enter on an
-**empty** input opens its full view in place of the transcript (with
-text, Enter sends as usual). The full view reads like the main
-transcript: the task, later messages, its prose (the last is its
-answer), tool calls and its own helpers. A fork's view starts at its own
-task; the inherited conversation is not repeated. Esc goes back.
+**empty** input opens its full view (with text, Enter sends as usual):
+in the [side pane](#side-pane) when it shows, else in place of the
+transcript. The full view reads like the main transcript: the task,
+later messages, its prose (the last is its answer), tool calls and its
+own helpers. A fork's view starts at its own task; the inherited
+conversation is not repeated.
+
+In place of the transcript the view has no input: one row under it
+says the keys instead. Up/Down, PgUp/PgDn and Home/End scroll it,
+Ctrl+↑/↓ show the next helper, Esc or Enter go back, Ctrl-C asks
+whether to stop a running helper, and typed text and pastes go nowhere.
+A draft you had (one `/helpers` opened the view over, or messages an
+interrupt gave back meanwhile) waits as it was, cursor included, and
+the row says so. A `/btw` asked before stays pending: its answer shows
+in the transcript. Back there, the helper you opened from the panel is
+still selected, so the first Esc drops the selection and the next one
+cancels the `/btw`. Dialogs open over the view and are answered as
+anywhere.
 
 The transcript keeps each helper's header where it started; a click
 unfolds its work in place. `[ui] helpers = "expanded"` starts every
@@ -1207,8 +1221,11 @@ at start, or that `/model` switched to, are available.
 | `helpers.allow_models` | any | the only models fresh helpers may use |
 | `helpers.deny_models` | none | models fresh helpers may not use |
 
-Set at most one of the two lists, across all your layers. Each entry is
-an exact model name or a prefix ending in one `*` (`"claude-haiku-*"`),
+Both lists may be set: a helper may run on a model the allow list
+matches (any model, with no allow list) that the deny list does not
+match. The deny list wins. Each entry is a model name or a glob over it,
+as in a permission rule: `*` (any run of characters), `?` (one), `[abc]`
+and `{a,b}`, anywhere in the entry (`"claude-haiku-*"`, `"*-mini"`),
 matched against the plain model name without `endpoint:`. A spawn whose
 model fails the list is refused, and the agent is told what to name
 instead.
@@ -1216,7 +1233,8 @@ instead.
 ```toml
 [helpers]
 model = "claude-haiku-4-5"
-allow_models = ["claude-haiku-*", "claude-sonnet-4-6"]
+allow_models = ["claude-*"]
+deny_models = ["*-opus-*"]
 ```
 
 These three are yours, not the project's: `/set`, `/unset`, `--set`, or
@@ -1378,8 +1396,8 @@ says when a change made while the daemon runs applies.
 | `helpers.max_depth`: How many levels of helpers a session may have (0: none). | a whole number from 0 to 255 | 1 | may only lower it | at the next start | — |
 | `helpers.max_live`: How many helpers each agent, and each helper, may hold at once from `assign` (running, kept and idle, or starting; at most 64): a call past it is refused, and a lowered limit retires nobody. Members of mobs made with `mob_create` do not count. | a whole number from 1 to 64 | 8 | may only lower it | at once | — |
 | `helpers.model`: The model a fresh helper started with `assign` or `mob_spawn_member` runs on when the call names none (through its owner's endpoint); a fork stays on its parent's. | a model, `[endpoint:]model` | the owner's model | may not set it | at once | — |
-| `helpers.allow_models`: The only models a fresh helper started with `assign` or `mob_spawn_member` may run on (not with `deny_models`). | a list of model names, each exact or a prefix ending in one `*` (`["claude-haiku-*"]`; `/set` also takes `a, b*`) | unset: any model | may not set it | at once | — |
-| `helpers.deny_models`: Models a fresh helper started with `assign` or `mob_spawn_member` may not run on (not with `allow_models`). | a list of model names, each exact or a prefix ending in one `*` (`["claude-haiku-*"]`; `/set` also takes `a, b*`) | unset: none | may not set it | at once | — |
+| `helpers.allow_models`: The only models a fresh helper started with `assign` or `mob_spawn_member` may run on (any, when unset); `deny_models` then takes some away. | a list of model names or globs over them (`*`, `?`, `[…]`, `{a,b}` anywhere: `["claude-haiku-*", "*-mini"]`; `/set` also takes `a, b*`) | unset: any model | may not set it | at once | — |
+| `helpers.deny_models`: Models a fresh helper started with `assign` or `mob_spawn_member` may not run on, also when `allow_models` lists them. | a list of model names or globs over them (`*`, `?`, `[…]`, `{a,b}` anywhere: `["claude-haiku-*", "*-mini"]`; `/set` also takes `a, b*`) | unset: none | may not set it | at once | — |
 | `agent.checkpoint_steps`: The model calls one run of an agent or a helper makes before a checkpoint: it is asked for a short status, the classifier's model judges whether going on is sensible, and it continues or stops (the conversations and helpers started from then on). | a whole number from 10 to 100000 | 100 | may not set it | from the next conversation | — |
 | `agent.checkpoint_continues`: How many checkpoints in a row may continue automatically before the run stops and waits for you (0: every checkpoint stops); a message of yours starts the count again. | a whole number from 0 to 1000 | 5 | may not set it | at once | — |
 | `agent.web_search`: Web search through the model provider: `false` builds every conversation and helper started from then on with the engine's web search off (no provider-native search tool, no fallback `web_search` tool; a conversation built so keeps it off when resumed); `true` leaves it to the engine, which sends none under rkat-tui's approval gate today. | `true` or `false` | true | may only set `false` | from the next conversation | — |
@@ -1396,6 +1414,7 @@ says when a change made while the daemon runs applies.
 | `ui.mouse`: Capture the mouse (wheel scrolling, click to expand, drag to copy); `false` leaves selection to the terminal. | `true` or `false` | true | may set it (the command line wins) | at the next start | `--no-mouse` |
 | `ui.checklist`: Whether the task checklist shows under the input. | `hidden`, `shown` | hidden | may set it (the command line wins) | at once | Ctrl+T |
 | `ui.theme`: The colour theme: `terminal` (the terminal's own colours), `muted` (softer), `light` (light terminals), `colorblind` (blue/orange for green/red), `mono` (no colour). | `terminal`, `muted`, `light`, `colorblind`, `mono` | `muted` (`mono` under `NO_COLOR`, `terminal` on a terminal without 256 colours) | may set it (the command line wins) | at once | `/theme` |
+| `ui.sidebar`: Whether the side pane (tasks, helpers, a helper's full view) shows right of the conversation; hidden on a terminal under 100 columns. | `true` or `false` | false | may set it (the command line wins) | at once | `/sidebar`, Alt+S |
 | `pricing.fetch`: Whether the community price list is fetched for the cost readout. | `true` or `false` | true | may only set `false` | at the next start | `--no-pricing-fetch` |
 | `daemon.principal`: The person every attached client decides approval requests as. | text (at most 200 characters) | the login name ($USER, else $LOGNAME, else owner) | may not set it | at the next start | — |
 | `mcp.oauth_redirect_uri`: The loopback redirect of `/mcp login` (`http://localhost:8976/callback`): host `127.0.0.1`, `localhost` or `[::1]`, an explicit port, a path. | an `http` loopback URI with an explicit port and a path (`http://127.0.0.1:8976/callback`, `http://localhost:…`, `http://[::1]:…`) | `http://127.0.0.1:<a free port>/callback` | may not set it | at the next start | — |
@@ -2300,6 +2319,7 @@ skill](#skills)); `/help` says so in one line.
 | `/mcp [login <server> \| logout <server>]` | The MCP servers and their login states; log into a server marked for OAuth (an imported HTTP server is marked by its first login), or out of it ([Logging into a remote MCP server](#logging-into-a-remote-mcp-server-oauth)) |
 | `/mode [[--user] default\|accept-edits\|plan\|auto]` | Pick or set the permission mode ([Permission modes](#permission-modes)) |
 | `/theme [[--user] terminal\|muted\|light\|colorblind\|mono]` | Pick (with a preview) or set the colour theme ([Themes](#themes)) |
+| `/sidebar [on\|off]` | Show, hide or toggle the [side pane](#side-pane) |
 | `/auto [on\|off\|resume\|stats]` | Show auto mode; switch it on or off; resume it after a denial pause; its review numbers |
 | `/auto model [[--user] [endpoint:]<id>]` | Pick or set the classifier's model |
 | `/auto check [all\|statements\|<n>\|<case id>…]` | Measure the classifier's model on built-in cases, one paid call each ([Checking your classifier model](#checking-your-classifier-model)) |
@@ -2389,7 +2409,7 @@ messages. `!!` or `\!` at the start sends the text as a prompt.
 | `?` (empty input) | Open the help on the keys (Tab: the commands) |
 | Enter | Send; while the agent works, queue for its next step |
 | Shift+Enter, Alt+Enter, Ctrl+J, `\` Enter | Newline |
-| Esc | Interrupt the turn (a pending `/btw` takes the first Esc); in a helper's full view, go back |
+| Esc | Interrupt the turn (a pending `/btw` takes the first Esc); in a helper's full view, go back; in the focused side pane, focus the conversation |
 | Esc Esc (idle, with text) | Clear the input into the prompt history |
 | Ctrl-C | Interrupt, else clear the input, else press twice to quit |
 | Ctrl-D | Quit on a second press (empty input); else delete forward |
@@ -2399,7 +2419,9 @@ messages. `!!` or `\!` at the start sends the text as a prompt.
 | Ctrl-R | Search the prompt history (workspace, then global) |
 | Ctrl-O | Show every tool call, reasoning block and outcome in full, or fold them back |
 | Ctrl-T | Show or hide the [task checklist](#task-checklist) |
-| Ctrl+Up/Down | Select a helper in the panel; Enter on an empty input opens its full view, where Ctrl-C asks whether to stop it |
+| Ctrl+Up/Down | Select a helper in the panel; Enter on an empty input opens its full view (in the side pane when it shows), where Ctrl-C asks whether to stop it |
+| Alt+S | Show or hide the [side pane](#side-pane) |
+| Alt+O | Move the focus into the side pane and back |
 | Ctrl-G, Ctrl-X Ctrl-E | Edit the input in `$VISUAL`, `$EDITOR` or `vi` |
 | Ctrl-A/E, Alt+B/F, Ctrl/Alt+Left/Right | Line start/end, word left/right |
 | Ctrl-K/U, Ctrl-W, Alt+D, Ctrl/Alt+Backspace | Kill to line end/start, word before/after |
@@ -2478,6 +2500,48 @@ session, so a resumed session gets it back and a new one starts empty.
 Ctrl-T saves the choice as `ui.checklist` (`"hidden"` by default, or
 `"shown"`) in the workspace's `tui.toml`; every attached client follows
 it.
+
+### Side pane
+
+Alt+S or `/sidebar` shows a pane right of the conversation; `/sidebar
+on` and `/sidebar off` set it. The choice is saved as `ui.sidebar`
+(default `false`) in the workspace's `tui.toml`, and every attached
+client follows it; a project's `.rkat/tui.toml` may set it too. The
+pane needs a terminal at least 100 columns wide: narrower, it hides
+(the setting stays) and comes back when the terminal is wider. It takes
+40% of the width, at least 30 columns, and leaves the conversation at
+least 60; drag its border with the mouse to resize it for this session.
+
+Its tabs are read-only:
+
+- **Status**: the model, the context gauge and the permission mode as
+  the status bar has them, every task of the [checklist](#task-checklist)
+  (shown under the input or not), and the helpers the panel lists.
+- **Helper**: the full view of the helper Enter opened (from the panel
+  or `/helpers`), live. While the pane shows, a helper opens here and the
+  transcript and the input stay as they are; Enter on the helper shown
+  closes it, Ctrl+↑/↓ show the next one.
+
+Alt+O (or a click in the pane) moves the focus into it: its border turns
+heavy and its tab reversed. There Up/Down, PgUp/PgDn and Home/End scroll
+the tab, Left/Right (or a click on a tab) switch tabs, and Esc, Alt+O or
+a click in the conversation give the focus back. On the Helper tab
+Ctrl-C asks whether to stop the helper shown (the question at the
+bottom of the pane: `y` stops it, `n`, Esc or Ctrl-C keep it); on the
+Status tab, and whenever the focus is on the conversation, Ctrl-C is
+the conversation's (interrupt, clear the input, quit). Text you type,
+Enter and a paste go to the input and take the focus back with them.
+The mouse wheel scrolls whatever is under the pointer. Dialogs open over
+the whole screen and take the keys first.
+
+When the terminal gets narrower than 100 columns the pane hides and
+loses the focus; the helper it showed stays remembered there, and
+nothing opens in place. When the pane shows again (the terminal widens,
+or Alt+S) while a helper's full view is open in place, that view moves
+into the pane's Helper tab. Alt+S turns the pane off also while a narrow
+terminal hides it. If the project's `.rkat/tui.toml` or the command line
+sets `ui.sidebar` (or `ui.checklist`), Alt+S (Ctrl-T) changes this run
+only, and a warning says which file decides.
 
 ## Where things live
 

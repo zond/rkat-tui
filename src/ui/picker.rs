@@ -22,7 +22,7 @@ use super::modal::{
     ListCursor, ModalKey, ctrl_c_answer, has_ctrl_or_alt, ignored_key, is_held, push_line_text,
     window_lines,
 };
-use super::{App, BlockId, Effect, MemoryTarget, Modal, OpenHelperView, ScrollState};
+use super::{App, BlockId, Effect, MemoryTarget, Modal};
 use crate::approval::desk::RuleSpec;
 use crate::approval::grants::GrantScope;
 use crate::approval::mode::PermissionMode;
@@ -2230,14 +2230,7 @@ impl App {
                 }
                 fx.push(Effect::RehomeCheck(typed));
             }
-            PickAct::ViewHelper(header) => {
-                self.helper_view = Some(OpenHelperView {
-                    header,
-                    scroll: ScrollState::default(),
-                    confirm_stop: false,
-                });
-                self.clear_selection();
-            }
+            PickAct::ViewHelper(header) => self.open_helper(header, false),
             // The helpers' picker follows the transcript after every
             // update ([`App::follow_helper_picker`]).
             PickAct::FoldHelper(header) => {

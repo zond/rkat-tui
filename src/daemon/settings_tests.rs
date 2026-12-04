@@ -329,60 +329,53 @@ fn a_project_file_syncs_only_what_a_project_may_set() {
     );
 }
 
-/// The helper model lists: `/set` of one while the other is in force is
-/// refused naming both, and a hand edit that sets both (here across the
-/// user's and the workspace's files) is not applied: reported once, the
-/// last good state stays, and removing one applies again.
+/// The helper model lists: both may be in force, by `/set` and by a hand
+/// edit (here across the user's and the workspace's files). A bad pattern
+/// in a file is not applied: reported once, naming the entry, and the
+/// last good state stays.
 #[test]
-fn both_helper_model_lists_are_refused_on_a_write_and_a_sync() {
+fn both_helper_model_lists_apply_and_a_bad_pattern_does_not() {
     let tmp = tempfile::tempdir().unwrap();
     let settings = settings(tmp.path(), Layers::default());
     settings
-        .write("helpers.allow_models", Some("claude-haiku-*"), true)
+        .write("helpers.allow_models", Some("claude-*"), true)
         .unwrap();
-    let refused = settings
-        .write("helpers.deny_models", Some("gpt-*"), false)
-        .unwrap_err();
-    assert!(
-        refused.starts_with("helpers.deny_models was not changed")
-            && refused.contains("helpers.allow_models (set in your tui.toml)")
-            && refused.contains("helpers.deny_models (set in this workspace's tui.toml)"),
-        "{refused}"
-    );
+    settings
+        .write("helpers.deny_models", Some("*-opus-*"), false)
+        .unwrap();
+    let models = crate::config::helper_models::HelperModels::of(&settings.layers()).unwrap();
+    assert!(models.rule.permits("claude-haiku-4-5"));
+    assert!(!models.rule.permits("claude-opus-4-8"));
+    assert!(!models.rule.permits("gpt-5.5"));
+    // A hand edit of the workspace's file changes its list.
     let realm_file = tmp.path().join("realm").join("tui.toml");
-    assert!(!realm_file.exists(), "nothing was written");
-    // A hand edit of the workspace's file sets the other list.
-    std::fs::create_dir_all(realm_file.parent().unwrap()).unwrap();
-    std::fs::write(&realm_file, "[helpers]\ndeny_models = [\"gpt-*\"]\n").unwrap();
-    let Synced::Unreadable(why) = settings.sync(Level::Workspace) else {
-        panic!("applied");
-    };
-    assert!(
-        why.contains("helpers.allow_models") && why.contains("helpers.deny_models"),
-        "{why}"
-    );
+    std::fs::write(&realm_file, "[helpers]\ndeny_models = [\"*-haiku-*\"]\n").unwrap();
     assert!(matches!(
         settings.sync(Level::Workspace),
-        Synced::StillUnreadable
+        Synced::Changed { .. }
     ));
-    let deny = Setting::find("helpers.deny_models").unwrap();
-    assert_eq!(settings.resolve(deny).value, None, "the last good state");
-    // A bad pattern in a file does not read either, naming the entry.
+    let models = crate::config::helper_models::HelperModels::of(&settings.layers()).unwrap();
+    assert!(models.rule.permits("claude-opus-4-8"));
+    assert!(!models.rule.permits("claude-haiku-4-5"));
+    // A bad pattern in a file does not read, naming the entry.
     std::fs::write(
         &realm_file,
-        "[helpers]\nmodel = \"x\"\nallow_models = [\"a*b\"]\n",
+        "[helpers]\nmodel = \"x\"\ndeny_models = [\"a[b\"]\n",
     )
     .unwrap();
     let Synced::Unreadable(why) = settings.sync(Level::Workspace) else {
         panic!("applied");
     };
-    assert!(why.contains("`a*b`"), "{why}");
-    // The workspace's allow list replaces the user's: one list, applied.
-    std::fs::write(&realm_file, "[helpers]\nallow_models = [\"gpt-5.5\"]\n").unwrap();
+    assert!(why.contains("`a[b`"), "{why}");
     assert!(matches!(
         settings.sync(Level::Workspace),
-        Synced::Changed { .. }
+        Synced::StillUnreadable
     ));
+    let models = crate::config::helper_models::HelperModels::of(&settings.layers()).unwrap();
+    assert!(
+        !models.rule.permits("claude-haiku-4-5"),
+        "the last good state"
+    );
 }
 
 /// A key the daemon's command line gives with `--replace` is held for the

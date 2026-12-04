@@ -226,7 +226,7 @@ impl Kind {
             Self::Text { max } => format!("text (at most {max} characters)"),
             Self::Model => "a model, `[endpoint:]model`".to_string(),
             Self::Patterns => {
-                "a list of model names, each exact or a prefix ending in one `*` (`[\"claude-haiku-*\"]`; `/set` also takes `a, b*`)".to_string()
+                "a list of model names or globs over them (`*`, `?`, `[…]`, `{a,b}` anywhere: `[\"claude-haiku-*\", \"*-mini\"]`; `/set` also takes `a, b*`)".to_string()
             }
             Self::Paths(PathsOf::Files) => {
                 "a list of absolute file paths, `~` expanded (`[\"~/notes.md\"]`; `/set` also takes `a, b`); the user's, the workspace's and the command line's lists add up".to_string()
@@ -1336,7 +1336,7 @@ pub static SETTINGS: &[Setting] = &[
         default: Fallback::Unset("unset: any model"),
         project: ProjectRule::Never,
         applies: Applies::Live,
-        about: "The only models a fresh helper started with `assign` or `mob_spawn_member` may run on (not with `deny_models`).",
+        about: "The only models a fresh helper started with `assign` or `mob_spawn_member` may run on (any, when unset); `deny_models` then takes some away.",
         flags: &[],
         command: None,
         hook: Hook::HelperModels,
@@ -1347,7 +1347,7 @@ pub static SETTINGS: &[Setting] = &[
         default: Fallback::Unset("unset: none"),
         project: ProjectRule::Never,
         applies: Applies::Live,
-        about: "Models a fresh helper started with `assign` or `mob_spawn_member` may not run on (not with `allow_models`).",
+        about: "Models a fresh helper started with `assign` or `mob_spawn_member` may not run on, also when `allow_models` lists them.",
         flags: &[],
         command: None,
         hook: Hook::HelperModels,
@@ -1464,6 +1464,17 @@ pub static SETTINGS: &[Setting] = &[
         about: "The colour theme: `terminal` (the terminal's own colours), `muted` (softer), `light` (light terminals), `colorblind` (blue/orange for green/red), `mono` (no colour).",
         flags: &[],
         command: Some("`/theme`"),
+        hook: Hook::Ui,
+    },
+    Setting {
+        key: "ui.sidebar",
+        kind: Kind::Bool,
+        default: Fallback::Bool(false),
+        project: ProjectRule::Takes,
+        applies: Applies::Live,
+        about: "Whether the side pane (tasks, helpers, a helper's full view) shows right of the conversation; hidden on a terminal under 100 columns.",
+        flags: &[],
+        command: Some("`/sidebar`, Alt+S"),
         hook: Hook::Ui,
     },
     Setting {

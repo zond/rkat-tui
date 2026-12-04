@@ -850,24 +850,102 @@ impl Runner {
     /// Ctrl+T: the daemon records the view as the workspace's `[ui]
     /// checklist` (`rkat/set_setting`); only what went wrong is shown.
     pub(super) fn set_checklist_view(&self, view: ChecklistView) {
-        const UNSAVED: &str = "the checklist view applies to this run but was not saved";
         let value = match view {
             ChecklistView::Shown => "shown",
             ChecklistView::Hidden => "hidden",
         };
-        self.ask::<protocol::method::SetSetting>(
-            protocol::SetSettingParams {
-                key: "ui.checklist".to_string(),
-                value: Some(value.to_string()),
-                user: false,
-            },
-            UNSAVED,
-            |saved| match saved {
-                Ok(outcome) if outcome.ok => Vec::new(),
-                Ok(outcome) => vec![(NoticeLevel::Warn, format!("{UNSAVED}: {}", outcome.text))],
-                Err(err) => vec![(NoticeLevel::Warn, format!("{UNSAVED}: {err}"))],
-            },
+        self.record_view("ui.checklist", value, "the checklist view");
+    }
+
+    /// Alt+S, `/sidebar`: the daemon records whether the side pane shows
+    /// as the workspace's `[ui] sidebar`; only what went wrong is shown.
+    pub(super) fn set_sidebar(&self, on: bool) {
+        self.record_view(
+            "ui.sidebar",
+            if on { "true" } else { "false" },
+            "the side pane",
         );
+    }
+
+    /// Record a view the user toggled (`what`) as the workspace's `key`
+    /// (`rkat/set_setting`). The writes go one at a time in the order
+    /// toggled, a value toggled again before its write replacing it
+    /// ([`ViewWrites`]), so the last one the daemon gets is the one the
+    /// user left. When no write of `key` is left, the UI hears so
+    /// ([`Msg::ViewRecorded`]: its own pushes apply again). A failure says
+    /// so and why; a value written but decided by a higher layer (the
+    /// project's file, the command line) says which, in `/set`'s words.
+    fn record_view(&self, key: &'static str, value: &str, what: &'static str) {
+        let unsaved = format!("{what} applies to this run but was not saved");
+        let Some(connection) = self.link_or_say(&unsaved) else {
+            let _ = self.ui_tx.send(Msg::ViewRecorded {
+                key: key.to_string(),
+            });
+            return;
+        };
+        {
+            let mut queue = self.views.lock();
+            queue.waiting.retain(|(waiting, ..)| *waiting != key);
+            queue.waiting.push((key, value.to_string(), what));
+            if queue.writing {
+                return;
+            }
+            queue.writing = true;
+        }
+        let views = Arc::clone(&self.views);
+        let say = self.say();
+        let ui_tx = self.ui_tx.clone();
+        tokio::spawn(async move {
+            loop {
+                let next = {
+                    let mut queue = views.lock();
+                    if queue.waiting.is_empty() {
+                        queue.writing = false;
+                        None
+                    } else {
+                        Some(queue.waiting.remove(0))
+                    }
+                };
+                let Some((key, value, what)) = next else {
+                    break;
+                };
+                let params = protocol::SetSettingParams {
+                    key: key.to_string(),
+                    value: Some(value),
+                    user: false,
+                };
+                let answer = bounded(
+                    CALL_TIMEOUT,
+                    remote::call::<protocol::method::SetSetting>(&connection, &params),
+                )
+                .await;
+                let unsaved = format!("{what} applies to this run but was not saved");
+                match answer {
+                    Ok(outcome) if outcome.ok => {
+                        if let Some(decides) = outcome.overridden {
+                            say.notice(
+                                NoticeLevel::Warn,
+                                format!("{what} applies to this run only: {decides}"),
+                            );
+                        }
+                    }
+                    Ok(outcome) => {
+                        say.notice(NoticeLevel::Warn, format!("{unsaved}: {}", outcome.text));
+                    }
+                    Err(err) => say.notice(NoticeLevel::Warn, format!("{unsaved}: {err}")),
+                }
+                let again = views
+                    .lock()
+                    .waiting
+                    .iter()
+                    .any(|(waiting, ..)| *waiting == key);
+                if !again {
+                    let _ = ui_tx.send(Msg::ViewRecorded {
+                        key: key.to_string(),
+                    });
+                }
+            }
+        });
     }
 }
 

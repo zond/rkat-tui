@@ -140,8 +140,9 @@ pub fn word_at(lines: &[String], cursor: (usize, usize)) -> Option<Word> {
 
 /// The commands whose argument completes: their name, and the words
 /// that may come between the name and the argument.
-const ARGUMENT_COMMANDS: [(&str, &[&str]); 3] = [
+const ARGUMENT_COMMANDS: [(&str, &[&str]); 4] = [
     ("theme", &["--user", "--global"]),
+    ("sidebar", &[]),
     ("model", &[]),
     ("auto", &["model", "--user", "--global"]),
 ];
@@ -201,6 +202,16 @@ pub fn argument_candidates(command: &str, text: &str, endpoints: &[String]) -> V
                 insert: name.as_str().to_string(),
                 label: name.as_str().to_string(),
                 detail: crate::ui::theme::about(name).to_string(),
+                keep_open: false,
+            })
+            .collect(),
+        "sidebar" => [("on", "show the side pane"), ("off", "hide the side pane")]
+            .into_iter()
+            .filter(|(word, _)| word.starts_with(text))
+            .map(|(word, detail)| Candidate {
+                insert: word.to_string(),
+                label: word.to_string(),
+                detail: detail.to_string(),
                 keep_open: false,
             })
             .collect(),
@@ -380,6 +391,11 @@ mod tests {
         assert!(rows("/model gateway:m").is_empty());
         assert_eq!(rows("/auto model --user g"), ["gateway:", "gemini:"]);
         assert!(rows("/auto o").is_empty());
+        // `/sidebar` completes `on` and `off`.
+        assert_eq!(rows("/sidebar o"), ["on", "off"]);
+        assert_eq!(rows("/sidebar of"), ["off"]);
+        assert!(rows("/sidebar x").is_empty());
+        assert!(rows("/sidebar on o").is_empty(), "one argument only");
         // Nothing typed of it: Enter runs the command.
         assert!(rows("/model ").is_empty());
         assert!(rows("/theme ").is_empty());

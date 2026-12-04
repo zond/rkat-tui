@@ -20,6 +20,7 @@ mod permissions;
 mod rehome;
 mod runs;
 mod shell;
+mod sidebar;
 mod skills;
 mod theme;
 mod turns;

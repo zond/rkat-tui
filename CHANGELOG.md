@@ -2,6 +2,38 @@
 
 ## [Unreleased]
 
+### Added
+
+- A side pane right of the conversation: Alt+S or `/sidebar [on|off]`
+  shows or hides it, saved as `ui.sidebar` (default off; a project's
+  `.rkat/tui.toml` may set it). Its Status tab lists the model, the
+  context gauge, the mode, every task and the live helpers; its Helper
+  tab shows the full view of the helper Enter opens, live, beside the
+  transcript and the input. Alt+O or a click moves the focus into it
+  (scroll keys, Left/Right for the tab, Esc back; typing goes to the
+  input; on the Helper tab Ctrl-C asks whether to stop the helper). Its
+  border drags to resize it for the session. It shows only on a terminal
+  at least 100 columns wide; a helper's full view open in place moves
+  into it when it shows.
+- Alt+S and Ctrl+T under a project's `.rkat/tui.toml` (or the command
+  line) that sets `ui.sidebar` or `ui.checklist` warn that the change
+  holds for this run only, and name the file that decides.
+
+### Changed
+
+- `helpers.allow_models` and `helpers.deny_models` take globs as the
+  permission rules do: `*`, `?`, `[abc]` and `{a,b}` anywhere in an
+  entry (`"*-mini"`, `"gpt-*-mini"`), where only a trailing `*` worked.
+  Both lists may be set together: a helper may run on a model the allow
+  list matches (any, with no allow list) that the deny list does not
+  match; the deny list wins.
+- A helper's full view in place of the transcript no longer draws the
+  input, whose keys sent to the agent, not the helper: one row names
+  the keys instead. Typing and pasting there do nothing, Enter goes back
+  as Esc does, Up/Down scroll, Ctrl+↑/↓ show the next helper at once,
+  and a draft waits untouched, cursor included. A pending `/btw` is no
+  longer cancelled by the Esc that leaves the view.
+
 ## [0.1.13] - 2026-12-03
 
 ### Fixed

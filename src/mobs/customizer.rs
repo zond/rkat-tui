@@ -1473,7 +1473,7 @@ mod tests {
         // The rule reads the plain name.
         let models = HelperModels {
             default: None,
-            rule: ModelRule::Deny(vec![ModelPattern::parse("gpt-*").unwrap()]),
+            rule: ModelRule::deny(vec![ModelPattern::parse("gpt-*").unwrap()]),
         };
         let mut again = SpawnMemberSpec::new("delegate", "worker");
         again.model_override = Some("litellm:gpt-5.5".into());
@@ -1529,7 +1529,7 @@ mod tests {
         // `helpers.model`, then a model the spawn names.
         let default = HelperModels {
             default: Some("claude-opus-4-8".into()),
-            rule: ModelRule::Any,
+            rule: ModelRule::default(),
         };
         let (model, _) = run(&default, None, Asked::Spawn, seat()).unwrap();
         assert_eq!(model, "litellm:claude-opus-4-8");
@@ -1543,7 +1543,7 @@ mod tests {
         // An allow list: judged on the model chosen, not the profile's.
         let haiku_only = HelperModels {
             default: None,
-            rule: ModelRule::Allow(vec![ModelPattern::parse("claude-sonnet-*").unwrap()]),
+            rule: ModelRule::allow(vec![ModelPattern::parse("claude-sonnet-*").unwrap()]),
         };
         let refused = run(&haiku_only, None, Asked::Spawn, seat()).unwrap_err();
         assert!(
@@ -1553,7 +1553,7 @@ mod tests {
         );
         let local = HelperModels {
             default: None,
-            rule: ModelRule::Allow(vec![ModelPattern::parse("local-*").unwrap()]),
+            rule: ModelRule::allow(vec![ModelPattern::parse("local-*").unwrap()]),
         };
         assert!(run(&local, None, Asked::Spawn, seat()).is_ok());
         // A mob whose definition could not be read.
@@ -1586,7 +1586,7 @@ mod tests {
                 .map(|model| (model, spec.model_override))
         };
         let allow = |list: &[&str]| {
-            ModelRule::Allow(
+            ModelRule::allow(
                 list.iter()
                     .map(|p| ModelPattern::parse(p).unwrap())
                     .collect(),
@@ -1594,7 +1594,7 @@ mod tests {
         };
         let default = HelperModels {
             default: Some("claude-haiku-4-5".into()),
-            rule: ModelRule::Any,
+            rule: ModelRule::default(),
         };
         let both = |model: &str| (model.to_string(), Some(model.to_string()));
         // Named wins over the default.

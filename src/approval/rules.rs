@@ -46,8 +46,8 @@ pub enum RulesError {
     /// as their types.
     #[error("the settings in force do not read: {0}")]
     Scalars(#[source] toml::de::Error),
-    /// The helper model settings in force do not make a rule (both lists
-    /// set).
+    /// The helper model settings in force do not make a rule (an empty
+    /// list).
     #[error(transparent)]
     HelperModels(#[from] crate::config::helper_models::HelperModelsError),
     /// An allow rule too broad to keep ([`Rule::broad_reason`]): the

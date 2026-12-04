@@ -192,6 +192,11 @@ pub struct Outcome {
     /// What doing it had to warn about (a setting that applies later).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
+    /// A setting written under a higher layer that decides the value in
+    /// force: which layer, in the confirmation's words (the text says it
+    /// too; a client that shows no confirmation shows this).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overridden: Option<String>,
 }
 
 /// An act's answer: done with its notice, or refused with why.
@@ -212,6 +217,7 @@ impl Outcome {
             ok: true,
             text: text.into(),
             warning: None,
+            overridden: None,
         }
     }
 
@@ -222,6 +228,7 @@ impl Outcome {
             ok: false,
             text: text.into(),
             warning: None,
+            overridden: None,
         }
     }
 }

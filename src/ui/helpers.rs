@@ -2,6 +2,7 @@
 //! a helper's full view and `/helpers` (their usage is counted in the
 //! daemon).
 
+use super::sidebar::PaneTab;
 use super::transcript::HelperFold;
 use super::{
     App, Block, BlockId, Effect, HelperTarget, HelperView, HelpersCommand, ListPicker, Modal,
@@ -14,8 +15,6 @@ use super::{
 pub(super) struct OpenHelperView {
     pub(super) header: BlockId,
     pub(super) scroll: ScrollState,
-    /// Ctrl-C asked whether to stop the (running) helper.
-    pub(super) confirm_stop: bool,
 }
 
 impl App {
@@ -96,19 +95,70 @@ impl App {
         self.panel_selected = Some(next);
     }
 
-    /// Enter on an empty input with a panel selection: open that helper's
-    /// full view, or close it when it is the one open.
-    pub(super) fn toggle_helper_view(&mut self, header: BlockId) {
-        if self.helper_view() == Some(header) {
-            self.helper_view = None;
-        } else {
-            self.helper_view = Some(OpenHelperView {
-                header,
-                scroll: ScrollState::default(),
-                confirm_stop: false,
-            });
+    /// A key while a helper's full view is in place of the transcript
+    /// (the input is not drawn): Esc and Enter go back at once (a pending
+    /// `/btw` stays pending), Ctrl-C asks whether to stop a running
+    /// helper, the arrows and the scroll keys move the view, and
+    /// Ctrl+Up/Down show the next helper, `?` opens the keys' help; the keys that show
+    /// or arrange things (Ctrl-O, Ctrl-T, Shift+Tab, Alt+P, Alt+S, Alt+O,
+    /// Ctrl-L, Ctrl-Z) work as everywhere. Nothing edits the input: the
+    /// draft waits, cursor and all, for the way back.
+    pub(super) fn helper_view_key(
+        &mut self,
+        key: &ratatui::crossterm::event::KeyEvent,
+        now: std::time::Instant,
+        fx: &mut Vec<Effect>,
+    ) {
+        use super::{Action, EditAction, HelpDialog, HelpView, keymap};
+        let page = self.viewport_height.saturating_sub(2).max(1);
+        match keymap::map_key(key, true) {
+            Action::Submit | Action::Escape => {
+                self.helper_view = None;
+                self.clear_selection();
+            }
+            Action::CtrlC => self.ask_stop(StopAt::InPlace),
+            Action::HelperPrev => {
+                self.move_panel_selection(false);
+                self.follow_selection();
+            }
+            Action::HelperNext => {
+                self.move_panel_selection(true);
+                self.follow_selection();
+            }
+            Action::Edit(EditAction::Up) => self.active_scroll().up(1),
+            Action::Edit(EditAction::Down) => self.active_scroll().down(1),
+            Action::ScrollUp(n) => self.active_scroll().up(n),
+            Action::ScrollDown(n) => self.active_scroll().down(n),
+            Action::PageUp => self.active_scroll().up(page),
+            Action::PageDown => self.active_scroll().down(page),
+            Action::ScrollTop => self.active_scroll().top(),
+            Action::ScrollBottom => self.active_scroll().bottom(),
+            Action::Edit(EditAction::Insert('?')) => {
+                self.show_modal(super::Modal::Help(HelpDialog::new(HelpView::Keys)));
+            }
+            Action::ToggleDetail => self.toggle_detail(self.helper_view()),
+            Action::ToggleChecklist => self.toggle_checklist(fx),
+            Action::CycleMode => {
+                let next = self.status.mode.unwrap_or_default().next();
+                fx.push(Effect::SetMode(next));
+            }
+            Action::Redraw => self.local.push(super::LocalEffect::Redraw),
+            Action::Suspend => self.local.push(super::LocalEffect::Suspend),
+            Action::ModelPicker => {
+                let pick = super::Command::Model(super::ModelCommand::Pick);
+                self.run_command(pick, now, fx);
+            }
+            Action::ToggleSidebar => self.toggle_sidebar(fx),
+            Action::SidebarFocus => self.focus_sidebar(),
+            Action::Newline
+            | Action::CtrlD
+            | Action::Stash
+            | Action::ExternalEditor
+            | Action::HistorySearch
+            | Action::ChordPrefix
+            | Action::Edit(_)
+            | Action::None => {}
         }
-        self.clear_selection();
     }
 
     /// The scroll state the scroll keys move: the open helper view's, else
@@ -307,18 +357,17 @@ impl App {
         fx.push(Effect::StopHelper(path));
     }
 
-    /// Ctrl-C in the full view of a running helper asks whether to stop
-    /// it; of a helper that is not running it says so (a notice in the
-    /// transcript, shown once the view closes) and stops nothing.
-    pub(super) fn ask_stop_in_view(&mut self) {
-        let Some(header) = self.helper_view() else {
+    /// Ctrl-C in the full view of a running helper, in place (`at`
+    /// [`StopAt::InPlace`]) or in the focused side pane, asks whether to
+    /// stop it; of a helper that is not running it says so (a notice in
+    /// the transcript) and stops nothing.
+    pub(super) fn ask_stop(&mut self, at: StopAt) {
+        let Some(header) = self.shown_at(at) else {
             return;
         };
         match self.transcript.block(header) {
             Some(Block::Helper(fold)) if fold.state.is_running() => {
-                if let Some(view) = self.helper_view.as_mut() {
-                    view.confirm_stop = true;
-                }
+                self.stop_asked = Some(StopAsk { header, at });
             }
             Some(Block::Helper(fold)) => {
                 let text = format!("helper {} is not running: nothing to stop", fold.label);
@@ -328,18 +377,45 @@ impl App {
         }
     }
 
-    /// The question the full view of a running helper asks on Ctrl-C,
-    /// when it does.
+    /// The helper shown at `at`: the full view in place, or the side
+    /// pane's Helper tab while it shows.
+    fn shown_at(&self, at: StopAt) -> Option<BlockId> {
+        match at {
+            StopAt::InPlace => self.helper_view(),
+            StopAt::Pane => self
+                .sidebar_helper()
+                .filter(|_| self.sidebar_shown() && self.sidebar.tab == PaneTab::Helper),
+        }
+    }
+
+    /// The stop question asked, while the helper it is about is still
+    /// shown where it was asked.
+    fn asked_stop(&self) -> Option<StopAsk> {
+        self.stop_asked
+            .filter(|ask| self.shown_at(ask.at) == Some(ask.header))
+    }
+
+    /// The question a full view of a running helper asks on Ctrl-C, when
+    /// it does (in place or in the side pane).
     #[must_use]
     pub fn stop_confirmation(&self) -> Option<String> {
-        let view = self.helper_view.as_ref().filter(|view| view.confirm_stop)?;
-        match self.transcript.block(view.header) {
+        let ask = self.asked_stop()?;
+        match self.transcript.block(ask.header) {
             Some(Block::Helper(fold)) => Some(stop_question(&fold.label)),
             _ => None,
         }
     }
 
-    /// A key while the full view asks whether to stop its helper: `y`
+    /// [`Self::stop_confirmation`] when it was asked at `at` (where the
+    /// renderer draws it).
+    #[must_use]
+    pub(super) fn stop_confirmation_at(&self, at: StopAt) -> Option<String> {
+        self.asked_stop()
+            .filter(|ask| ask.at == at)
+            .and_then(|_| self.stop_confirmation())
+    }
+
+    /// A key while a full view asks whether to stop its helper: `y`
     /// stops it, `n`, Esc or Ctrl-C (a second press) keeps it running and
     /// stays in the view, anything else leaves the question up.
     pub(super) fn stop_confirm_key(
@@ -348,7 +424,7 @@ impl App {
         fx: &mut Vec<Effect>,
     ) {
         use ratatui::crossterm::event::{KeyCode, KeyModifiers};
-        let Some(header) = self.helper_view() else {
+        let Some(StopAsk { header, .. }) = self.asked_stop() else {
             return;
         };
         let ctrl_c =
@@ -364,10 +440,24 @@ impl App {
     /// The stop question is answered (or no longer asked): the view
     /// stays open.
     fn keep_helper(&mut self) {
-        if let Some(view) = self.helper_view.as_mut() {
-            view.confirm_stop = false;
-        }
+        self.stop_asked = None;
     }
+}
+
+/// Where a helper's full view asked whether to stop its helper.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum StopAt {
+    /// The full view in place of the transcript.
+    InPlace,
+    /// The side pane's Helper tab (with the focus in the pane).
+    Pane,
+}
+
+/// A stop question asked: of which helper, where.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct StopAsk {
+    pub(super) header: BlockId,
+    pub(super) at: StopAt,
 }
 
 /// What stopping the helper `label` asks.

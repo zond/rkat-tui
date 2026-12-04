@@ -5978,3 +5978,79 @@ output limit) keeps the first answer. A larger cap costs a model that
 answers briefly nothing. Not done: a reasoning-effort field on gateway
 requests by model name (a gateway may refuse the field). Pinned by
 `classifier_llm::a_cut_off_answer_is_asked_for_again_with_more_room`.
+
+## A helper's full view without the input, and the side pane (2026-12-04)
+
+A helper's full view in place of the transcript drew the input under
+it, and what was typed there went to the main agent, which read as
+talking to the helper. The view now has no input
+(`App::helper_view_key`, before every other key of `main_key`): one
+row names its keys (`render::draw_view_hint`); Esc and Enter go back,
+Up/Down scroll, Ctrl+↑/↓ switch the view to the next helper at once
+(Enter cannot switch it any more), `?` opens the keys' help, the keys
+that show or arrange things work, and nothing edits the input, a paste
+neither. The draft is simply left alone, so it comes back as it was,
+cursor included. Decided: a pending `/btw` is not cancelled by the Esc
+that leaves the view (it was before; its answer lands in the
+transcript, where the next Esc cancels it); a queued message, a running
+`!` command and the stash are untouched by the view's keys.
+
+The side pane (`ui::sidebar`): `[ui] sidebar` (`Hook::Ui`, a project
+may set it as every `[ui]` setting), `/sidebar [on|off]`, Alt+S (toggle,
+recorded through `Effect::SetSidebar` as Ctrl+T records the checklist),
+Alt+O (focus). Alt+S and Alt+O were free in the keymap, are no terminal
+or tmux prefix (Ctrl-B, Ctrl-A, Ctrl-\ are) and leave Claude Code's
+Alt+P and Alt+T alone; Tab was free too but would steal a completion
+key. The pane shows only from 100 columns (`pane_width`: 40%, at least
+30, the conversation at least 60); narrower it hides and the setting
+stays. Focus: the pane takes the scroll keys and Left/Right; a key that
+types (text, Enter, the search, the stash, the editor, a chord, a
+paste) gives the focus back and goes to the input, so nothing typed is
+lost or eaten (rather than ignored). The focus mark is a heavy divider
+and a reversed tab (the `accent` role; `mono` draws it with modifiers
+only). Dialogs keep the whole screen and take keys and the wheel first.
+The renderer records the pane's geometry (`App::set_sidebar_frame`) as
+it records the transcript's rows, for the mouse's hit-testing; the
+transcript is laid out at the conversation's width, so its line counts
+and clicks are right. A helper opened while the pane shows goes to its
+Helper tab (`App::open_helper`), else in place; closing the pane leaves
+no view in place. Tabs are `PaneTab` variants with a draw function
+each (`sidebar/draw.rs`), for the file and image previews to come.
+After the review: Ctrl-C on the focused pane's Helper tab asks to stop
+its helper through the same question as in place (`App::stop_asked`,
+`StopAt`, `App::ask_stop`; drawn by `render::stop_question_lines` in
+either place); a press or release, or a dialog opening, ends a divider
+drag; the pane loses the focus when it stops showing; a view open in
+place moves into the pane when the pane starts showing
+(`App::adopt_view_into_pane`), and one opened in place makes the pane
+forget the same helper, so one helper never shows twice. The daemon
+pushes a changed `[ui]` setting to every client, the one that changed
+it included (`Decisions::broadcast`, read in `local/settings.rs` and
+pinned by `settings::a_toggled_view_is_pushed_back_to_its_own_client_and_its_writes_reported`);
+the client's writes of a toggled view were separate tasks in no fixed
+order. Now they go one at a time, latest value per key
+(`Runner::record_view`, `ViewQueue`), and the App ignores pushes of a
+view it is still recording until `Msg::ViewRecorded`, so its own stale
+echoes cannot flip the view back. A write a higher layer overrides
+comes back with `Outcome::overridden` (`Written::overridden`, the
+words the confirmation always used), shown as one warning.
+Tests: `ui::tests::sidebar::*`,
+`settings::a_view_toggled_under_the_project_s_setting_says_which_file_decides`,
+`ui::tests::helpers::a_helper_s_full_view_has_no_input_and_keeps_the_draft`,
+`ui::tests::helpers::an_approval_is_answerable_in_a_helper_s_full_view`,
+`config::tests::ui_sidebar_defaults_off_and_layers_like_the_other_ui_settings`.
+
+## Helper model lists as globs, both lists together (2026-12-04)
+
+`helpers.allow_models` and `helpers.deny_models` took an exact name or
+a prefix ending in one `*`, and only one of the two could be in force.
+A pattern is now a glob compiled as a permission rule's argument is
+(`globset`, `*` crossing `/`, so `*opus*` matches a gateway's
+`vendor/model` names), and both lists apply: a model the allow list
+matches (any, with none) that the deny list does not; deny wins. A
+pattern of only `*`s is still refused. Left exact on purpose:
+`endpoints.<name>.models` (it is also the picker's list) and
+`auto.trusted_hosts` (`*.domain` only; a wildcard elsewhere in a host
+would match names anyone can register). Pinned by
+`config::helper_models::tests::both_lists_filter_allow_first_and_deny_wins`
+and `a_pattern_is_a_name_or_a_glob_over_it`.

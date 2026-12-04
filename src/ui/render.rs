@@ -159,14 +159,36 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App) {
 /// [`draw`] with an explicit clock (for deterministic tests).
 pub fn draw_at(frame: &mut Frame<'_>, app: &mut App, now: Instant) {
     let area = frame.area();
+    let [body, status_area] =
+        Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(area);
+    // The side pane, when it shows, takes the right of everything but the
+    // status bar ([`super::sidebar`]); the screen's width decides whether
+    // it does.
+    app.set_sidebar_screen(area.width);
+    let main = match app.sidebar_width() {
+        Some(width) => {
+            let (main, divider, pane) = super::sidebar::split(body, width);
+            super::sidebar::draw_pane(frame, app, divider, pane);
+            main
+        }
+        None => {
+            app.set_sidebar_frame(None);
+            body
+        }
+    };
+    // A helper's full view in place of the transcript has no input: one
+    // row says how to go back instead.
+    let in_view = app.helper_view().is_some();
     // The input block has only a top border, so its inner width is the
     // area's; the prompt prefix takes two columns of each visual row.
     app.input.set_wrap_width(
-        usize::from(area.width)
+        usize::from(main.width)
             .saturating_sub(INPUT_PREFIX_W)
             .max(1),
     );
-    let input_rows = if app.search().is_some() {
+    let input_rows = if in_view {
+        0
+    } else if app.search().is_some() {
         1
     } else {
         app.input.layout().len().clamp(1, MAX_INPUT_LINES) as u16
@@ -175,29 +197,26 @@ pub fn draw_at(frame: &mut Frame<'_>, app: &mut App, now: Instant) {
     let panel_rows = panel.len().min(MAX_PANEL_LINES) as u16;
     // The checklist comes first under the input, then the helper panel.
     let checklist_rows = app.checklist_panel().map_or(0, |list| list.rows()) as u16;
-    let [
-        transcript_area,
-        input_area,
-        checklist_area,
-        panel_area,
-        status_area,
-    ] = Layout::vertical([
+    let [transcript_area, input_area, checklist_area, panel_area] = Layout::vertical([
         Constraint::Min(1),
         Constraint::Length(input_rows + 1),
         Constraint::Length(checklist_rows),
         Constraint::Length(panel_rows),
-        Constraint::Length(1),
     ])
-    .areas(area);
+    .areas(main);
 
     let t = app.theme();
     match app.helper_view() {
         Some(header) => draw_helper_view(frame, app, header, transcript_area),
         None => draw_transcript(frame, app, transcript_area),
     }
-    draw_input(frame, app, input_area, now);
-    if app.modal.is_none() {
-        draw_menu(frame, app, transcript_area, input_area);
+    if in_view {
+        draw_view_hint(frame, app, input_area);
+    } else {
+        draw_input(frame, app, input_area, now);
+        if app.modal.is_none() {
+            draw_menu(frame, app, transcript_area, input_area);
+        }
     }
     if let Some(list) = app.checklist_panel() {
         draw_checklist(frame, list, checklist_area, t);
@@ -365,21 +384,11 @@ fn draw_helper_view(frame: &mut Frame<'_>, app: &mut App, header: BlockId, area:
         _ => Line::default(),
     };
     // Ctrl-C asked whether to stop the helper: the question under its view.
-    let question: Vec<Line<'static>> = app
-        .stop_confirmation()
-        .map(|question| {
-            let style = t.warn;
-            let mut lines: Vec<Line<'static>> = crate::ui::markdown::wrap_text(&question, w)
-                .into_iter()
-                .map(|line| Line::styled(line, style))
-                .collect();
-            lines.push(Line::styled(
-                "y stop it · n, Esc or Ctrl-C keep it running",
-                style.add_modifier(Modifier::BOLD),
-            ));
-            lines
-        })
-        .unwrap_or_default();
+    let question = stop_question_lines(
+        app.stop_confirmation_at(super::helpers::StopAt::InPlace),
+        w,
+        t,
+    );
     let (body, blocks) = app.transcript.helper_view_rows(header, area.width);
     let body_height = height.saturating_sub(1 + question.len());
     let start = app
@@ -414,6 +423,68 @@ fn draw_helper_view(frame: &mut Frame<'_>, app: &mut App, header: BlockId, area:
     ));
     lines.extend(question);
     frame.render_widget(Paragraph::new(lines), area);
+}
+
+/// A full view's stop question (Ctrl-C asked it) as the lines under the
+/// view, `w` wide, with its keys; none when nothing is asked.
+pub(super) fn stop_question_lines(
+    question: Option<String>,
+    w: usize,
+    t: &Theme,
+) -> Vec<Line<'static>> {
+    let Some(question) = question else {
+        return Vec::new();
+    };
+    let style = t.warn;
+    let mut lines: Vec<Line<'static>> = wrap_text(&question, w)
+        .into_iter()
+        .map(|line| Line::styled(line, style))
+        .collect();
+    lines.push(Line::styled(
+        truncate_to_width("y stop it · n, Esc or Ctrl-C keep it running", w),
+        style.add_modifier(Modifier::BOLD),
+    ));
+    lines
+}
+
+/// The row in place of the input while a helper's full view replaces the
+/// transcript: the input's top border, its title naming the keys (and
+/// that a draft waits), the unread count on the right as the input's.
+fn draw_view_hint(frame: &mut Frame<'_>, app: &App, area: Rect) {
+    let t = app.theme();
+    let running = app
+        .helper_view()
+        .and_then(|header| match app.transcript.block(header) {
+            Some(Block::Helper(fold)) => Some(fold.state.is_running()),
+            _ => None,
+        })
+        .unwrap_or(false);
+    // The most needed first: a narrow terminal clips the end.
+    let stop = if running { " · Ctrl-C stops it" } else { "" };
+    let draft = if app.input.is_empty() {
+        ""
+    } else {
+        " · your draft is kept"
+    };
+    let title = format!(" Esc/Enter back{stop}{draft} · PgUp/PgDn scroll · Ctrl+↑/↓ next helper ");
+    let mut block = BorderBlock::default()
+        .borders(Borders::TOP)
+        .border_style(t.faint)
+        .title(title);
+    let unread = app.unread_below();
+    if unread > 0 {
+        block = block.title(
+            Line::from(Span::styled(
+                format!(
+                    " ↓ {} · End to follow ",
+                    crate::text::count(unread, "new line")
+                ),
+                t.warn,
+            ))
+            .right_aligned(),
+        );
+    }
+    frame.render_widget(block, area);
 }
 
 /// The helper panel under the input: one line per helper, indented by
@@ -497,19 +568,28 @@ fn draw_checklist(frame: &mut Frame<'_>, list: &Checklist, area: Rect, t: &Theme
     if more > 0 {
         lines.push(Line::styled(format!("  … and {more} more"), dim));
     }
-    lines.extend(items.iter().map(|item| {
-        let text = truncate_to_width(
-            &format!("  {} {}", item.state.glyph(), sanitize(&item.text)),
-            w,
-        );
-        let style = match item.state {
-            ItemState::Pending => Style::default(),
-            ItemState::InProgress => t.warn.add_modifier(Modifier::BOLD),
-            ItemState::Done => dim,
-        };
-        Line::styled(text, style)
-    }));
+    lines.extend(items.iter().map(|item| checklist_line(item, w, t)));
     frame.render_widget(Paragraph::new(lines), area);
+}
+
+/// One checklist item as the panel and the side pane draw it: its box
+/// and its text, cut to `w`; in progress bold in the warning role, done
+/// dim.
+pub(super) fn checklist_line(
+    item: &super::checklist::ChecklistItem,
+    w: usize,
+    t: &Theme,
+) -> Line<'static> {
+    let text = truncate_to_width(
+        &format!("  {} {}", item.state.glyph(), sanitize(&item.text)),
+        w,
+    );
+    let style = match item.state {
+        ItemState::Pending => Style::default(),
+        ItemState::InProgress => t.warn.add_modifier(Modifier::BOLD),
+        ItemState::Done => Style::default().add_modifier(Modifier::DIM),
+    };
+    Line::styled(text, style)
 }
 
 /// Which panel entries are drawn for `len` helpers with the entry
@@ -594,14 +674,14 @@ enum InputHint {
     ClearInput,
     /// A Ctrl-X chord waits for its second key.
     Chord,
+    /// The side pane has the focus: its keys.
+    Pane,
     /// The history search's keys.
     Search,
     /// The completion menu's keys.
     Menu,
     /// `!` shell mode.
     Shell,
-    /// A helper's full view replaces the transcript.
-    HelperView,
     /// A helper is selected in the panel.
     PanelSelection,
     /// Queued messages can be taken back.
@@ -627,10 +707,10 @@ struct HintFacts {
     busy: bool,
     esc_clear: bool,
     chord: bool,
+    pane: bool,
     search: bool,
     menu: bool,
     shell: bool,
-    helper_view: bool,
     panel_selected: bool,
     input_empty: bool,
     take_back: bool,
@@ -650,10 +730,10 @@ impl InputHint {
             (f.quit_confirm, Self::QuitAgain),
             (f.esc_clear, Self::ClearInput),
             (f.chord, Self::Chord),
+            (f.pane, Self::Pane),
             (f.search, Self::Search),
             (f.menu, Self::Menu),
             (f.shell, Self::Shell),
-            (f.helper_view, Self::HelperView),
             (f.panel_selected, Self::PanelSelection),
             (f.input_empty && f.take_back, Self::TakeBack),
             (f.running, Self::Running),
@@ -687,10 +767,10 @@ fn draw_input(frame: &mut Frame<'_>, app: &App, area: Rect, now: Instant) {
         busy: app.quit_is_busy(),
         esc_clear: app.esc_clear_armed(now),
         chord: app.chord_pending(now),
+        pane: app.sidebar_focused(),
         search: app.search().is_some(),
         menu: app.menu().is_some(),
         shell: app.shell_mode(),
-        helper_view: app.helper_view().is_some(),
         panel_selected: app.panel_selection().is_some(),
         input_empty: app.input.is_empty(),
         take_back: app.can_take_back(),
@@ -704,13 +784,12 @@ fn draw_input(frame: &mut Frame<'_>, app: &App, area: Rect, now: Instant) {
         InputHint::QuitAgain => format!(" Ctrl-D again to {quit} "),
         InputHint::ClearInput => " Esc again to clear the input (saved to history) ".into(),
         InputHint::Chord => " C-x- · C-s send now · C-e edit in $EDITOR ".into(),
+        InputHint::Pane => {
+            " side pane: ↑/↓ PgUp/PgDn scroll · ←/→ tab · Esc or typing returns here ".into()
+        }
         InputHint::Search => " Ctrl-R older · Enter accept · Esc cancel ".into(),
         InputHint::Menu => " Tab completes · ↑/↓ choose · Esc closes the menu ".into(),
         InputHint::Shell => app.shell_mode_hint().into(),
-        InputHint::HelperView => {
-            " Esc back · Ctrl-C stops a running helper · PgUp/PgDn scroll · Enter sends typed text "
-                .into()
-        }
         InputHint::PanelSelection => {
             " Enter opens the helper (empty input; with text Enter sends) · Esc deselects ".into()
         }
@@ -1688,7 +1767,7 @@ fn helper_header(fold: &HelperFold, w: usize, t: &Theme) -> Line<'static> {
 
 /// A helper's header text after `lead`: its tag, then its status, then
 /// `tail` (dim), cut to the width.
-fn helper_line(
+pub(super) fn helper_line(
     fold: &HelperFold,
     status: &str,
     w: usize,
@@ -1799,10 +1878,10 @@ mod tests {
             busy: true,
             esc_clear: true,
             chord: true,
+            pane: true,
             search: true,
             menu: true,
             shell: true,
-            helper_view: true,
             panel_selected: true,
             input_empty: true,
             take_back: true,
@@ -1817,10 +1896,10 @@ mod tests {
             |f| f.quit_confirm = false,
             |f| f.esc_clear = false,
             |f| f.chord = false,
+            |f| f.pane = false,
             |f| f.search = false,
             |f| f.menu = false,
             |f| f.shell = false,
-            |f| f.helper_view = false,
             |f| f.panel_selected = false,
             |f| f.take_back = false,
             |f| f.running = false,
@@ -1839,10 +1918,10 @@ mod tests {
                 InputHint::QuitAgain,
                 InputHint::ClearInput,
                 InputHint::Chord,
+                InputHint::Pane,
                 InputHint::Search,
                 InputHint::Menu,
                 InputHint::Shell,
-                InputHint::HelperView,
                 InputHint::PanelSelection,
                 InputHint::TakeBack,
                 InputHint::Running,

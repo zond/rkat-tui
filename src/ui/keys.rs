@@ -285,6 +285,16 @@ impl App {
                 _ => {}
             }
         }
+        // The side pane takes its keys while it has the focus; the rest
+        // go on below.
+        if self.sidebar_focused() && self.sidebar_key(key) {
+            return;
+        }
+        // A helper's full view in place of the transcript has no input.
+        if self.helper_view().is_some() {
+            self.helper_view_key(key, now, fx);
+            return;
+        }
         if self.menu_key(key) {
             return;
         }
@@ -301,34 +311,26 @@ impl App {
         }
         let action = keymap::map_key(key, self.input.is_empty());
         let page = self.viewport_height.saturating_sub(2).max(1);
-        let view = self.helper_view();
         match action {
             // With an empty input, Enter acts on the panel selection; with
             // text it submits as always.
             Action::Submit => match self.panel_selection() {
-                Some(id) if self.input.is_empty() => self.toggle_helper_view(id),
+                Some(id) if self.input.is_empty() => self.open_helper(id, true),
                 // `\`+Enter at the end of a line inserts a newline.
                 _ if self.input.backslash_newline() => {}
                 _ => self.submit(now, fx),
             },
-            // Esc in a helper's view goes back to the transcript at once
-            // (a pending `/btw` takes it first); it neither interrupts the
-            // agent nor arms Esc-Esc. The next Esc drops the selection.
-            Action::Escape if view.is_some() => {
-                if self.btw_pending() {
-                    self.cancel_btw(fx);
-                } else {
-                    self.helper_view = None;
-                    self.clear_selection();
-                }
-            }
-            // Ctrl-C in a helper's view asks whether to stop a running one
-            // (or says it is not running); it never reaches the agent's
-            // interrupt or the quit ladder.
-            Action::CtrlC if view.is_some() => self.ask_stop_in_view(),
             Action::Escape if self.panel_selection().is_some() => self.panel_selected = None,
-            Action::HelperPrev => self.move_panel_selection(false),
-            Action::HelperNext => self.move_panel_selection(true),
+            Action::HelperPrev => {
+                self.move_panel_selection(false);
+                self.follow_selection();
+            }
+            Action::HelperNext => {
+                self.move_panel_selection(true);
+                self.follow_selection();
+            }
+            Action::ToggleSidebar => self.toggle_sidebar(fx),
+            Action::SidebarFocus => self.focus_sidebar(),
             Action::Newline => self.input.newline(),
             Action::CtrlC => self.ctrl_c(pressed == Pressed::CtrlCArmed, now, fx),
             Action::CtrlD if !self.input.is_empty() => self.input.delete(),
@@ -337,7 +339,7 @@ impl App {
             Action::Edit(EditAction::Up) if self.input.is_empty() && self.can_take_back() => {
                 self.take_back_queued(fx);
             }
-            Action::ToggleDetail => self.toggle_detail(view),
+            Action::ToggleDetail => self.toggle_detail(None),
             Action::ToggleChecklist => self.toggle_checklist(fx),
             Action::Stash => {
                 if let StashOutcome::Stashed {

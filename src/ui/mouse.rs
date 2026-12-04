@@ -143,6 +143,10 @@ impl App {
     }
 
     pub(super) fn mouse(&mut self, m: MouseEvent, now: Instant) -> bool {
+        // The side pane's divider, tabs and wheel first.
+        if let Some(redraw) = self.sidebar_mouse(&m) {
+            return redraw;
+        }
         match m.kind {
             // Over the help the wheel scrolls the help.
             MouseEventKind::ScrollUp => match &mut self.modal {
@@ -201,7 +205,12 @@ impl App {
             && picker.editing()
         {
             picker.type_text(text);
+        } else if self.helper_view().is_some() {
+            // A helper's full view in place of the transcript has no
+            // input: the paste goes nowhere (the draft waits as it is).
         } else if self.modal.is_none() {
+            // Typed text takes the focus back from the side pane.
+            self.sidebar.focused = false;
             self.mode.end_chord();
             if let InputMode::Search(searching) = &mut self.mode {
                 for c in text.chars().filter(|c| !c.is_control()) {

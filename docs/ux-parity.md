@@ -53,7 +53,7 @@ official tables name, then niche features.
 | 36 | External editor | `Ctrl+G` or `Ctrl+X Ctrl+E` | `Ctrl+G` or `Ctrl+X Ctrl+E` | same |
 | 37 | Redraw | `Ctrl+L` | `Ctrl+L` | same |
 | 38 | Background a task | `Ctrl+B`; `/tasks` (`/bashes`) | no key; the agent can `assign` a helper to run a command while it works; `/tasks` is `/helpers` | missing (no background shell jobs) |
-| 39 | Subagents: watch and expand | collapsed subagent lines, `Ctrl+O` to expand; `/tasks` lists background subagents; `Ctrl+X Ctrl+K` stops them | a helper panel: `Ctrl+↑/↓` selects, `Enter` opens a helper's full view; `/helpers` lists them to open, fold or stop ([Watching helpers](manual.md#watching-helpers)) | differs (a full view per helper; stopped one at a time) |
+| 39 | Subagents: watch and expand | collapsed subagent lines, `Ctrl+O` to expand; `/tasks` lists background subagents; `Ctrl+X Ctrl+K` stops them | a helper panel: `Ctrl+↑/↓` selects, `Enter` opens a helper's full view (in the side pane when it shows, else in place of the transcript, without the input); `/helpers` lists them to open, fold or stop ([Watching helpers](manual.md#watching-helpers)) | differs (a full view per helper; stopped one at a time) |
 | 40 | Thinking toggle | `Alt+T` (`Option+T`); `/effort` | none; set per model under `[thinking]` in `tui.toml` ([Thinking](manual.md#thinking)) | missing |
 | 41 | Switch model, keeping the prompt | `Alt+P` (`Option+P`) | `Alt+P` | same |
 | 42 | Undo an input edit | `Ctrl+_` | `Ctrl+_` | same |
@@ -98,7 +98,10 @@ rkat-tui has these with no CC counterpart:
 - `/wire` connects agents across workspaces, and its picker removes a
   wire (`d` on the wire's row)
   ([Wiring agents across workspaces](manual.md#wiring-agents-across-workspaces));
-- `//`, `\#` and `\!` send a literal `/`, `#` or `!`.
+- `//`, `\#` and `\!` send a literal `/`, `#` or `!`;
+- a side pane (`Alt+S`, `/sidebar`; `Alt+O` focuses it) with the tasks,
+  the live helpers, the model and the context, and a helper's live full
+  view beside the transcript ([Side pane](manual.md#side-pane)).
 
 ## Sources
 

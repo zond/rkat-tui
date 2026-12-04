@@ -85,9 +85,8 @@ impl Checklist {
         Self { items }
     }
 
-    /// Every item, newest-updated last.
+    /// Every item, newest-updated last (the side pane lists them all).
     #[must_use]
-    #[cfg(any(test, feature = "test-support"))]
     pub fn items(&self) -> &[ChecklistItem] {
         &self.items
     }

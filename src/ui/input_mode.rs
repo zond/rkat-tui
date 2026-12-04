@@ -38,8 +38,8 @@
 //!   no key disarms it, only its window.
 //! - The last interrupt (`App::last_interrupt`): presses within its window
 //!   belong to it, in any mode.
-//! - The question whether to stop a helper (`OpenHelperView::confirm_stop`):
-//!   the open helper view's own, and gone with it.
+//! - The question whether to stop a helper (`App::stop_asked`): asked by
+//!   a full view (in place or in the side pane), and gone with it.
 //! - A dialog's arming (`App::arming`): the dialogs' keys, not the input's.
 //!
 //! # What cannot be represented

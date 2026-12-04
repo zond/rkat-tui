@@ -622,24 +622,34 @@ impl Written {
             }
             .to_string(),
         );
-        if self.after.source > self.level {
-            let held = in_force_words(self.setting, &self.after);
-            parts.push(match self.after.source {
-                Level::CommandLine => format!(
-                    "the daemon's command line sets it ({held}), which wins until the daemon restarts"
-                ),
-                Level::Project if self.setting.project == ProjectRule::OnlyLower => format!(
-                    "the project's .rkat/tui.toml lowers it to {held}, which wins"
-                ),
-                Level::Project => {
-                    format!("the project's .rkat/tui.toml sets it ({held}), which wins")
-                }
-                _ => format!(
-                    "this workspace's tui.toml sets it ({held}), which wins here: /unset {key} removes it"
-                ),
-            });
-        }
+        parts.extend(self.overridden());
         parts.join("; ")
+    }
+
+    /// Which higher layer decides the value in force, when one does (the
+    /// value written is then not the one in force), in the words the
+    /// confirmation uses.
+    #[must_use]
+    pub fn overridden(&self) -> Option<String> {
+        if self.after.source <= self.level {
+            return None;
+        }
+        let key = self.setting.key;
+        let held = in_force_words(self.setting, &self.after);
+        Some(match self.after.source {
+            Level::CommandLine => format!(
+                "the daemon's command line sets it ({held}), which wins until the daemon restarts"
+            ),
+            Level::Project if self.setting.project == ProjectRule::OnlyLower => {
+                format!("the project's .rkat/tui.toml lowers it to {held}, which wins")
+            }
+            Level::Project => {
+                format!("the project's .rkat/tui.toml sets it ({held}), which wins")
+            }
+            _ => format!(
+                "this workspace's tui.toml sets it ({held}), which wins here: /unset {key} removes it"
+            ),
+        })
     }
 }
 

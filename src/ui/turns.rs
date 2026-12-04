@@ -284,6 +284,9 @@ impl App {
                 {
                     self.helper_view = None;
                 }
+                if self.sidebar.helper == Some(block) {
+                    self.sidebar.helper = None;
+                }
             }
         }
     }

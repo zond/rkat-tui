@@ -293,6 +293,8 @@ pub enum Command {
         /// Written to the user's own `tui.toml` (`--user`).
         user: bool,
     },
+    /// `/sidebar [on|off]`: show or hide the side pane (`None`: toggle).
+    Sidebar(Option<bool>),
     /// `/model [id | refresh]`.
     Model(ModelCommand),
     /// `/help`.
@@ -717,6 +719,23 @@ pub static COMMANDS: &[CommandSpec] = &[
         parse: parse_theme,
     },
     CommandSpec {
+        name: "sidebar",
+        aliases: &[],
+        usage: "[on | off]",
+        summary: "show or hide the side pane",
+        help: &[
+            (
+                "/sidebar",
+                "show or hide the side pane right of the conversation (Alt+S):\nits Status tab lists the tasks, the live helpers, the model\nand the context; its Helper tab shows the helper Enter opened;\nonly on a terminal at least 100 columns wide",
+            ),
+            (
+                "/sidebar on|off",
+                "show it or hide it; recorded for this workspace as [ui] sidebar",
+            ),
+        ],
+        parse: parse_sidebar,
+    },
+    CommandSpec {
         name: "auto",
         aliases: &[],
         usage: "[on | off | resume | stats | check | model]",
@@ -1103,6 +1122,16 @@ fn parse_theme(rest: &str) -> Option<Command> {
     }
 }
 
+/// `/sidebar [on|off]`.
+fn parse_sidebar(rest: &str) -> Option<Command> {
+    match words(rest).as_slice() {
+        [] => Some(Command::Sidebar(None)),
+        ["on"] => Some(Command::Sidebar(Some(true))),
+        ["off"] => Some(Command::Sidebar(Some(false))),
+        _ => None,
+    }
+}
+
 /// `/set <key> <value> [--user]`: the value is the rest of the line.
 fn parse_set(rest: &str) -> Option<Command> {
     let (rest, user) = split_user(rest);
@@ -1196,12 +1225,20 @@ Keys:
                                  task_create/task_update list: ☐ pending, ◐ in progress, ☑ done;
                                  nothing shows while there are no tasks; saved as [ui] checklist)
   Ctrl+Up/Down                   select a helper in the panel under the input (newest first);
-                                 Enter on an empty input opens its full view (PgUp/PgDn scroll
-                                 it; Esc goes back at once, after a pending /btw takes the first;
-                                 Ctrl-C asks whether to stop a running helper: y stops it and the
-                                 view stays, n, Esc or Ctrl-C keeps it and stays; quitting is from
-                                 the transcript);
+                                 Enter on an empty input opens its full view: in the side pane
+                                 when it shows, else in place of the transcript, without the
+                                 input (your draft waits, cursor and all). There Up/Down, PgUp/
+                                 PgDn, Home/End scroll; Ctrl+Up/Down show the next helper; Esc
+                                 or Enter go back at once; Ctrl-C asks whether to stop a running
+                                 helper: y stops it and the view stays, n, Esc or Ctrl-C keeps it
+                                 and stays; typing does nothing; quitting is from the transcript;
                                  a click unfolds a header
+  Alt+S                          show or hide the side pane right of the conversation (as
+                                 /sidebar; saved as [ui] sidebar; needs 100 columns: below that
+                                 it hides until the terminal is wider, and a full view open in
+                                 place moves into it then). Drag its border to resize
+  Alt+O                          move the focus into the side pane and back (a click in it
+                                 focuses it, a click in the conversation returns)
   Ctrl-R                         search history (Ctrl-R again: older · Enter accept · Esc cancel)
   Ctrl-X Ctrl-S                  send now: interrupt the turn and send your waiting messages,
                                  then the input, as the next run (sends normally when idle)
@@ -1250,6 +1287,14 @@ Approval prompt:
   PgUp/PgDn, Home/End            while they are shown whole: scroll them, start, end
   s                              stop the turn; on a helper's prompt it stops that helper only
                                  (Ctrl-C stops the open prompt and the others of its caller)
+Side pane (focused: its border is heavy, its tab reversed):
+  Up/Down, PgUp/PgDn, Home/End   scroll the tab (the mouse wheel over the pane too)
+  Left/Right                     the other tab (Status, Helper; a click on a tab too)
+  Esc, Alt+O                     focus back on the conversation
+  Ctrl-C                         on the Helper tab: ask whether to stop its helper (y stops it;
+                                 n, Esc or Ctrl-C keep it); on the Status tab, and with the
+                                 focus on the conversation, Ctrl-C is the conversation's
+  (typing, Enter, a paste)       goes to the input, and the focus with it
 Agent picker (/agents):
   Up/Down, j/k, Enter            move; switch to the agent (the last row starts a new one)
   d, then y                      retire the agent: only one idle with no client (its
@@ -1573,7 +1618,7 @@ mod tests {
         // alias left behind.
         assert!(super::spec("approve").is_none());
         assert!(!help_text().contains("/approve"), "{}", help_text());
-        assert_eq!(seen.len(), 39);
+        assert_eq!(seen.len(), 40);
         // `/help`'s "Commands:" rows come from the specs, in their order.
         let commands = HelpView::Commands.text();
         let mut at = 0;
@@ -2302,6 +2347,8 @@ mod tests {
             }
             Action::ScrollTop | Action::ScrollBottom => &["Home/End"],
             Action::HelperPrev | Action::HelperNext => &["Ctrl+Up/Down"],
+            Action::ToggleSidebar => &["Alt+S"],
+            Action::SidebarFocus => &["Alt+O"],
             Action::None => &[],
             Action::Edit(edit) => match edit {
                 // The typed characters that mean something in the input.

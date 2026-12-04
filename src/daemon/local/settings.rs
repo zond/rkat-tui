@@ -104,6 +104,7 @@ impl Local {
         }
         Outcome {
             warning: (!warnings.is_empty()).then(|| warnings.join("\n")),
+            overridden: written.overridden(),
             ..Outcome::ok(text)
         }
     }

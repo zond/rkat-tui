@@ -126,6 +126,7 @@ fn rules_file_round_trip() {
             mouse: Some(false),
             checklist: Some(ChecklistView::Shown),
             theme: Some(super::settings::ThemeName::Muted),
+            sidebar: Some(true),
         }),
     };
     let text = toml::to_string_pretty(&file).unwrap();
@@ -572,6 +573,31 @@ fn ui_theme_layers_like_the_other_ui_settings() {
     write(&project, "");
     let layered = load_layered_with(&realm, Some(&user), &project, None).unwrap();
     assert_eq!(layered.ui.theme, Some(ThemeName::Terminal));
+}
+
+/// `ui.sidebar`: off by default; the workspace's file turns it on, a
+/// project's `.rkat/tui.toml` may set it (a pure UI setting, as
+/// `ui.theme`), the command line beats both; a value that is no bool is
+/// refused.
+#[test]
+fn ui_sidebar_defaults_off_and_layers_like_the_other_ui_settings() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (realm, project) = (tmp.path().join("realm"), tmp.path().join("p"));
+    write(&realm, "");
+    write(&project, "");
+    let layered = load_layered_with(&realm, None, &project, None).unwrap();
+    assert!(!layered.ui.sidebar);
+    write(&realm, "[ui]\nsidebar = true\n");
+    let layered = load_layered_with(&realm, None, &project, None).unwrap();
+    assert!(layered.ui.sidebar);
+    write(&project, "[ui]\nsidebar = false\n");
+    let layered = load_layered_with(&realm, None, &project, None).unwrap();
+    assert!(!layered.ui.sidebar, "the project's file may set it");
+    let overlay = cli("[ui]\nsidebar = true\n");
+    let layered = load_layered_with(&realm, None, &project, Some(&overlay)).unwrap();
+    assert!(layered.ui.sidebar, "the command line beats the project");
+    write(&realm, "[ui]\nsidebar = \"wide\"\n");
+    assert!(load_layered_with(&realm, None, &project, None).is_err());
 }
 
 #[test]
