@@ -11,7 +11,9 @@ use ratatui::widgets::{Block as BorderBlock, Borders, Clear, Paragraph};
 use super::theme::Theme;
 
 use super::checklist::{Checklist, ItemState};
-use super::markdown::{display_width, render_markdown_in, sanitize, truncate_to_width, wrap_text};
+use super::markdown::{
+    RowKind, display_width, render_markdown_rows, sanitize, truncate_to_width, wrap_text,
+};
 use super::modal::draw_modal;
 use super::transcript::{
     Block, BlockId, DiffView, HelperFold, HelperState, NoticeLevel, Preview, ShellState, ToolState,
@@ -1348,15 +1350,11 @@ fn block_lines_raw(block: &Block, width: u16, t: &Theme) -> Vec<Line<'static>> {
             prefixed(&shown, w, "› ", "  ", style, &mut out);
         }
         Block::Assistant { md } => {
-            for (i, line) in render_markdown_in(md, (w - 2) as u16, t)
-                .into_iter()
-                .enumerate()
-            {
-                let p = if i == 0 { "• " } else { "  " };
-                let mut spans = vec![Span::raw(p)];
-                spans.extend(line.spans);
-                out.push(Line::from(spans));
-            }
+            out.extend(
+                margined_markdown(md, w, "• ", t)
+                    .into_iter()
+                    .map(|(line, _)| line),
+            );
         }
         Block::Reasoning { text, collapsed } => {
             let style = dim.add_modifier(Modifier::ITALIC);
@@ -1668,6 +1666,39 @@ fn block_lines_raw(block: &Block, width: u16, t: &Theme) -> Vec<Line<'static>> {
 /// Lines of a folded outcome's Markdown that show.
 pub const OUTCOME_PREVIEW_LINES: usize = 4;
 
+/// The columns before an answer's prose: its first row's bullet, then
+/// indentation.
+pub const ANSWER_MARGIN: usize = 2;
+
+/// Markdown `md` as the transcript draws it `w` wide (`w` at least
+/// [`ANSWER_MARGIN`]), each row with its kind: prose behind the
+/// two-column margin (`first` on the first row, spaces on the rest), a
+/// code block's fences and lines from column 0 at the full width, with
+/// nothing before them, so that a terminal's own selection copies the
+/// code exactly as written.
+pub fn margined_markdown(
+    md: &str,
+    w: usize,
+    first: &str,
+    t: &Theme,
+) -> Vec<(Line<'static>, RowKind)> {
+    let text_w = u16::try_from(w.saturating_sub(ANSWER_MARGIN)).unwrap_or(u16::MAX);
+    let code_w = u16::try_from(w).unwrap_or(u16::MAX);
+    render_markdown_rows(md, text_w, code_w, t)
+        .into_iter()
+        .enumerate()
+        .map(|(i, row)| {
+            if row.kind.is_code() {
+                return (row.line, row.kind);
+            }
+            let lead = if i == 0 { first } else { "  " };
+            let mut spans = vec![Span::raw(lead.to_string())];
+            spans.extend(row.line.spans);
+            (Line::from(spans), row.kind)
+        })
+        .collect()
+}
+
 /// A detached job's outcome: `⚙ <header>`, then its Markdown indented,
 /// only the first [`OUTCOME_PREVIEW_LINES`] while `collapsed` with a line
 /// saying how to see the rest.
@@ -1688,22 +1719,14 @@ fn outcome_lines(
     if md.is_empty() {
         return;
     }
-    let lines = render_markdown_in(
-        md,
-        u16::try_from(w.saturating_sub(2)).unwrap_or(u16::MAX),
-        t,
-    );
+    let lines = margined_markdown(md, w, "  ", t);
     let total = lines.len();
     let shown = if collapsed {
         OUTCOME_PREVIEW_LINES.min(total)
     } else {
         total
     };
-    for line in lines.into_iter().take(shown) {
-        let mut spans = vec![Span::raw("  ")];
-        spans.extend(line.spans);
-        out.push(Line::from(spans));
-    }
+    out.extend(lines.into_iter().take(shown).map(|(line, _)| line));
     if shown < total {
         out.push(Line::styled(
             truncate_to_width(

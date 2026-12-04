@@ -380,6 +380,7 @@ pub async fn run_ui(
             let (level, text) = copy_notice(
                 copy.text.chars().count(),
                 copy.truncated,
+                copy.what.as_deref(),
                 via,
                 !copied_before,
                 write_clipboard(&copy.text, via, terminal.backend_mut()).as_ref(),

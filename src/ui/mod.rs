@@ -315,6 +315,9 @@ pub struct QueuedCopy {
     pub text: String,
     /// Whether the cap cut it.
     pub truncated: bool,
+    /// What it is, when the copy notice should say (`/copy code`'s
+    /// `bash code block, 3 lines`).
+    pub what: Option<String>,
 }
 
 /// What the user's external editor opens ([`LocalEffect::ExternalEditor`]).

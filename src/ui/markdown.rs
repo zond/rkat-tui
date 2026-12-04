@@ -6,7 +6,7 @@
 //! streaming assistant block, so it never allocates per character beyond the
 //! output and tolerates partial input (unclosed fences, emphasis, tables).
 
-use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
@@ -41,7 +41,7 @@ pub mod style {
     pub const STRONG: Style = Style::new().add_modifier(Modifier::BOLD);
     /// `~~strikethrough~~`.
     pub const STRIKETHROUGH: Style = Style::new().add_modifier(Modifier::CROSSED_OUT);
-    /// Code block left gutter, the block-quote `│` bar and a rule.
+    /// A code block's fences, the block-quote `│` bar and a rule.
     pub const fn faint(t: &Theme) -> Style {
         t.faint.add_modifier(Modifier::DIM)
     }
@@ -82,41 +82,158 @@ pub mod style {
 
 /// Bullet glyphs by list nesting depth (cycled).
 const BULLETS: [&str; 3] = ["• ", "◦ ", "▪ "];
-/// Gutter drawn left of code-block lines.
-const CODE_GUTTER: &str = "▎ ";
+/// The fence drawn around an indented code block, which has none.
+const PLAIN_FENCE: &str = "```";
 /// Block-quote prefix.
 const QUOTE_BAR: &str = "│ ";
 /// Column separator for tables.
 const TABLE_SEP: &str = " │ ";
 
+/// The parser's extensions, the same for drawing and for `/copy code`.
+const OPTIONS: Options = Options::ENABLE_TABLES
+    .union(Options::ENABLE_STRIKETHROUGH)
+    .union(Options::ENABLE_TASKLISTS);
+
+/// What a rendered row is: where it may be drawn and how its text is
+/// copied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowKind {
+    /// Prose, a heading, a list, a quote, a table or a rule, drawn after
+    /// its containers' prefix of `prefix` columns (a list item's marker,
+    /// its indentation, quote bars). `wrapped`: the row goes on with the
+    /// line of the row above (a soft wrap of one paragraph line).
+    Text { prefix: usize, wrapped: bool },
+    /// A code block's opening or closing fence: no prefix, drawn faint.
+    Fence,
+    /// A line of a code block: no prefix, nothing added. `wrapped`: the
+    /// row goes on with the code line of the row above.
+    Code { wrapped: bool },
+}
+
+impl RowKind {
+    /// Whether the row belongs in the left column of its container
+    /// (a code block's): nothing goes before it.
+    #[must_use]
+    pub const fn is_code(self) -> bool {
+        matches!(self, Self::Fence | Self::Code { .. })
+    }
+}
+
+/// One rendered row and what it is.
+#[derive(Debug, Clone)]
+pub struct MdRow {
+    pub line: Line<'static>,
+    pub kind: RowKind,
+}
+
 /// Render markdown into wrapped, styled lines at most `width` columns wide.
 ///
 /// Paragraphs, headings and list items are word-wrapped (single newlines inside a
 /// paragraph are kept as line breaks, which matches how models format chat output).
-/// Code blocks are never wrapped; over-long lines are clipped by ratatui. Partial
-/// markdown (as seen while streaming) renders as well as it parses and never fails.
-/// Always returns at least one line.
-/// The colours are theme `t`'s.
+/// A code block is drawn as on a plain screen: its opening fence as written
+/// (` ``` ` around an indented block), the code with nothing before it in
+/// the left column (nested in a list or a quote too), over-long lines
+/// broken at the width with the rest in the left column again, then the
+/// closing fence once it is written. Partial markdown (as seen while
+/// streaming) renders as well as it parses and never fails. Always returns
+/// at least one line. The colours are theme `t`'s.
 pub fn render_markdown_in(md: &str, width: u16, t: &Theme) -> Vec<Line<'static>> {
-    let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
-    let mut r = Renderer::new(usize::from(width), t);
-    for event in Parser::new_ext(md, opts) {
-        r.event(event);
-    }
-    r.finish()
+    render(md, width, width, t)
+        .finish()
+        .into_iter()
+        .map(|row| row.line)
+        .collect()
+}
+
+/// [`render_markdown_in`] with each row's kind, its prose `width` wide and
+/// its code blocks `code_width` wide (the transcript draws prose behind
+/// the answer's margin and code from its left edge).
+#[must_use]
+pub fn render_markdown_rows(md: &str, width: u16, code_width: u16, t: &Theme) -> Vec<MdRow> {
+    render(md, width, code_width, t).finish()
 }
 
 /// Where the links (their text and their ` (url)`) and the inline code
-/// spans of `md` go when it is rendered `width` wide: what a click on a
-/// rendered cell opens, found by its line and column, never by its words.
+/// spans of `md` go when it is rendered as [`render_markdown_rows`] does:
+/// what a click on a rendered cell opens, found by its line and column,
+/// never by its words.
 #[must_use]
-pub fn markdown_hits(md: &str, width: u16, t: &Theme) -> Vec<LinkHit> {
-    let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
-    let mut r = Renderer::new(usize::from(width), t);
-    for event in Parser::new_ext(md, opts) {
-        r.event(event);
+pub fn markdown_hits(md: &str, width: u16, code_width: u16, t: &Theme) -> Vec<LinkHit> {
+    render(md, width, code_width, t).finish_with_hits().1
+}
+
+/// `md` through the renderer.
+fn render(md: &str, width: u16, code_width: u16, t: &Theme) -> Renderer {
+    let mut r = Renderer::new(usize::from(width), usize::from(code_width), t);
+    for (event, range) in Parser::new_ext(md, OPTIONS).into_offset_iter() {
+        match event {
+            Event::Start(Tag::CodeBlock(kind)) => {
+                let fenced = matches!(kind, CodeBlockKind::Fenced(_));
+                r.start_code(fenced, md.get(range).unwrap_or_default());
+            }
+            event => r.event(event),
+        }
     }
-    r.finish_with_hits().1
+    r
+}
+
+/// A code block of an answer, as `/copy code` copies it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodeText {
+    /// The language its fence names (the info string's first word).
+    pub lang: Option<String>,
+    /// Its text between the fences, as the agent wrote it.
+    pub text: String,
+}
+
+/// The code blocks of `md`, in order, as the renderer's parser reads them.
+#[must_use]
+pub fn code_blocks(md: &str) -> Vec<CodeText> {
+    let mut out = Vec::new();
+    let mut open: Option<CodeText> = None;
+    for event in Parser::new_ext(md, OPTIONS) {
+        match event {
+            Event::Start(Tag::CodeBlock(kind)) => {
+                let lang = match kind {
+                    CodeBlockKind::Fenced(info) => {
+                        info.split_whitespace().next().map(str::to_string)
+                    }
+                    CodeBlockKind::Indented => None,
+                };
+                open = Some(CodeText {
+                    lang,
+                    text: String::new(),
+                });
+            }
+            Event::Text(text) => {
+                if let Some(block) = open.as_mut() {
+                    block.text.push_str(&text);
+                }
+            }
+            Event::End(TagEnd::CodeBlock) => out.extend(open.take()),
+            _ => {}
+        }
+    }
+    out.extend(open);
+    out
+}
+
+/// The opening fence of the fenced code block whose source is `src`, and
+/// its closing fence once one is written; both as the agent wrote them.
+fn fences(src: &str) -> (String, Option<String>) {
+    let bare = |line: &str| {
+        line.trim_start_matches([' ', '\t', '>'])
+            .trim_end()
+            .to_string()
+    };
+    let mut lines = src.lines();
+    let open = bare(lines.next().unwrap_or_default());
+    let mark = open.chars().next().unwrap_or('`');
+    let len = open.chars().take_while(|c| *c == mark).count();
+    let close = lines.next_back().map(bare).filter(|line| {
+        line.chars().count() >= len && !line.is_empty() && line.chars().all(|c| c == mark)
+    });
+    (open, close)
 }
 
 /// [`render_markdown_in`] in the `terminal` theme.
@@ -178,17 +295,29 @@ struct TableState {
     in_head: bool,
 }
 
+/// A code block being read.
+#[derive(Debug)]
+struct OpenCode {
+    text: String,
+    /// Its opening fence as written.
+    open: String,
+    /// Its closing fence, once written.
+    close: Option<String>,
+}
+
 #[derive(Debug)]
 struct Renderer {
     width: usize,
-    out: Vec<Line<'static>>,
+    /// The width code blocks are drawn in (from the left column).
+    code_width: usize,
+    out: Vec<MdRow>,
     containers: Vec<Container>,
     toks: Vec<Tok>,
     word: Vec<Part>,
     word_width: usize,
     inline: Vec<Style>,
     links: Vec<(String, usize)>,
-    code: Option<String>,
+    code: Option<OpenCode>,
     table: Option<TableState>,
     /// Emit a blank separator line before the next output line, with the prefix
     /// of the first `n` containers.
@@ -206,10 +335,11 @@ struct Renderer {
 }
 
 impl Renderer {
-    fn new(width: usize, theme: &Theme) -> Self {
+    fn new(width: usize, code_width: usize, theme: &Theme) -> Self {
         Self {
             theme: *theme,
             width,
+            code_width: code_width.max(1),
             out: Vec::new(),
             containers: Vec::new(),
             toks: Vec::new(),
@@ -227,21 +357,55 @@ impl Renderer {
         }
     }
 
-    fn finish(self) -> Vec<Line<'static>> {
+    fn finish(self) -> Vec<MdRow> {
         self.finish_with_hits().0
     }
 
-    /// The lines, and where the links and code spans went in them.
-    fn finish_with_hits(mut self) -> (Vec<Line<'static>>, Vec<LinkHit>) {
+    /// The rows, and where the links and code spans went in them.
+    fn finish_with_hits(mut self) -> (Vec<MdRow>, Vec<LinkHit>) {
         if let Some(code) = self.code.take() {
-            self.emit_code(&code);
+            self.emit_code(code);
         }
         self.flush_inline();
         self.flush_pending_markers();
         if self.out.is_empty() {
-            self.out.push(Line::default());
+            self.out.push(MdRow {
+                line: Line::default(),
+                kind: RowKind::Text {
+                    prefix: 0,
+                    wrapped: false,
+                },
+            });
         }
         (self.out, self.hits)
+    }
+
+    /// A code block starts; `src` is its source, fences included.
+    fn start_code(&mut self, fenced: bool, src: &str) {
+        self.flush_inline();
+        // An item whose first content is the block: its marker first, on
+        // a line of its own (the block's rows take no prefix).
+        if self.containers.iter().any(|c| {
+            matches!(
+                c,
+                Container::Item {
+                    marker_pending: true,
+                    ..
+                }
+            )
+        }) {
+            self.emit_line(Vec::new());
+        }
+        let (open, close) = if fenced {
+            fences(src)
+        } else {
+            (PLAIN_FENCE.to_string(), Some(PLAIN_FENCE.to_string()))
+        };
+        self.code = Some(OpenCode {
+            text: String::new(),
+            open,
+            close,
+        });
     }
 
     /// A new target `text` (a link's destination, a code span's text),
@@ -296,10 +460,7 @@ impl Renderer {
                 self.flush_inline();
                 self.containers.push(Container::Quote);
             }
-            Tag::CodeBlock(_) => {
-                self.flush_inline();
-                self.code = Some(String::new());
-            }
+            // Code blocks start in [`Self::start_code`], with their source.
             Tag::List(start) => {
                 self.flush_inline();
                 self.containers.push(Container::List { next: start });
@@ -380,7 +541,7 @@ impl Renderer {
             }
             TagEnd::CodeBlock => {
                 if let Some(code) = self.code.take() {
-                    self.emit_code(&code);
+                    self.emit_code(code);
                 }
                 self.mark_blank();
             }
@@ -460,7 +621,7 @@ impl Renderer {
 
     fn text(&mut self, text: &str) {
         if let Some(code) = self.code.as_mut() {
-            code.push_str(text);
+            code.text.push_str(text);
             return;
         }
         if let Some(cell) = self.table.as_mut().and_then(|t| t.cell.as_mut()) {
@@ -571,7 +732,7 @@ impl Renderer {
         }
         let toks = std::mem::take(&mut self.toks);
         let avail = self.avail();
-        for line in wrap_tokens(toks, avail) {
+        for (wrapped, line) in wrap_tokens(toks, avail) {
             // Where each target's pieces go on the line, after its prefix.
             let mut col = 0;
             let mut stretches: Vec<(usize, usize, usize)> = Vec::new();
@@ -587,11 +748,11 @@ impl Renderer {
                 col += w;
                 spans.push(Span::styled(s, st));
             }
-            self.emit_line(spans);
+            self.emit_text_line(spans, wrapped);
             let Some(emitted) = self.out.last() else {
                 continue;
             };
-            let prefix = emitted.width().saturating_sub(col);
+            let prefix = emitted.line.width().saturating_sub(col);
             let line_at = self.out.len() - 1;
             for (target, from, to) in stretches {
                 if let Some(text) = self.targets.get(target) {
@@ -608,14 +769,37 @@ impl Renderer {
 
     // ---- block content --------------------------------------------------
 
-    fn emit_code(&mut self, code: &str) {
-        let body = code.strip_suffix('\n').unwrap_or(code);
-        for raw in body.split('\n') {
-            let clean = sanitize(raw);
-            self.emit_line(vec![
-                Span::styled(CODE_GUTTER, style::faint(&self.theme)),
-                Span::styled(clean, self.theme.code_block),
-            ]);
+    /// A code block as on a plain screen: its fences faint, its lines in
+    /// the code style, all from the left column with nothing before them
+    /// and nothing after; a line wider than the code width goes on in the
+    /// left column of the next row.
+    fn emit_code(&mut self, code: OpenCode) {
+        let faint = style::faint(&self.theme);
+        self.push_row(
+            Line::from(Span::styled(sanitize(&code.open), faint)),
+            RowKind::Fence,
+        );
+        if !code.text.is_empty() {
+            let body = code.text.strip_suffix('\n').unwrap_or(&code.text);
+            for raw in body.split('\n') {
+                for (i, piece) in hard_wrap(&sanitize(raw), self.code_width)
+                    .into_iter()
+                    .enumerate()
+                {
+                    let line = if piece.is_empty() {
+                        Line::default()
+                    } else {
+                        Line::from(Span::styled(piece, self.theme.code_block))
+                    };
+                    self.push_row(line, RowKind::Code { wrapped: i > 0 });
+                }
+            }
+        }
+        if let Some(close) = code.close {
+            self.push_row(
+                Line::from(Span::styled(sanitize(&close), faint)),
+                RowKind::Fence,
+            );
         }
     }
 
@@ -828,6 +1012,31 @@ impl Renderer {
     }
 
     fn emit_line(&mut self, content: Vec<Span<'static>>) {
+        self.emit_text_line(content, false);
+    }
+
+    /// A row of `content` behind its containers' prefix; `wrapped`: it
+    /// goes on with the line of the row above.
+    fn emit_text_line(&mut self, content: Vec<Span<'static>>, wrapped: bool) {
+        self.blank_if_pending();
+        let spans = self.prefix(self.containers.len(), true);
+        let prefix = spans.iter().map(Span::width).sum();
+        let mut spans = spans;
+        spans.extend(content);
+        self.out.push(MdRow {
+            line: Line::from(spans),
+            kind: RowKind::Text { prefix, wrapped },
+        });
+    }
+
+    /// A row with nothing before it (a code block's).
+    fn push_row(&mut self, line: Line<'static>, kind: RowKind) {
+        self.blank_if_pending();
+        self.out.push(MdRow { line, kind });
+    }
+
+    /// The blank separator line asked for, if any.
+    fn blank_if_pending(&mut self) {
         if let Some(depth) = self.pending_blank.take()
             && !self.out.is_empty()
         {
@@ -838,12 +1047,37 @@ impl Renderer {
             {
                 blank.pop();
             }
-            self.out.push(Line::from(blank));
+            let prefix = blank.iter().map(Span::width).sum();
+            self.out.push(MdRow {
+                line: Line::from(blank),
+                kind: RowKind::Text {
+                    prefix,
+                    wrapped: false,
+                },
+            });
         }
-        let mut spans = self.prefix(self.containers.len(), true);
-        spans.extend(content);
-        self.out.push(Line::from(spans));
     }
+}
+
+/// `line` broken into pieces at most `width` columns wide, by character
+/// (a code line: nothing is dropped, nothing added). An empty line is one
+/// empty piece.
+fn hard_wrap(line: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut cur_w = 0;
+    for ch in line.chars() {
+        let cw = ch.width().unwrap_or(0);
+        if cur_w + cw > width && !cur.is_empty() {
+            out.push(std::mem::take(&mut cur));
+            cur_w = 0;
+        }
+        cur.push(ch);
+        cur_w += cw;
+    }
+    out.push(cur);
+    out
 }
 
 /// Narrowest a shrunk table column gets before the table is stacked instead.
@@ -891,22 +1125,27 @@ fn fit_columns(natural: &[usize], budget: usize) -> Option<Vec<usize>> {
     )
 }
 
-/// Greedy word wrap of inline tokens into lines of at most `avail` columns.
 /// A wrapped line's piece: its text, its style and the target it belongs
 /// to.
 type Piece = (String, Style, Option<usize>);
 
-fn wrap_tokens(toks: Vec<Tok>, avail: usize) -> Vec<Vec<Piece>> {
+/// Greedy word wrap of inline tokens into lines of at most `avail` columns,
+/// each with whether it goes on with the line before (a soft wrap, not a
+/// break of the source's).
+fn wrap_tokens(toks: Vec<Tok>, avail: usize) -> Vec<(bool, Vec<Piece>)> {
     let avail = avail.max(1);
-    let mut lines = Vec::new();
+    let mut lines: Vec<(bool, Vec<Piece>)> = Vec::new();
     let mut cur: Vec<Piece> = Vec::new();
     let mut cur_w = 0usize;
     let mut space = false;
+    // Whether the line being built goes on with the one before.
+    let mut wraps = false;
     for tok in toks {
         match tok {
             Tok::Space => space = cur_w > 0,
             Tok::Break => {
-                lines.push(std::mem::take(&mut cur));
+                lines.push((wraps, std::mem::take(&mut cur)));
+                wraps = false;
                 cur_w = 0;
                 space = false;
             }
@@ -927,7 +1166,8 @@ fn wrap_tokens(toks: Vec<Tok>, avail: usize) -> Vec<Vec<Piece>> {
                     continue;
                 }
                 if cur_w > 0 {
-                    lines.push(std::mem::take(&mut cur));
+                    lines.push((wraps, std::mem::take(&mut cur)));
+                    wraps = true;
                     cur_w = 0;
                 }
                 if width <= avail {
@@ -939,7 +1179,8 @@ fn wrap_tokens(toks: Vec<Tok>, avail: usize) -> Vec<Vec<Piece>> {
                     for ch in text.chars() {
                         let cw = ch.width().unwrap_or(0);
                         if cur_w + cw > avail && cur_w > 0 {
-                            lines.push(std::mem::take(&mut cur));
+                            lines.push((wraps, std::mem::take(&mut cur)));
+                            wraps = true;
                             cur_w = 0;
                         }
                         match cur.last_mut() {
@@ -953,7 +1194,7 @@ fn wrap_tokens(toks: Vec<Tok>, avail: usize) -> Vec<Vec<Piece>> {
         }
     }
     if !cur.is_empty() || lines.is_empty() {
-        lines.push(cur);
+        lines.push((wraps, cur));
     }
     lines
 }
@@ -1254,30 +1495,177 @@ mod tests {
         assert_eq!(out, vec!["• alpha beta", "  gamma", "  delta"]);
     }
 
-    #[test]
-    fn fenced_code_is_not_wrapped_and_keeps_indentation() {
-        let src = "```rust\nfn main() {\n    let long_variable_name = 1234567890;\n}\n```\nafter";
-        let lines = render_markdown(src, 20);
-        let out = texts(&lines);
-        assert_eq!(
-            out,
-            vec![
-                "▎ fn main() {",
-                "▎     let long_variable_name = 1234567890;",
-                "▎ }",
-                "",
-                "after",
-            ]
-        );
-        assert_eq!(span_style(&lines, "fn main").fg, style::CODE_BLOCK.fg);
+    fn kinds(src: &str, width: u16, code_width: u16) -> Vec<(String, RowKind)> {
+        render_markdown_rows(src, width, code_width, &crate::ui::theme::TERMINAL)
+            .into_iter()
+            .map(|row| (texts(std::slice::from_ref(&row.line)).remove(0), row.kind))
+            .collect()
     }
 
+    /// A fenced block is drawn as on a plain screen: its fence as written
+    /// (the language with it), faint; the code from the left column with
+    /// nothing before it and no padding after; the closing fence faint.
     #[test]
-    fn indented_code_block() {
+    fn a_fenced_block_is_its_fences_and_its_code_from_the_left_column() {
+        let src = "```rust\nfn main() {\n    let x = 1;\n}\n```\nafter";
+        let lines = render_markdown(src, 40);
+        assert_eq!(
+            texts(&lines),
+            vec![
+                "```rust",
+                "fn main() {",
+                "    let x = 1;",
+                "}",
+                "```",
+                "",
+                "after"
+            ]
+        );
+        let faint = style::faint(&crate::ui::theme::TERMINAL);
+        assert_eq!(lines[0].spans.len(), 1);
+        assert_eq!(lines[0].spans[0].style, faint);
+        assert_eq!(lines[4].spans[0].style, faint);
+        // The code row is one span, the code's own, in the code colour,
+        // with no background.
+        assert_eq!(lines[2].spans.len(), 1);
+        assert_eq!(lines[2].spans[0].content, "    let x = 1;");
+        assert_eq!(span_style(&lines, "fn main").fg, style::CODE_BLOCK.fg);
+        assert_eq!(span_style(&lines, "fn main").bg, None);
+        let k = kinds(src, 40, 40);
+        assert_eq!(k[0].1, RowKind::Fence);
+        assert_eq!(k[1].1, RowKind::Code { wrapped: false });
+        assert_eq!(k[4].1, RowKind::Fence);
+        assert!(!k[6].1.is_code());
+    }
+
+    /// `~~~` fences stay `~~~`, a longer fence stays as long.
+    #[test]
+    fn a_tilde_or_longer_fence_is_shown_as_written() {
+        assert_eq!(md("~~~sh\nls -l\n~~~", 40), vec!["~~~sh", "ls -l", "~~~"]);
+        assert_eq!(
+            md("````md\n```\ninner\n```\n````", 40),
+            vec!["````md", "```", "inner", "```", "````"]
+        );
+    }
+
+    /// An indented block has no fence of its own: it gets plain ones.
+    #[test]
+    fn an_indented_block_gets_plain_fences() {
         assert_eq!(
             md("text\n\n    indented\n      more", 40),
-            vec!["text", "", "▎ indented", "▎   more"]
+            vec!["text", "", "```", "indented", "  more", "```"]
         );
+    }
+
+    /// Copyability wins over nesting: a block in a list item or a quote is
+    /// drawn from the left column too, its fences marking it.
+    #[test]
+    fn a_block_nested_in_a_list_or_a_quote_is_drawn_from_the_left_column() {
+        assert_eq!(
+            md("- run this:\n\n  ```sh\n  make test\n  ```\n- done", 40),
+            vec!["• run this:", "", "```sh", "make test", "```", "", "• done"]
+        );
+        assert_eq!(
+            md("> quoted:\n>\n> ```\n> x = 1\n> ```", 40),
+            vec!["│ quoted:", "│ ", "```", "x = 1", "```"]
+        );
+        // A block that is an item's first content: the marker on its own
+        // line first.
+        assert_eq!(md("- ```\n  a\n  ```", 40), vec!["• ", "```", "a", "```"]);
+    }
+
+    /// A line wider than the code width goes on in the left column of the
+    /// next row, nothing added; the code width is its own.
+    #[test]
+    fn a_long_code_line_wraps_to_the_left_column() {
+        let src = "```\nabcdefghij klm\n```";
+        let k = kinds(src, 4, 6);
+        assert_eq!(
+            k,
+            vec![
+                ("```".to_string(), RowKind::Fence),
+                ("abcdef".to_string(), RowKind::Code { wrapped: false }),
+                ("ghij k".to_string(), RowKind::Code { wrapped: true }),
+                ("lm".to_string(), RowKind::Code { wrapped: true }),
+                ("```".to_string(), RowKind::Fence),
+            ]
+        );
+        // Wide characters never split or overflow.
+        assert_eq!(md("```\n日本語\n```", 4), vec!["```", "日本", "語", "```"]);
+    }
+
+    /// Tabs in code are drawn as four spaces (`sanitize`), as before.
+    #[test]
+    fn a_tab_in_code_is_drawn_as_four_spaces() {
+        assert_eq!(md("```\n\tx\n```", 40), vec!["```", "    x", "```"]);
+    }
+
+    /// In the `mono` theme the code has no colour at all.
+    #[test]
+    fn the_mono_theme_draws_code_without_colour() {
+        let lines = render_markdown_in("```\nls\n```", 40, &crate::ui::theme::MONO);
+        let code = span_style(&lines, "ls");
+        assert_eq!((code.fg, code.bg), (None, None));
+    }
+
+    /// A soft-wrapped prose row says it goes on with the row above; a row
+    /// after a line break of the source does not.
+    #[test]
+    fn prose_rows_say_whether_they_are_soft_wrapped() {
+        let k = kinds("one two three\nfour", 8, 8);
+        let wrapped: Vec<(&str, bool)> = k
+            .iter()
+            .map(|(text, kind)| match kind {
+                RowKind::Text { wrapped, .. } => (text.as_str(), *wrapped),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            wrapped,
+            vec![("one two", false), ("three", true), ("four", false)]
+        );
+        let k = kinds("- alpha beta gamma", 12, 12);
+        assert_eq!(
+            k[1],
+            (
+                "  gamma".to_string(),
+                RowKind::Text {
+                    prefix: 2,
+                    wrapped: true
+                }
+            )
+        );
+    }
+
+    /// `/copy code` reads the blocks with the renderer's parser: each
+    /// block's text between its fences, its language, an open one too.
+    #[test]
+    fn code_blocks_are_read_as_written() {
+        let blocks = code_blocks(
+            "a\n\n```bash title\necho hi\n```\n\n    plain\n\n- x\n\n  ~~~\n  a\n  b\n  ~~~\n\n```py\nopen(",
+        );
+        assert_eq!(
+            blocks,
+            vec![
+                CodeText {
+                    lang: Some("bash".into()),
+                    text: "echo hi\n".into()
+                },
+                CodeText {
+                    lang: None,
+                    text: "plain\n".into()
+                },
+                CodeText {
+                    lang: None,
+                    text: "a\nb\n".into()
+                },
+                CodeText {
+                    lang: Some("py".into()),
+                    text: "open(".into()
+                },
+            ]
+        );
+        assert!(code_blocks("no `code` block").is_empty());
     }
 
     #[test]
@@ -1292,8 +1680,15 @@ mod tests {
                 assert!(!render_markdown(&full[..end], w).is_empty());
             }
         }
-        let out = md("```\nstill streaming", 40);
-        assert_eq!(out, vec!["▎ still streaming"]);
+        // An open block shows its fence and its lines so far; the closing
+        // fence only once written.
+        assert_eq!(
+            md("```\nstill streaming", 40),
+            vec!["```", "still streaming"]
+        );
+        assert_eq!(md("```sh", 40), vec!["```sh"]);
+        assert_eq!(md("```sh\nls\n``", 40), vec!["```sh", "ls", "``"]);
+        assert_eq!(md("```sh\nls\n```", 40), vec!["```sh", "ls", "```"]);
     }
 
     #[test]

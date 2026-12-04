@@ -59,7 +59,7 @@ official tables name, then niche features.
 | 42 | Undo an input edit | `Ctrl+_` | `Ctrl+_` | same |
 | 43 | Readline editing: `Ctrl+A/E/U/W`, `Alt+B/F` | same keys | the same, plus `Ctrl+K`, `Alt+D`, `Ctrl/Alt+←/→`, `Ctrl/Alt+Backspace` | same |
 | 44 | Kill to end of line / yank | `Ctrl+K`; `Ctrl+Y` yank; `Alt+Y` cycles | `Ctrl+K`; `Ctrl+Y` yank; `Alt+Y` cycles | same |
-| 45 | Copy the last answer | `/copy [N]` | `/copy [N]`; a mouse drag copies the selection | same |
+| 45 | Copy the last answer | `/copy [N]` | `/copy [N]`, `/copy code [N]` for a code block; a mouse drag copies the selection (an answer's margin left out, wrapped rows joined); code blocks drawn from column 0 so the terminal's own selection copies them | same, plus `/copy code` |
 | 46 | Stash the prompt | `Ctrl+S` | `Ctrl+S`; on an empty input it restores the stash | same |
 | 47 | Suspend | `Ctrl+Z` | `Ctrl+Z`; the agent keeps working | same |
 | 48 | Diff display for edits | colored diffs on Edit/Write | unified diffs on the tool blocks | same |

@@ -925,6 +925,47 @@ fn only_a_click_on_the_link_itself_opens_it() {
     assert_ne!(tool_collapsed(&app, id), before);
 }
 
+/// A code block's fences and rows (in column 0, behind no margin) do not
+/// move the links after it: a click on a link below a block, in an
+/// answer that opens with one, still opens it; a click on the code opens
+/// nothing; a tool call's line below still folds.
+#[test]
+fn a_link_after_a_code_block_is_still_found_where_it_is_drawn() {
+    let mut app = pane_app();
+    app.transcript.push(Block::Assistant {
+        md: "```sh\nls docs\nwc -l docs/notes.md\n```\n\nsee [the notes](docs/notes.md)".into(),
+    });
+    let buffer = draw(&mut app, 120, 24);
+    let left: Vec<String> = (0..24).map(|y| cells(&buffer, y, 0, 71)).collect();
+    let code = left
+        .iter()
+        .position(|r| r == "wc -l docs/notes.md")
+        .unwrap();
+    let y = u16::try_from(code).unwrap();
+    app.update(down(y, 8));
+    let fx = app.update(up(y, 8));
+    assert!(previews(&fx).is_empty(), "{fx:?}");
+    let at = left.iter().position(|r| r.contains("the notes")).unwrap();
+    assert_eq!(left[at], "  see the notes (docs/notes.md)");
+    let y = u16::try_from(at).unwrap();
+    app.update(down(y, 8));
+    let fx = app.update(up(y, 8));
+    assert_eq!(previews(&fx), [(1, "docs/notes.md".to_string())]);
+    app.update(agent(AgentEvent::ToolCallRequested {
+        id: "t1".into(),
+        name: "glob".into(),
+        args: test_args(json!({ "pattern": "*" })),
+    }));
+    let buffer = draw(&mut app, 120, 24);
+    let row = (0..24)
+        .find(|y| cells(&buffer, *y, 0, 71).contains('*'))
+        .unwrap();
+    let id = app.block_at_row(row).unwrap();
+    let before = tool_collapsed(&app, id);
+    click_at(&mut app, row);
+    assert_ne!(tool_collapsed(&app, id), before);
+}
+
 /// A control or bidi character in a file name is drawn as `�` in the tab
 /// label, the title row and the Files tab, and the bar's columns are the
 /// sanitised text's.

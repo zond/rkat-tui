@@ -6479,3 +6479,36 @@ the_agent_never_evicts_the_user_s_tabs, a_duplicate_at_the_cap_evicts_nothing,
 only_a_click_on_the_link_itself_opens_it,
 control_and_bidi_characters_in_names_are_drawn_safely,
 a_files_row_click_opens_the_path_it_showed}`.
+
+## Code blocks drawn for the terminal's own selection, and `/copy code` (owner, 2026-12-04)
+
+A shell command copied with Shift-drag came with the code bar `▎ ` and
+the answer's two-column margin on every line; rkat-tui's own drag copy
+cannot help where OSC 52 does not arrive. The owner decided: code is
+drawn as on a plain screen. The renderer now labels every row
+(`markdown::RowKind`: prose with its prefix width and whether it is a
+soft wrap, a fence, a code row and whether it continues a line);
+`render::margined_markdown` puts the margin before prose rows only, and
+code is wrapped at the full width (before, it was not wrapped and was
+cut off by the frame). Fences come from the source range of the block
+(`into_offset_iter`): the opening line as written, the closing one only
+when it closes. Tabs stay four spaces (`sanitize`).
+
+The drag copy re-lays an answer out at copy time, as link clicks do,
+and checks each row against what was drawn; `selection::RowText` says
+which leading columns to leave out and how a row joins the one above
+(line break, space, nothing). Nothing is added to the layout cache. Line
+counts, link hits and click rows follow because the renderer, the hits
+and the transcript use the same rows (`markdown_hits` takes the code
+width too). `/copy code` reads blocks with the same parser
+(`markdown::code_blocks`).
+
+Tests: `ui::markdown::tests::{a_fenced_block_is_its_fences_and_its_code_from_the_left_column,
+a_tilde_or_longer_fence_is_shown_as_written, an_indented_block_gets_plain_fences,
+a_block_nested_in_a_list_or_a_quote_is_drawn_from_the_left_column,
+a_long_code_line_wraps_to_the_left_column, unclosed_fence_while_streaming_does_not_panic,
+code_blocks_are_read_as_written}`,
+`ui::selection::tests::extract_rows_leaves_decoration_out_and_joins_wrapped_rows`,
+`ui::tests::code_blocks::*`,
+`ui::tests::previews::a_link_after_a_code_block_is_still_found_where_it_is_drawn`,
+`ui::tests::mouse::copy_code_copies_the_nth_last_code_block`.

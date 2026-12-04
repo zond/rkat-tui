@@ -455,8 +455,11 @@ fn markdown_assistant_block_snapshot() {
     assert_eq!(rows[5], "  • one");
     assert_eq!(rows[6], "    ◦ two");
     assert_eq!(rows[7], "");
-    // The fence is still open (streaming): code renders verbatim with a gutter.
-    assert_eq!(rows[8], "  ▎ cargo   test");
+    // The fence is still open (streaming): its opening fence, then the
+    // code verbatim from column 0; no closing fence yet.
+    assert_eq!(rows[8], "```sh");
+    assert_eq!(rows[9], "cargo   test");
+    assert_eq!(rows[10], "");
     // Heading is bold cyan; `bold` is bold; `code` is yellow.
     assert!(buf[(2, 0)].modifier.contains(Modifier::BOLD));
     assert_eq!(buf[(2, 0)].fg, Color::Cyan);
@@ -1361,7 +1364,7 @@ fn the_slash_menu_renders_above_the_input_with_the_highlight() {
             "◐ find *.rs ▸",
             " /compact [now | status | prepare [--user] [at <N | Nk | N%>|default]…",
             " /context — context usage and what the context holds",
-            " /copy [N] — copy the latest (or Nth latest) answer to the clipboard",
+            " /copy [code] [N] — copy the latest answer or code block (or the Nth)",
             " /cost — token usage and cost per model",
             " Tab completes · ↑/↓ choose · Esc closes the menu ────────────────────",
             "› /co",

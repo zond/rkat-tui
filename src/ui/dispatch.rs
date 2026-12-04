@@ -119,6 +119,7 @@ impl App {
                 self.show_modal(Modal::Help(HelpDialog::new(HelpView::Commands)));
             }
             Command::Copy(n) => self.copy_answer(n),
+            Command::CopyCode(n) => self.copy_code(n),
             Command::Context => fx.push(Effect::ContextReport(self.context_header())),
             Command::Btw(question) => self.ask_btw(question, now, fx),
             Command::Status => fx.push(Effect::StatusReport),

@@ -10,6 +10,7 @@ use serde_json::json;
 
 mod activity;
 mod btw;
+mod code_blocks;
 mod dispatch;
 mod escalations;
 mod help;

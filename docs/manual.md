@@ -2433,6 +2433,7 @@ skill](#skills)); `/help` says so in one line.
 | `/rehome [directory \| id \| old path]` | Move this workspace's state to a directory, or adopt the state of a workspace that moved here; alone, a picker (`from <ref>` / `to <dir>` when it reads both ways) |
 | `/context` | Context usage, compaction policy and what the context holds |
 | `/copy [N]` | Copy the latest (or N-th latest) answer to the clipboard |
+| `/copy code [N]` | Copy the last (or N-th last) code block of the answers, without its fences |
 | `/usage`, `/cost`, `/stats` | Token usage and cost per model |
 | `/helpers [list [all] \| expand\|fold <label>\|all]`, `/tasks` | This conversation's helpers: open, fold or stop one ([Helpers](#helpers)) |
 
@@ -2574,13 +2575,39 @@ turn into a sound, badge or notification. A terminal that sends no focus
 reports counts as focused and never rings. `ui.bell = false` turns it
 off.
 
+#### Code blocks
+
+A code block in an answer is drawn as on a plain screen, so that the
+terminal's own selection (Shift with the mouse) copies the code exactly:
+its opening fence as the agent wrote it (```` ```bash ````, `~~~`; an
+indented block gets ```` ``` ````), faint, then the code from the
+conversation's left column with nothing before it (no bar, no margin, no
+background), then the closing fence once the agent has written it. A
+block inside a list or a block quote is drawn from the left column too,
+its fences marking where it sits. A line wider than the conversation goes
+on in the left column of the next row; a terminal's selection copies
+that break as a line break (rkat-tui's own drag and `/copy code` do not).
+A tab in code is drawn as four spaces, so a terminal's selection copies
+spaces there; `/copy code` copies the tab. With the side pane open the
+conversation is its left part, and its left column is still the
+terminal's first. In the side pane (a Markdown preview, the Plan tab)
+blocks start at the pane's own left edge, with the same fences.
+
+`/copy code` copies the last code block of the answers, `/copy code N`
+the N-th last, without its fences; a one-line block without a line break
+after it (pasted into a shell, it does not run yet).
+
 #### Mouse and clipboard
 
 The mouse is captured: the wheel scrolls, a click opens or folds one tool
 call, and a drag (double click: a word, triple: a line) selects and
-copies. Middle-click pastes what rkat-tui copied last. Shift with the
-mouse gives you the terminal's own selection. `--no-mouse` (one run) or
-`ui.mouse = false` (default `true`) leaves the mouse to the terminal.
+copies. In an answer the copy leaves out the margin before the prose and
+joins a paragraph's wrapped rows with a space; a code line wrapped over
+rows comes back as one line, and the fences are copied only when the
+selection covers them. Middle-click pastes what rkat-tui copied last.
+Shift with the mouse gives you the terminal's own selection. `--no-mouse`
+(one run) or `ui.mouse = false` (default `true`) leaves the mouse to the
+terminal.
 
 Copying uses OSC 52 only, which kitty, foot, WezTerm, Alacritty, iTerm2
 and xterm (with `allowWindowOps`) support and GNOME Terminal and other

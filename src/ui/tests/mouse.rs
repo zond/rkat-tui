@@ -481,6 +481,7 @@ fn drag_selects_and_queues_clipboard_text() {
         Some(QueuedCopy {
             text: "hello world\n\n› second".into(),
             truncated: false,
+            what: None,
         })
     );
     // The runtime reports how the copy went; the app only queues it.
@@ -597,6 +598,75 @@ fn copy_command_copies_the_nth_latest_answer() {
     app.update(ctrl('y'));
     assert_eq!(app.take_clipboard_text(), None);
     assert!(app.selection().is_none());
+}
+
+/// `/copy code [N]` copies the Nth last code block of the answers, its
+/// text between the fences; a one-line block without its line break, a
+/// longer one with its last; and says what it copied.
+#[test]
+fn copy_code_copies_the_nth_last_code_block() {
+    let mut app = selection_app();
+    submit(&mut app, "/copy code");
+    assert_eq!(app.take_clipboard_text(), None);
+    assert_eq!(
+        last_notice(&app),
+        Some((
+            NoticeLevel::Warn,
+            "no code block in the answers to copy".into()
+        ))
+    );
+    app.transcript.push(Block::Assistant {
+        md: "first:\n\n```bash\nmake\nmake install\n```".into(),
+    });
+    app.transcript.push(Block::Assistant {
+        md: "then\n\n```sh\ncargo test\n```\n\nand\n\n~~~\n  indented line\n~~~\n\nno code here"
+            .into(),
+    });
+    app.transcript.push(Block::Assistant {
+        md: "no code".into(),
+    });
+    submit(&mut app, "/copy code");
+    assert_eq!(
+        app.take_clipboard(),
+        Some(QueuedCopy {
+            text: "  indented line".into(),
+            truncated: false,
+            what: Some("code block, 1 line".into()),
+        })
+    );
+    submit(&mut app, "/copy code 2");
+    assert_eq!(
+        app.take_clipboard(),
+        Some(QueuedCopy {
+            text: "cargo test".into(),
+            truncated: false,
+            what: Some("sh code block, 1 line".into()),
+        })
+    );
+    submit(&mut app, "/copy code 3");
+    assert_eq!(
+        app.take_clipboard(),
+        Some(QueuedCopy {
+            text: "make\nmake install\n".into(),
+            truncated: false,
+            what: Some("bash code block, 2 lines".into()),
+        })
+    );
+    submit(&mut app, "/copy code 4");
+    assert_eq!(app.take_clipboard(), None);
+    assert_eq!(
+        last_notice(&app),
+        Some((
+            NoticeLevel::Warn,
+            "there are only 3 code blocks to copy".into()
+        ))
+    );
+    // `/copy` itself still copies the answer.
+    submit(&mut app, "/copy 2");
+    assert!(
+        app.take_clipboard_text()
+            .is_some_and(|text| text.starts_with("then\n"))
+    );
 }
 
 #[test]

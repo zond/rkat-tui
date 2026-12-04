@@ -345,8 +345,64 @@ impl App {
         };
         let (start, end) = sel.range();
         let lines = self.view_lines(start.line, end.line - start.line + 1);
-        let text = sel.extract_window(start.line, &lines);
+        let rows = self.row_texts(start.line, &lines);
+        let text = sel.extract_rows(start.line, &lines, &rows);
         self.copy_text(&text);
+    }
+
+    /// What each of `lines` (the view's laid-out lines from `first` on)
+    /// is for a copy ([`selection::RowText`]): an answer's rows (found
+    /// again by laying its Markdown out as the transcript does, and
+    /// checked against what was drawn) leave their margin out and join
+    /// their wrapped rows; any other line is copied as drawn.
+    fn row_texts(&mut self, first: usize, lines: &[Line<'static>]) -> Vec<selection::RowText> {
+        let width = self.mouse.transcript_area.width;
+        let (ids, starts): (Vec<BlockId>, Vec<Option<usize>>) = match self.mouse.view {
+            None => {
+                let ids = self.transcript.visible_blocks(first, lines.len());
+                let starts = ids
+                    .iter()
+                    .map(|id| self.transcript.start_line(*id))
+                    .collect();
+                (ids, starts)
+            }
+            Some(header) => {
+                let all = self.transcript.helper_view_rows(header, width).1;
+                let ids: Vec<BlockId> = all.iter().skip(first).take(lines.len()).copied().collect();
+                let starts = ids
+                    .iter()
+                    .map(|id| all.iter().position(|b| b == id))
+                    .collect();
+                (ids, starts)
+            }
+        };
+        let t = *self.theme();
+        let w = usize::from(width).max(4);
+        let text =
+            |line: &Line<'_>| -> String { line.spans.iter().map(|s| s.content.as_ref()).collect() };
+        let mut laid: Option<(BlockId, Vec<(Line<'static>, super::markdown::RowKind)>)> = None;
+        let mut out = Vec::with_capacity(lines.len());
+        for (i, line) in lines.iter().enumerate() {
+            let (Some(id), Some(Some(start))) = (ids.get(i).copied(), starts.get(i).copied())
+            else {
+                out.push(selection::RowText::default());
+                continue;
+            };
+            let Some(Block::Assistant { md }) = self.transcript.block(id) else {
+                out.push(selection::RowText::default());
+                continue;
+            };
+            if laid.as_ref().is_none_or(|(at, _)| *at != id) {
+                laid = Some((id, super::render::margined_markdown(md, w, "• ", &t)));
+            }
+            let row = laid
+                .as_ref()
+                .and_then(|(_, rows)| rows.get((first + i).checked_sub(start)?))
+                .filter(|(drawn, _)| text(drawn) == text(line))
+                .map(|(_, kind)| selection::RowText::of(*kind, super::render::ANSWER_MARGIN));
+            out.push(row.unwrap_or_default());
+        }
+        out
     }
 
     /// `/copy [N]`: copy the Nth latest assistant answer (1 = the latest).
@@ -378,6 +434,11 @@ impl App {
     /// Queue `text` (capped) for the clipboard; the runtime reports how the
     /// copy went.
     pub(super) fn copy_text(&mut self, text: &str) {
+        self.copy_described(text, None);
+    }
+
+    /// [`Self::copy_text`] with what the text is, for the copy notice.
+    fn copy_described(&mut self, text: &str, what: Option<String>) {
         if text.trim().is_empty() {
             self.transcript
                 .push_notice(NoticeLevel::Info, "nothing to copy");
@@ -388,7 +449,52 @@ impl App {
         self.clipboard = Some(QueuedCopy {
             text: capped.to_string(),
             truncated,
+            what,
         });
+    }
+
+    /// `/copy code [N]`: copy the Nth last code block of the answers (1 =
+    /// the last), its text between the fences as the agent wrote it,
+    /// parsed as the renderer parses it. A one-line block is copied
+    /// without its line break (pasted into a shell it does not run); a
+    /// longer one keeps its last.
+    pub(super) fn copy_code(&mut self, n: usize) {
+        let blocks: Vec<super::markdown::CodeText> = self
+            .transcript
+            .iter()
+            .rev()
+            .filter_map(|(_, b)| match b {
+                Block::Assistant { md } => Some(super::markdown::code_blocks(md)),
+                _ => None,
+            })
+            .flat_map(|blocks| blocks.into_iter().rev())
+            .take(n)
+            .collect();
+        let Some(block) = blocks.get(n.saturating_sub(1)) else {
+            let text = match blocks.len() {
+                0 => "no code block in the answers to copy".to_string(),
+                1 => "there is only 1 code block to copy".to_string(),
+                k => format!("there are only {k} code blocks to copy"),
+            };
+            self.transcript.push_notice(NoticeLevel::Warn, text);
+            return;
+        };
+        let body = block.text.strip_suffix('\n').unwrap_or(&block.text);
+        let lines = body.split('\n').count();
+        let text = if lines > 1 {
+            format!("{body}\n")
+        } else {
+            body.to_string()
+        };
+        let lang = block
+            .lang
+            .as_ref()
+            .map_or(String::new(), |lang| format!("{lang} "));
+        let plural = if lines == 1 { "" } else { "s" };
+        self.copy_described(
+            &text,
+            Some(format!("{lang}code block, {lines} line{plural}")),
+        );
     }
 
     /// The text under the selection moved `lines` laid-out lines (the
@@ -470,23 +576,21 @@ impl App {
         let width = self.mouse.transcript_area.width;
         let t = self.theme();
         let lines = super::render::block_lines_in(block, width, t);
-        // The answer's lines are the Markdown's behind a two-column bullet
-        // or indent; checked against what was drawn (a view that lays the
-        // block out otherwise finds nothing).
-        let first = lines
-            .iter()
-            .position(|line| line.spans.first().is_some_and(|span| span.content == "• "))?;
+        // The answer's lines are the Markdown's rows, one for one from its
+        // first line, its prose behind a two-column bullet or indent (code
+        // rows, which hold no link, behind none); checked against what was
+        // drawn (a view that lays the block out otherwise finds nothing).
         let text =
             |line: &Line<'_>| -> String { line.spans.iter().map(|s| s.content.as_ref()).collect() };
         if lines.get(in_block).map(text)? != text(shown) {
             return None;
         }
-        let md_line = in_block.checked_sub(first)?;
-        let md_col = col.checked_sub(2)?;
-        let md_width = width.max(4) - 2;
-        super::markdown::markdown_hits(md, md_width, t)
+        let md_col = col.checked_sub(super::render::ANSWER_MARGIN)?;
+        let w = width.max(4);
+        let md_width = w - 2;
+        super::markdown::markdown_hits(md, md_width, w, t)
             .into_iter()
-            .find(|hit| hit.line == md_line && (hit.from..hit.to).contains(&md_col))
+            .find(|hit| hit.line == in_block && (hit.from..hit.to).contains(&md_col))
             .and_then(|hit| super::sidebar::files::local_target(&hit.target))
     }
 

@@ -329,6 +329,9 @@ pub enum Command {
     /// `/copy [N]`: copy the Nth latest assistant answer (1, the default,
     /// is the latest) to the clipboard (OSC 52).
     Copy(usize),
+    /// `/copy code [N]`: copy the Nth last code block of the answers (1,
+    /// the default, is the last), without its fences.
+    CopyCode(usize),
     /// `/trust`: trust every project input
     /// (`.rkat/mcp.toml`, `.rkat/config.toml`, the workspace realm's
     /// `config.toml`) as it is now; their servers and hooks run from the
@@ -982,12 +985,18 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "copy",
         aliases: &[],
-        usage: "[N]",
-        summary: "copy the latest (or Nth latest) answer to the clipboard",
-        help: &[(
-            "/copy [N]",
-            "copy the latest (or Nth latest) answer to the clipboard (OSC 52)",
-        )],
+        usage: "[code] [N]",
+        summary: "copy the latest answer or code block (or the Nth)",
+        help: &[
+            (
+                "/copy [N]",
+                "copy the latest (or Nth latest) answer to the clipboard (OSC 52)",
+            ),
+            (
+                "/copy code [N]",
+                "copy the last (or Nth last) code block of the answers, without its fences",
+            ),
+        ],
         parse: parse_copy,
     },
     CommandSpec {
@@ -1183,15 +1192,15 @@ fn parse_model(rest: &str) -> Option<Command> {
     }
 }
 
-/// `/copy [N]`, N ≥ 1 (1 = the latest answer).
+/// `/copy [N]` and `/copy code [N]`, N ≥ 1 (1 = the latest answer, the
+/// last code block).
 fn parse_copy(rest: &str) -> Option<Command> {
+    let nth = |n: &str| n.parse::<usize>().ok().filter(|n| *n >= 1);
     match words(rest).as_slice() {
         [] => Some(Command::Copy(1)),
-        [n] => n
-            .parse::<usize>()
-            .ok()
-            .filter(|n| *n >= 1)
-            .map(Command::Copy),
+        ["code"] => Some(Command::CopyCode(1)),
+        ["code", n] => nth(n).map(Command::CopyCode),
+        [n] => nth(n).map(Command::Copy),
         _ => None,
     }
 }
@@ -1568,7 +1577,7 @@ mod tests {
             spec("resume").map(|s| s.usage),
             Some("[last | ~N | short id | id prefix]")
         );
-        assert_eq!(usage_of("/copy 0"), "/copy [N]");
+        assert_eq!(usage_of("/copy 0"), "/copy [code] [N]");
     }
 
     #[test]
@@ -1706,7 +1715,17 @@ mod tests {
         assert_eq!(ok("/help"), Command::Help);
         assert_eq!(ok("/copy"), Command::Copy(1));
         assert_eq!(ok("/copy 3"), Command::Copy(3));
-        for bad in ["/copy 0", "/copy x", "/copy 1 2"] {
+        assert_eq!(ok("/copy code"), Command::CopyCode(1));
+        assert_eq!(ok("/copy code 2"), Command::CopyCode(2));
+        for bad in [
+            "/copy 0",
+            "/copy x",
+            "/copy 1 2",
+            "/copy code 0",
+            "/copy code x",
+            "/copy 2 code",
+            "/copy code 1 2",
+        ] {
             assert!(
                 matches!(parse(bad), Some(Err(CommandError::Usage(_)))),
                 "{bad}"
@@ -2222,6 +2241,7 @@ mod tests {
             "/compact",
             "/cost",
             "/copy [N]",
+            "/copy code [N]",
             "Ctrl-K",
             "Alt+D",
             "Ctrl-Y",

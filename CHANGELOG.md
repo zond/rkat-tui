@@ -42,8 +42,23 @@
   the focus, stays while the agent carries it out, and closes on a
   switch of conversation or agent.
 
+- `/copy code [N]`: copies the last (or N-th last) code block of the
+  answers, its text between the fences; a one-line block without a line
+  break after it. The notice names the language and the lines. Tab
+  completes `code`.
+
 ### Changed
 
+- Code blocks in answers are drawn as on a plain screen, so that the
+  terminal's own selection (Shift-drag) copies the code exactly: the
+  opening fence as written (an indented block gets ```` ``` ````), faint,
+  the code from the conversation's left column with no bar, margin or
+  indent before it (inside a list or a quote too), and the closing fence
+  once written. A line too wide for the conversation now wraps to the
+  left column instead of being cut off.
+- A drag copy of an answer leaves out the margin before the prose, joins
+  a paragraph's wrapped rows with a space, and joins the rows of a
+  wrapped code line back into one line.
 - Plan mode reviews what may only read instead of refusing it: a shell
   command off the read-only list (a pipeline, `sed -n`, `awk`, `jq`),
   `web_fetch`, an MCP tool (its description shown) or a read outside the

@@ -140,9 +140,10 @@ pub fn word_at(lines: &[String], cursor: (usize, usize)) -> Option<Word> {
 
 /// The commands whose argument completes: their name, and the words
 /// that may come between the name and the argument.
-const ARGUMENT_COMMANDS: [(&str, &[&str]); 5] = [
+const ARGUMENT_COMMANDS: [(&str, &[&str]); 6] = [
     ("theme", &["--user", "--global"]),
     ("sidebar", &[]),
+    ("copy", &[]),
     ("model", &[]),
     ("auto", &["model", "--user", "--global"]),
     ("open", &[]),
@@ -235,16 +236,22 @@ pub fn argument_candidates(command: &str, text: &str, endpoints: &[String]) -> V
                 keep_open: false,
             })
             .collect(),
-        "sidebar" => [("on", "show the side pane"), ("off", "hide the side pane")]
-            .into_iter()
-            .filter(|(word, _)| word.starts_with(text))
-            .map(|(word, detail)| Candidate {
-                insert: word.to_string(),
-                label: word.to_string(),
-                detail: detail.to_string(),
-                keep_open: false,
-            })
-            .collect(),
+        "sidebar" | "copy" => match command {
+            "sidebar" => &[("on", "show the side pane"), ("off", "hide the side pane")][..],
+            _ => &[(
+                "code",
+                "the last (or Nth last) code block, without its fences",
+            )][..],
+        }
+        .iter()
+        .filter(|(word, _)| word.starts_with(text))
+        .map(|(word, detail)| Candidate {
+            insert: word.to_string(),
+            label: word.to_string(),
+            detail: detail.to_string(),
+            keep_open: false,
+        })
+        .collect(),
         "model" | "auto" if !text.contains(':') => {
             let mut rows: Vec<Candidate> = endpoints
                 .iter()
@@ -426,6 +433,10 @@ mod tests {
         assert_eq!(rows("/sidebar of"), ["off"]);
         assert!(rows("/sidebar x").is_empty());
         assert!(rows("/sidebar on o").is_empty(), "one argument only");
+        // `/copy` completes `code`; the number after it is not completed.
+        assert_eq!(rows("/copy c"), ["code"]);
+        assert!(rows("/copy 2").is_empty());
+        assert!(rows("/copy code 2").is_empty());
         // Nothing typed of it: Enter runs the command.
         assert!(rows("/model ").is_empty());
         assert!(rows("/theme ").is_empty());

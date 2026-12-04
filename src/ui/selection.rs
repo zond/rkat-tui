@@ -252,21 +252,53 @@ impl Selection {
     /// The selected text; `lines[i]` is logical line `first_line + i`
     /// (lines outside the window are skipped). Each line's selected cells are
     /// joined with `\n`, trailing whitespace trimmed.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn extract_window(&self, first_line: usize, lines: &[Line<'_>]) -> String {
+        self.extract_rows(first_line, lines, &[])
+    }
+
+    /// [`Self::extract_window`] with what each line is: `rows[i]` says of
+    /// `lines[i]` which leading columns are decoration (left out) and how
+    /// it goes on from the line above ([`RowText`]; a line without one is
+    /// a line of its own with nothing left out). Trailing whitespace is
+    /// trimmed where a line ends, not inside a line that goes on.
+    pub fn extract_rows(&self, first_line: usize, lines: &[Line<'_>], rows: &[RowText]) -> String {
         let (start, end) = self.range();
-        let mut out: Vec<String> = Vec::new();
+        let mut out = String::new();
+        let mut first = true;
         for idx in start.line..=end.line {
-            let Some(line) = idx.checked_sub(first_line).and_then(|i| lines.get(i)) else {
+            let Some(i) = idx.checked_sub(first_line) else {
                 continue;
             };
+            let Some(line) = lines.get(i) else {
+                continue;
+            };
+            let row = rows.get(i).copied().unwrap_or_default();
             let text: String = line_cells(line)
                 .into_iter()
-                .filter(|c| self.covers(idx, c.col, c.width))
+                .filter(|c| c.col >= row.skip && self.covers(idx, c.col, c.width))
                 .map(|c| c.text)
                 .collect();
-            out.push(text.trim_end().to_string());
+            if !first {
+                match row.join {
+                    Join::Line => {
+                        trim_end_in_place(&mut out);
+                        out.push('\n');
+                    }
+                    Join::Space => {
+                        trim_end_in_place(&mut out);
+                        if !out.is_empty() && !out.ends_with('\n') && !text.is_empty() {
+                            out.push(' ');
+                        }
+                    }
+                    Join::Glue => {}
+                }
+            }
+            first = false;
+            out.push_str(&text);
         }
-        out.join("\n")
+        trim_end_in_place(&mut out);
+        out
     }
 
     /// `line` (logical line `idx`) with the selected cells patched with
@@ -303,6 +335,68 @@ impl Selection {
             style,
             alignment,
             spans: out,
+        }
+    }
+}
+
+/// `s` without its trailing whitespace (spaces and tabs: a line break
+/// already in it stays).
+fn trim_end_in_place(s: &mut String) {
+    let kept = s.trim_end_matches([' ', '\t']).len();
+    s.truncate(kept);
+}
+
+/// How a laid-out line's text goes into a copy of the selection
+/// ([`Selection::extract_rows`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RowText {
+    /// Its leading columns that are decoration, not text (an answer's
+    /// margin): a copy leaves them out.
+    pub skip: usize,
+    /// How it goes on from the line above.
+    pub join: Join,
+}
+
+/// How a laid-out line goes on from the one above in a copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Join {
+    /// A line of its own: a line break between.
+    #[default]
+    Line,
+    /// The same paragraph line, soft-wrapped: one space between.
+    Space,
+    /// The same code line, broken at the width: nothing between.
+    Glue,
+}
+
+impl RowText {
+    /// The copy of a Markdown row of `kind` drawn behind a `margin` of
+    /// columns (prose rows; code rows have none): the margin is left out,
+    /// and so is the indentation of a soft-wrapped row; a wrapped prose
+    /// row goes on after a space, a broken code row with nothing between.
+    #[must_use]
+    pub const fn of(kind: super::markdown::RowKind, margin: usize) -> Self {
+        use super::markdown::RowKind;
+        match kind {
+            RowKind::Text {
+                prefix,
+                wrapped: true,
+            } => Self {
+                skip: margin + prefix,
+                join: Join::Space,
+            },
+            RowKind::Text { wrapped: false, .. } => Self {
+                skip: margin,
+                join: Join::Line,
+            },
+            RowKind::Fence | RowKind::Code { wrapped: false } => Self {
+                skip: 0,
+                join: Join::Line,
+            },
+            RowKind::Code { wrapped: true } => Self {
+                skip: 0,
+                join: Join::Glue,
+            },
         }
     }
 }
@@ -466,11 +560,13 @@ pub const TMUX_CLIPBOARD_HINT: &str = "inside tmux this needs `set -g set-clipbo
      (or `allow-passthrough on`) in tmux.conf; Shift-drag selects with the terminal instead";
 
 /// The notice for a copy of `chars` characters (`truncated`: cut to the
-/// clipboard cap) written for `via` (`first`: the first copy of this
-/// session) whose OSC 52 write had `written` as its result.
+/// clipboard cap; `what`: what they are, when that is said) written for
+/// `via` (`first`: the first copy of this session) whose OSC 52 write had
+/// `written` as its result.
 pub fn copy_notice(
     chars: usize,
     truncated: bool,
+    what: Option<&str>,
     via: Multiplexer,
     first: bool,
     written: Result<&(), &std::io::Error>,
@@ -480,12 +576,16 @@ pub fn copy_notice(
         Multiplexer::Tmux => "through tmux",
         Multiplexer::None | Multiplexer::Screen => "terminal must support OSC 52",
     };
+    let what = what.map_or(String::new(), |what| format!(": {what}"));
     match written {
         Ok(()) if truncated => (
             NoticeLevel::Info,
-            format!("copied {chars} chars (truncated to 100 KiB; {needs})"),
+            format!("copied {chars} chars{what} (truncated to 100 KiB; {needs})"),
         ),
-        Ok(()) => (NoticeLevel::Info, format!("copied {chars} chars ({needs})")),
+        Ok(()) => (
+            NoticeLevel::Info,
+            format!("copied {chars} chars{what} ({needs})"),
+        ),
         Err(err) => (NoticeLevel::Warn, format!("copy failed: {err}")),
     }
 }
@@ -531,6 +631,71 @@ mod tests {
         assert_eq!(s.extract(&lines), "world\nfoo bar\nta");
         // A window offset maps logical lines to slice indices.
         assert_eq!(s.extract_window(1, &lines[1..]), "foo bar\nta");
+    }
+
+    /// With each row's [`RowText`]: the margin is left out, a soft-wrapped
+    /// prose row joins with a space (its indentation left out too), a
+    /// broken code row with nothing (a space at the break kept), a row
+    /// without one as before.
+    #[test]
+    fn extract_rows_leaves_decoration_out_and_joins_wrapped_rows() {
+        use super::super::markdown::RowKind;
+        let lines = vec![
+            Line::from("• alpha beta"),
+            Line::from("    gamma"),
+            Line::from("```sh"),
+            Line::from("echo a "),
+            Line::from("b"),
+            Line::from("```"),
+            Line::from("  last"),
+        ];
+        let rows = [
+            RowText::of(
+                RowKind::Text {
+                    prefix: 0,
+                    wrapped: false,
+                },
+                2,
+            ),
+            RowText::of(
+                RowKind::Text {
+                    prefix: 2,
+                    wrapped: true,
+                },
+                2,
+            ),
+            RowText::of(RowKind::Fence, 2),
+            RowText::of(RowKind::Code { wrapped: false }, 2),
+            RowText::of(RowKind::Code { wrapped: true }, 2),
+            RowText::of(RowKind::Fence, 2),
+            RowText::of(
+                RowKind::Text {
+                    prefix: 0,
+                    wrapped: false,
+                },
+                2,
+            ),
+        ];
+        let all = drag(p(0, 0), p(6, 99));
+        assert_eq!(
+            all.extract_rows(0, &lines, &rows),
+            "alpha beta gamma\n```sh\necho a b\n```\nlast"
+        );
+        // Two rows of one code line copy one line.
+        assert_eq!(
+            drag(p(3, 0), p(4, 0)).extract_rows(0, &lines, &rows),
+            "echo a b"
+        );
+        // Inside a row the selection's own columns count.
+        assert_eq!(
+            drag(p(0, 4), p(1, 6)).extract_rows(0, &lines, &rows),
+            "pha beta gam"
+        );
+        // Without rows nothing changes.
+        assert_eq!(
+            drag(p(0, 0), p(1, 99)).extract_rows(0, &lines, &[]),
+            "• alpha beta\n    gamma"
+        );
     }
 
     #[test]
@@ -621,37 +786,50 @@ mod tests {
     fn copy_notice_wording() {
         use Multiplexer::{None as Bare, Screen, Tmux};
         assert_eq!(
-            copy_notice(21, false, Bare, true, Ok(&())),
+            copy_notice(21, false, None, Bare, true, Ok(&())),
             (
                 NoticeLevel::Info,
                 "copied 21 chars (terminal must support OSC 52)".into()
             )
         );
         assert_eq!(
-            copy_notice(21, true, Bare, false, Ok(&())),
+            copy_notice(21, true, None, Bare, false, Ok(&())),
             (
                 NoticeLevel::Info,
                 "copied 21 chars (truncated to 100 KiB; terminal must support OSC 52)".into()
             )
         );
         assert_eq!(
-            copy_notice(21, false, Screen, true, Ok(&())).1,
+            copy_notice(21, false, None, Screen, true, Ok(&())).1,
             "copied 21 chars (terminal must support OSC 52)"
         );
         // Inside tmux the first copy says what tmux needs, the rest do not.
         assert_eq!(
-            copy_notice(21, false, Tmux, true, Ok(&())).1,
+            copy_notice(21, false, None, Tmux, true, Ok(&())).1,
             "copied 21 chars (inside tmux this needs `set -g set-clipboard on` \
              (or `allow-passthrough on`) in tmux.conf; Shift-drag selects with \
              the terminal instead)"
         );
         assert_eq!(
-            copy_notice(21, false, Tmux, false, Ok(&())).1,
+            copy_notice(21, false, None, Tmux, false, Ok(&())).1,
             "copied 21 chars (through tmux)"
+        );
+        // `/copy code` says what it copied.
+        assert_eq!(
+            copy_notice(
+                21,
+                false,
+                Some("bash code block, 3 lines"),
+                Bare,
+                false,
+                Ok(&())
+            )
+            .1,
+            "copied 21 chars: bash code block, 3 lines (terminal must support OSC 52)"
         );
         let err = std::io::Error::other("broken pipe");
         assert_eq!(
-            copy_notice(21, false, Tmux, true, Err(&err)),
+            copy_notice(21, false, None, Tmux, true, Err(&err)),
             (NoticeLevel::Warn, "copy failed: broken pipe".into())
         );
     }
