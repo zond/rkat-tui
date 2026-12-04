@@ -45,3 +45,4 @@ pub use layers::*;
 pub use persist::*;
 #[cfg(any(test, feature = "test-support"))]
 pub use settings::ChecklistView;
+pub use settings::ImagesMode;

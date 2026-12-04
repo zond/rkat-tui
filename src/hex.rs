@@ -19,6 +19,84 @@ pub fn encode(bytes: &[u8]) -> String {
         })
 }
 
+/// The standard base64 alphabet (RFC 4648).
+const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/// The value of the base64 character `b` (`None`: not one).
+fn b64_value(b: u8) -> Option<u32> {
+    match b {
+        b'A'..=b'Z' => Some(u32::from(b - b'A')),
+        b'a'..=b'z' => Some(u32::from(b - b'a') + 26),
+        b'0'..=b'9' => Some(u32::from(b - b'0') + 52),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    }
+}
+
+fn b64_char(sextet: u32) -> char {
+    B64.get((sextet & 0x3f) as usize)
+        .map_or('A', |b| char::from(*b))
+}
+
+/// Standard base64 (RFC 4648, padded): the clipboard's OSC 52 and an
+/// image preview's bytes on the daemon's wire.
+#[must_use]
+pub fn base64_encode(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = u32::from(chunk.first().copied().unwrap_or(0));
+        let b1 = u32::from(chunk.get(1).copied().unwrap_or(0));
+        let b2 = u32::from(chunk.get(2).copied().unwrap_or(0));
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(b64_char(n >> 18));
+        out.push(b64_char(n >> 12));
+        out.push(if chunk.len() > 1 {
+            b64_char(n >> 6)
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 { b64_char(n) } else { '=' });
+    }
+    out
+}
+
+/// `text`, standard padded base64, decoded; `None` when it is not
+/// (a character outside the alphabet, a length that is no multiple of 4,
+/// padding inside).
+#[must_use]
+pub fn base64_decode(text: &str) -> Option<Vec<u8>> {
+    let bytes = text.as_bytes();
+    if !bytes.len().is_multiple_of(4) {
+        return None;
+    }
+    let value = b64_value;
+    let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
+    let quads = bytes.chunks(4);
+    let count = quads.len();
+    for (i, quad) in quads.enumerate() {
+        let last = i + 1 == count;
+        let pad = quad.iter().rev().take_while(|b| **b == b'=').count();
+        if pad > 2 || (pad > 0 && !last) {
+            return None;
+        }
+        let mut n = 0u32;
+        for (j, b) in quad.iter().enumerate() {
+            let v = if j >= 4 - pad { 0 } else { value(*b)? };
+            n = (n << 6) | v;
+        }
+        let [_, b0, b1, b2] = n.to_be_bytes();
+        out.push(b0);
+        if pad < 2 {
+            out.push(b1);
+        }
+        if pad < 1 {
+            out.push(b2);
+        }
+    }
+    Some(out)
+}
+
 /// The SHA-256 of `bytes`, in lower-case hex.
 #[must_use]
 pub fn sha256(bytes: &[u8]) -> String {
@@ -49,6 +127,22 @@ pub fn random<const N: usize>() -> std::io::Result<String> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    /// Base64 round-trips every length's padding; what is no base64 is
+    /// refused.
+    #[test]
+    fn base64_round_trips_and_refuses_what_is_not() {
+        for n in 0..10u8 {
+            let bytes: Vec<u8> = (0..n)
+                .map(|i| i.wrapping_mul(37).wrapping_add(200))
+                .collect();
+            assert_eq!(base64_decode(&base64_encode(&bytes)), Some(bytes));
+        }
+        assert_eq!(base64_decode("aGk="), Some(b"hi".to_vec()));
+        for bad in ["aGk", "a=Gk", "aG!=", "aGk=aGk=", "a===", "aG k", "a=k="] {
+            assert_eq!(base64_decode(bad), None, "{bad}");
+        }
+    }
 
     #[test]
     fn hex_is_lower_case_two_digits_a_byte() {

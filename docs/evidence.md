@@ -6512,3 +6512,86 @@ code_blocks_are_read_as_written}`,
 `ui::tests::code_blocks::*`,
 `ui::tests::previews::a_link_after_a_code_block_is_still_found_where_it_is_drawn`,
 `ui::tests::mouse::copy_code_copies_the_nth_last_code_block`.
+
+## Image previews in the side pane (2026-12-04)
+
+`rkat/preview` sends a PNG, JPEG, GIF or WebP file whole as base64 (up
+to 8 MiB, read through the same checked open up to one byte past the
+cap, so a file that grew since its size was taken is still refused; the
+daemon decodes nothing). A BMP, ICO or TIFF signature is two to four
+bytes a text may start with, so for those text wins (`is_text` first).
+The client decodes and fits it off the UI thread (`ui::images::decode`,
+the highlight slots), with the header checked first (32 megapixels) and
+`image::Limits` capping the decoder at 192 MiB (an 8-bit RGBA image at
+the cap fits, a 16-bit one is refused in its own words); GIF shows its
+first frame. `Resize::Fit` never enlarges. The base64 is one `Arc<str>`
+from the wire on (a job clones the `Arc`); a tab has at most one decode
+in flight, kept when it comes back even if the size changed (drawing
+decides whether it fits) and followed by one for the size then wanted,
+so a resize storm queues nothing; an area with no cells asks for none.
+
+**The query.** ratatui-image 11.1's `from_query_stdio_with_options`
+was dropped after review: its reader thread is never joined and stays
+blocked in `stdin().read()` when the terminal does not answer, taking
+the user's next keys, and its timer restarts on each byte read. The
+query is ours (`ui::images::start_picker`): written once in `run_ui`
+after the alternate screen is entered and before mouse capture and
+`EventStream::new`, inside `block_in_place`; Kitty's graphics query,
+`CSI 16 t` when the window-size ioctl has no pixel size, then primary
+device attributes (`CSI c`) as the sentinel every terminal answers. The
+tty is read one byte at a time with `poll` against a hard total
+deadline of 1 s from the write, and stops at the sentinel's answer, so
+nothing after it is consumed; typed keys and mouse reports between the
+answers are skipped by the pure parser (`ui::images::parse_answers`),
+and a Kitty OK counts only before the sentinel. Kitty is used only with
+a non-zero cell size (ioctl or `16t`); otherwise half-blocks. Keys typed
+during that second at start may be lost. The picker is built with the
+deprecated `Picker::from_fontsize` (the only constructor that takes a
+known cell size without querying; `#[expect(deprecated)]` with its
+reason); Kitty compression cannot be turned on from outside the crate
+(it comes only from the crate's own query's capabilities), so it is off.
+Inside tmux (`TMUX`, or ratatui-image's own detection) the terminal is
+not asked and the pane draws half-blocks: Kitty in tmux would need the
+query wrapped in passthrough as well as the picker's transmission,
+tmux's `allow-passthrough`, and RGB for the placeholders; half-blocks
+are the smaller correct option. The restart hint follows "the terminal
+was asked this run" (`ImageSupport::queried`), so it also shows after a
+live switch from `halfblocks` to `auto`. Half-block images are RGB:
+under `NO_COLOR`, the `mono` theme or a `TERM` of few colours none is
+drawn and the tab says why.
+
+**Redraws.** Only Kitty graphics (Unicode placeholder cells: the image
+is in ordinary cells, which ratatui's diff overwrites whenever anything
+else is drawn there, so a tab change, a close, a hidden pane, a dialog
+or a resize clears it with no extra repaint) and half-blocks are drawn.
+Sixel and iTerm2 paint outside the cell grid under cells ratatui skips,
+which keep their pixels when the pane changes: a terminal offering only
+those gets half-blocks rather than smears. A graphics image is not drawn
+while a dialog is open; it is fitted again when a divider drag ends.
+A Kitty image lives in the terminal's memory of the screen: after the
+alternate screen was left (Ctrl-Z, the editor, anything through
+`outside_tui`) or a full repaint, `Msg::ScreenCleared` bumps a screen
+epoch that is part of `ImageKey`, so each image is fitted and sent
+again; F5 drops a tab's picture whatever its content. `ui.images` is
+the user's own (a project may not set it).
+
+Known limits, not done: a large image is one `rkat/preview` answer, with
+no byte budget on the daemon's outgoing queue and under the 15 s call
+timeout on a slow link; images sent to a Kitty terminal are never
+deleted from its memory; the content hash is taken on the UI thread; EXIF
+orientation is ignored.
+
+Tests: `ui::tests::images::*` (among them
+`images_are_sent_again_after_leaving_the_alternate_screen`,
+`f5_sends_an_unchanged_image_again`,
+`an_outdated_resize_decode_is_not_queued`,
+`half_block_images_need_colours`, `a_jpeg_and_a_webp_decode`,
+`an_animated_gif_shows_its_first_frame`,
+`decode_refuses_an_allocation_over_the_limit`), `ui::images::tests::*`
+(the parser), `daemon::preview::tests::a_text_file_starting_bm_is_text`,
+`daemon::preview::tests::an_image_one_byte_over_the_cap_is_too_large`,
+`hex::tests::base64_round_trips_and_refuses_what_is_not`,
+`previews::a_preview_reads_only_where_the_agent_s_file_tools_read`.
+Kitty drawing and clearing on a real terminal, and the query's tty read
+itself, are covered by no test (`TestBackend` shows cells only; the
+parser is tested over bytes).

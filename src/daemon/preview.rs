@@ -11,7 +11,7 @@
 //! may be attached over a forwarded port, so a user's preview is held to
 //! the same roots: it reads nothing the agent could not.
 
-use std::io::Read as _;
+use std::io::Read;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
@@ -20,7 +20,9 @@ use std::time::Duration;
 use async_trait::async_trait;
 
 use super::agents::Agents;
-use super::protocol::{self, FilePreview, PreviewedFile, ShowFileAnswer, ShowFileNote};
+use super::protocol::{
+    self, FilePreview, ImageFormat, PreviewedFile, ShowFileAnswer, ShowFileNote,
+};
 
 /// The most text a preview carries; a longer file is cut there and its
 /// preview says so.
@@ -29,6 +31,10 @@ pub const PREVIEW_TEXT_BYTES: u64 = 512 * 1024;
 /// A file larger than this is not read at all (a dump or a disk image,
 /// whose first half megabyte says little).
 pub const PREVIEW_MAX_FILE: u64 = 256 * 1024 * 1024;
+
+/// The largest image file a preview carries (as base64, about 11 MB on the
+/// wire); a larger one is named with its size, not sent.
+pub const PREVIEW_IMAGE_BYTES: u64 = 8 * 1024 * 1024;
 
 /// How long `show_file` waits for the agent's clients to say what they
 /// did with it.
@@ -90,8 +96,11 @@ pub fn read(abs: &Path, display: String) -> FilePreview {
     if meta.len() > PREVIEW_MAX_FILE {
         return FilePreview::TooLarge { file };
     }
+    let mut handle = handle;
     let mut bytes = Vec::new();
-    let read = handle.take(PREVIEW_TEXT_BYTES).read_to_end(&mut bytes);
+    let read = (&mut handle)
+        .take(PREVIEW_TEXT_BYTES)
+        .read_to_end(&mut bytes);
     if let Err(err) = read {
         tracing::debug!(path = %words, error = %err, "a preview could not be read");
         return FilePreview::Unreadable {
@@ -99,8 +108,34 @@ pub fn read(abs: &Path, display: String) -> FilePreview {
             why: err.to_string(),
         };
     }
-    if is_image(&bytes) {
-        return FilePreview::Image { file };
+    // A BMP, ICO or TIFF signature is two to four bytes a text may start
+    // with: for those, text wins.
+    let format = ImageFormat::sniff(&bytes).filter(|format| {
+        !matches!(
+            format,
+            ImageFormat::Bmp | ImageFormat::Ico | ImageFormat::Tiff
+        ) || !is_text(&bytes)
+    });
+    if let Some(format) = format {
+        // A drawable image whole (from the same handle), up to its cap;
+        // nothing is decoded here.
+        let whole = if format.drawable() && file.len <= PREVIEW_IMAGE_BYTES {
+            image_rest(&mut handle, bytes)
+        } else {
+            Ok(None)
+        };
+        return match whole {
+            Ok(whole) => FilePreview::Image {
+                file,
+                format,
+                too_large: format.drawable() && whole.is_none(),
+                base64: whole.map(|bytes| Arc::from(crate::hex::base64_encode(&bytes))),
+            },
+            Err(err) => FilePreview::Unreadable {
+                path: file.display,
+                why: err.to_string(),
+            },
+        };
     }
     if !is_text(&bytes) {
         return FilePreview::Binary { file };
@@ -113,6 +148,16 @@ pub fn read(abs: &Path, display: String) -> FilePreview {
     }
 }
 
+/// The rest of an image whose first `bytes` were read, from `reader`:
+/// `None` when it is longer than [`PREVIEW_IMAGE_BYTES`] (one byte past
+/// the cap is read to know, so a file that grew since its size was taken
+/// is still refused).
+fn image_rest(reader: &mut impl Read, mut bytes: Vec<u8>) -> std::io::Result<Option<Vec<u8>>> {
+    let rest = (PREVIEW_IMAGE_BYTES + 1).saturating_sub(bytes.len() as u64);
+    reader.take(rest).read_to_end(&mut bytes)?;
+    Ok((bytes.len() as u64 <= PREVIEW_IMAGE_BYTES).then_some(bytes))
+}
+
 /// Why a device, a pipe or a socket is not previewed.
 const NOT_REGULAR: &str = "not a regular file (a device, a pipe or a socket)";
 
@@ -123,23 +168,6 @@ fn changed(display: String) -> FilePreview {
         why: "it changed while it was opened (a link took its place), so it was not read"
             .to_string(),
     }
-}
-
-/// Whether `head` starts as an image file does (PNG, JPEG, GIF, WebP,
-/// BMP, ICO, TIFF).
-fn is_image(head: &[u8]) -> bool {
-    const MAGIC: &[&[u8]] = &[
-        b"\x89PNG\r\n\x1a\n",
-        b"\xFF\xD8\xFF",
-        b"GIF87a",
-        b"GIF89a",
-        b"BM",
-        b"\0\0\x01\0",
-        b"II*\0",
-        b"MM\0*",
-    ];
-    MAGIC.iter().any(|magic| head.starts_with(magic))
-        || (head.len() >= 12 && head.starts_with(b"RIFF") && head.get(8..12) == Some(b"WEBP"))
 }
 
 /// Whether `bytes` read as text: no NUL byte in the first 8 KiB, and at
@@ -502,6 +530,47 @@ mod tests {
                 path: "gone".into()
             }
         );
+    }
+
+    /// An image's rest is read up to one byte past the cap: at the cap it
+    /// is whole, one byte more is too large (a file that grew after its
+    /// size was taken included).
+    #[test]
+    fn an_image_one_byte_over_the_cap_is_too_large() {
+        let cap = usize::try_from(PREVIEW_IMAGE_BYTES).unwrap();
+        let head = vec![7u8; 10];
+        let at_cap = image_rest(&mut std::io::Cursor::new(vec![7u8; cap - 10]), head.clone())
+            .unwrap()
+            .unwrap();
+        assert_eq!(at_cap.len(), cap);
+        assert!(
+            image_rest(&mut std::io::Cursor::new(vec![7u8; cap - 9]), head)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    /// A text that starts like a BMP, ICO or TIFF is text; one that starts
+    /// like a PNG is an image.
+    #[test]
+    fn a_text_file_starting_bm_is_text() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, bytes) in [
+            (
+                "notes.txt",
+                &b"BM is what we called it, and then some more words\n"[..],
+            ),
+            ("ii.txt", b"II*\0"),
+            ("mm.txt", b"MM\0* a tiff-like start of a text"),
+        ] {
+            let preview = preview(dir.path(), name, bytes);
+            if name == "notes.txt" {
+                assert!(matches!(preview, FilePreview::Text { .. }), "{preview:?}");
+            } else {
+                // A NUL makes these no text: they stay images.
+                assert!(matches!(preview, FilePreview::Image { .. }), "{preview:?}");
+            }
+        }
     }
 
     /// The read opens what was checked: a link put at the checked path is

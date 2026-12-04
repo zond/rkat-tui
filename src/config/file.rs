@@ -2,7 +2,7 @@
 //! they layer into (see [`super::layers`]).
 
 use super::settings::{
-    ChecklistView, CompactMode, CompactionPolicy, HelperView, PrepareAt, ThemeName,
+    ChecklistView, CompactMode, CompactionPolicy, HelperView, ImagesMode, PrepareAt, ThemeName,
 };
 use crate::approval::mode::PermissionMode;
 use crate::approval::rules::{Rule, RuleKind, RuleOrigin, RulesError};
@@ -379,6 +379,9 @@ pub struct UiSection {
     /// See [`UiSettings::sidebar`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sidebar: Option<bool>,
+    /// See [`UiSettings::images`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub images: Option<ImagesMode>,
 }
 
 /// `[ui]` settings after layering (deserialized as [`AutoSettings`] is).
@@ -405,6 +408,8 @@ pub struct UiSettings {
     /// `/sidebar` toggle it and record the choice; default off; hidden on
     /// a terminal under 100 columns whatever it says).
     pub sidebar: bool,
+    /// How the side pane draws images (default `auto`).
+    pub images: ImagesMode,
 }
 
 /// One `[[allow]]` / `[[deny]]` entry.

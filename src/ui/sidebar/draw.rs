@@ -78,6 +78,7 @@ pub(in crate::ui) fn draw_pane(frame: &mut Frame<'_>, app: &mut App, divider: Re
         ..pane
     };
     let mut rows = Vec::new();
+    let mut picture = None;
     let lines = match app.sidebar.tab {
         PaneTab::Status => status_tab(app, body),
         PaneTab::Helper => helper_tab(app, body),
@@ -87,9 +88,22 @@ pub(in crate::ui) fn draw_pane(frame: &mut Frame<'_>, app: &mut App, divider: Re
             lines
         }
         PaneTab::Plan => plan_tab(app, body),
-        PaneTab::File(id) => files::file_tab(app, id, body),
+        PaneTab::File(id) => {
+            let (lines, drawn) = files::file_tab(app, id, body);
+            picture = drawn;
+            lines
+        }
     };
     frame.render_widget(Paragraph::new(lines), body);
+    // The image in its cells (Kitty: placeholder cells, cleared by
+    // ratatui's diff as soon as anything else is drawn there; half-blocks:
+    // coloured cells). It is not drawn when it does not fit.
+    if let Some(picture) = picture {
+        frame.render_widget(
+            ratatui_image::Image::new(&picture.decoded.protocol),
+            picture.area,
+        );
+    }
     app.set_sidebar_frame(Some(PaneFrame {
         divider,
         pane,

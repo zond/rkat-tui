@@ -121,6 +121,20 @@ pub(in crate::ui) struct FileTab {
     /// Opened in the background while the user had the pane: its label
     /// is marked until the user looks at it.
     pub(in crate::ui) unseen: bool,
+    /// An image file's decoded picture, as far as it got.
+    pub(in crate::ui) image: ImageView,
+}
+
+/// An image tab's picture.
+#[derive(Debug, Clone, Default)]
+pub(in crate::ui) struct ImageView {
+    /// The last one decoded and fitted, for its version and size (drawn
+    /// while it fits, also while another size is asked for).
+    pub(in crate::ui) ready: Option<(crate::ui::images::ImageKey, crate::ui::images::Decoded)>,
+    /// The one asked for off the UI thread and not back yet.
+    pub(in crate::ui) asked: Option<crate::ui::images::ImageKey>,
+    /// It could not be decoded: why (F5 tries again).
+    pub(in crate::ui) failed: Option<String>,
 }
 
 /// A text's highlight.
@@ -210,15 +224,39 @@ impl FileTab {
         }
     }
 
-    /// The version of `state`'s text, when it is text.
+    /// The version of `state`'s text, or of its image's bytes.
     fn key_of(state: &FileState) -> Option<HighlightKey> {
-        match state {
-            FileState::Read(FilePreview::Text { file, text, .. }) => Some(HighlightKey {
-                path: file.path.clone(),
-                len: file.len,
-                modified_ms: file.modified_ms,
-                content: content_hash(text),
-            }),
+        let (file, content) = match state {
+            FileState::Read(FilePreview::Text { file, text, .. }) => (file, text.as_str()),
+            FileState::Read(FilePreview::Image {
+                file,
+                base64: Some(base64),
+                ..
+            }) => (file, &**base64),
+            _ => return None,
+        };
+        Some(HighlightKey {
+            path: file.path.clone(),
+            len: file.len,
+            modified_ms: file.modified_ms,
+            content: content_hash(content),
+        })
+    }
+
+    /// The image to draw: its format, its bytes (base64) and their hash,
+    /// when the file is an image the pane draws.
+    pub(in crate::ui) fn drawable_image(
+        &self,
+    ) -> Option<(crate::daemon::protocol::ImageFormat, &Arc<str>, u64)> {
+        match (&self.state, &self.key) {
+            (
+                FileState::Read(FilePreview::Image {
+                    format,
+                    base64: Some(base64),
+                    ..
+                }),
+                Some(key),
+            ) if format.drawable() => Some((*format, base64, key.content)),
             _ => None,
         }
     }
@@ -443,6 +481,7 @@ impl App {
             rendered: None,
             by_agent,
             unseen: background,
+            image: ImageView::default(),
         });
         if !background {
             self.sidebar.tab = PaneTab::File(id);
@@ -609,6 +648,8 @@ impl App {
         if matches!(tab.painted, Painted::Failed) {
             tab.painted = Painted::NotYet;
         }
+        // An image that failed is decoded again.
+        tab.image.failed = None;
         let path = tab
             .path()
             .map_or_else(|| tab.asked.clone(), |abs| abs.display().to_string());
@@ -619,6 +660,12 @@ impl App {
     pub(in crate::ui) fn reload_current_file(&mut self, fx: &mut Vec<Effect>) -> bool {
         match self.sidebar.tab {
             PaneTab::File(id) if self.sidebar_shown() => {
+                // An image is decoded and sent to the terminal again, its
+                // content changed or not (F5 is also the way to repaint a
+                // picture the terminal lost).
+                if let Some(tab) = self.sidebar.files.tab_mut(id) {
+                    tab.image = ImageView::default();
+                }
                 self.reload_file(id, fx);
                 true
             }
@@ -688,6 +735,7 @@ impl App {
                 if key != tab.key || key.is_none() {
                     tab.painted = Painted::NotYet;
                     tab.rendered = None;
+                    tab.image = ImageView::default();
                 }
                 tab.key = key;
             }
@@ -825,6 +873,141 @@ impl App {
             let path = row.path.clone();
             self.open_file(&path, None, false, fx);
         }
+    }
+
+    /// The picture of image tab `id` fitted into `cols`×`rows` cells: the
+    /// decoded one when it is of that version, size and screen epoch; else
+    /// it is asked for off the UI thread (one decode in flight a tab at a
+    /// time: the frame after it comes back asks for the size then wanted;
+    /// none while the divider is dragged, the picture is fitted again when
+    /// the drag ends; none for an area with no cells). Answers the picture
+    /// to draw now (an earlier one while it still fits).
+    pub(in crate::ui) fn image_for(
+        &mut self,
+        id: u64,
+        cols: u16,
+        rows: u16,
+    ) -> Option<crate::ui::images::Decoded> {
+        let halfblocks = self.image_halfblocks();
+        let epoch = self.image_epoch(halfblocks);
+        let dragging = self.sidebar.dragging;
+        let tab = self.sidebar.files.tab_mut(id)?;
+        let (format, base64, content) = tab.drawable_image()?;
+        let want = crate::ui::images::ImageKey {
+            content,
+            cols,
+            rows,
+            halfblocks,
+            epoch,
+        };
+        let current = tab
+            .image
+            .ready
+            .as_ref()
+            .filter(|(key, _)| *key == want)
+            .map(|(_, decoded)| decoded.clone());
+        if current.is_some() {
+            return current;
+        }
+        if cols > 0
+            && rows > 0
+            && !dragging
+            && tab.image.failed.is_none()
+            && tab.image.asked.is_none()
+        {
+            let job = crate::ui::images::ImageJob {
+                tab: id,
+                key: want,
+                format,
+                base64: Arc::clone(base64),
+            };
+            tab.image.asked = Some(want);
+            self.local.push(LocalEffect::DecodeImage(job));
+        }
+        // An earlier one of this content, protocol and epoch, while it
+        // fits.
+        tab.image
+            .ready
+            .as_ref()
+            .filter(|(key, decoded)| {
+                key.content == content
+                    && key.halfblocks == halfblocks
+                    && key.epoch == epoch
+                    && decoded.protocol.size().width <= cols
+                    && decoded.protocol.size().height <= rows
+            })
+            .map(|(_, decoded)| decoded.clone())
+    }
+
+    /// The UI loop's decode of `key` for tab `id` came back: the one in
+    /// flight, kept (whatever size is wanted now: drawing decides whether
+    /// it fits) unless the tab's content or the screen epoch changed
+    /// meanwhile; a tab closed or read again meanwhile drops it.
+    pub(in crate::ui) fn image_decoded(
+        &mut self,
+        id: u64,
+        key: crate::ui::images::ImageKey,
+        result: Result<crate::ui::images::Decoded, String>,
+    ) {
+        let epoch = self.image_epoch(key.halfblocks);
+        let Some(tab) = self.sidebar.files.tab_mut(id) else {
+            return;
+        };
+        if tab.image.asked != Some(key) {
+            return;
+        }
+        tab.image.asked = None;
+        let content = tab.drawable_image().map(|(_, _, content)| content);
+        if content != Some(key.content) || key.epoch != epoch {
+            return;
+        }
+        match result {
+            Ok(decoded) => tab.image.ready = Some((key, decoded)),
+            Err(why) => tab.image.failed = Some(why),
+        }
+    }
+
+    /// The terminal's screen was cleared (back from outside the alternate
+    /// screen, or a full repaint): Kitty images it held are gone, so every
+    /// image is fitted and sent again.
+    pub(in crate::ui) fn screen_cleared(&mut self) {
+        self.sidebar.images.epoch = self.sidebar.images.epoch.wrapping_add(1);
+    }
+
+    /// Why half-block images cannot be drawn here, when they cannot: they
+    /// are RGB colours, which `NO_COLOR`, the `mono` theme and a `TERM`
+    /// of few colours rule out.
+    pub(in crate::ui) fn images_colourless(&self) -> Option<&'static str> {
+        if !self.image_halfblocks() {
+            return None;
+        }
+        if self.theme.env.no_color {
+            Some("NO_COLOR is set, and half-block images are colours")
+        } else if self.theme_in_force() == crate::ui::theme::ThemeName::Mono {
+            Some("the mono theme draws no colour, and half-block images are colours")
+        } else if self.theme.env.few_colours {
+            Some("TERM names a terminal without RGB colours, which half-block images need")
+        } else {
+            None
+        }
+    }
+
+    /// The screen epoch an image's key carries: half-blocks are ordinary
+    /// cells a repaint draws again, so theirs never changes.
+    fn image_epoch(&self, halfblocks: bool) -> u64 {
+        if halfblocks {
+            0
+        } else {
+            self.sidebar.images.epoch
+        }
+    }
+
+    /// Whether images are drawn in half-blocks now (the terminal's answer
+    /// at start, or `ui.images = halfblocks`).
+    pub(in crate::ui) fn image_halfblocks(&self) -> bool {
+        let images = &self.sidebar.images;
+        images.mode == crate::config::ImagesMode::Halfblocks
+            || images.support.protocol == crate::ui::images::ImageProtocol::Halfblocks
     }
 
     /// A click on the Files tab's row that showed `path` in the last frame

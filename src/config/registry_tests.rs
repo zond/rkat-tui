@@ -45,6 +45,7 @@ fn samples(setting: &Setting) -> [Value; 2] {
         "ui.helpers" => [text("expanded"), text("folded")],
         "ui.checklist" => [text("shown"), text("hidden")],
         "ui.theme" => [text("muted"), text("mono")],
+        "ui.images" => [text("halfblocks"), text("off")],
         "mcp.oauth_servers" => [
             Value::Array(vec![text("docs")]),
             Value::Array(vec![text("wiki"), text("tracker")]),
@@ -164,6 +165,7 @@ fn typed_value(key: &str, layered: &Layered) -> Option<Value> {
             .theme
             .map(|theme| Value::try_from(theme).unwrap()),
         "ui.sidebar" => to(Value::Boolean(layered.ui.sidebar)),
+        "ui.images" => to(Value::try_from(layered.ui.images).unwrap()),
         "mcp.oauth_servers" => {
             let names = mcp_oauth_servers_in_force(&layered.layers);
             (!names.is_empty())

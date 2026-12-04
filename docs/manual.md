@@ -1491,6 +1491,7 @@ says when a change made while the daemon runs applies.
 | `ui.checklist`: Whether the task checklist shows under the input. | `hidden`, `shown` | hidden | may set it (the command line wins) | at once | Ctrl+T |
 | `ui.theme`: The colour theme: `terminal` (the terminal's own colours), `muted` (softer), `light` (light terminals), `colorblind` (blue/orange for green/red), `mono` (no colour). | `terminal`, `muted`, `light`, `colorblind`, `mono` | `muted` (`mono` under `NO_COLOR`, `terminal` on a terminal without 256 colours) | may set it (the command line wins) | at once | `/theme` |
 | `ui.sidebar`: Whether the side pane (tasks, helpers, a helper's full view) shows right of the conversation; hidden on a terminal under 100 columns. | `true` or `false` | false | may set it (the command line wins) | at once | `/sidebar`, Alt+S |
+| `ui.images`: How the side pane draws images: `auto` asks the terminal which graphics it draws when rkat-tui starts with the side pane on (Kitty graphics where it can, else half-block characters); `halfblocks` never asks; `off` draws none (an image's tab says its kind and size). The terminal is asked only at start: turned on later, the pane draws half-blocks until a restart. | `auto`, `halfblocks`, `off` | auto | may not set it | at once | — |
 | `pricing.fetch`: Whether the community price list is fetched for the cost readout. | `true` or `false` | true | may only set `false` | at the next start | `--no-pricing-fetch` |
 | `daemon.principal`: The person every attached client decides approval requests as. | text (at most 200 characters) | the login name ($USER, else $LOGNAME, else owner) | may not set it | at the next start | — |
 | `mcp.oauth_redirect_uri`: The loopback redirect of `/mcp login` (`http://localhost:8976/callback`): host `127.0.0.1`, `localhost` or `[::1]`, an explicit port, a path. | an `http` loopback URI with an explicit port and a path (`http://127.0.0.1:8976/callback`, `http://localhost:…`, `http://[::1]:…`) | `http://127.0.0.1:<a free port>/callback` | may not set it | at the next start | — |
@@ -2670,8 +2671,28 @@ Its tabs are read-only:
   line count, and when the file was cut (only the first 512 KiB is read)
   or is too large to highlight (over 256 KiB: plain, a Markdown file
   too). A link at the file's path is never followed out of where the
-  agent may read, and a pipe or device is named, never waited on. An
-  image, a binary
+  agent may read, and a pipe or device is named, never waited on. A
+  PNG, JPEG, GIF (its first frame) or WebP image up to 8 MiB is drawn
+  fitted into the tab (never enlarged), its first row giving its format,
+  size in pixels and file size; F5 decodes and draws it again. An image
+  over 8 MiB or 32 megapixels, one that would take more than 192 MiB to
+  decode, a corrupt one, or another format (BMP, ICO, TIFF; an SVG
+  shows as its text) says so. With `ui.images = auto` (the default), a
+  start with the side pane on asks the terminal what it draws, for at
+  most one second (keys you type in that second may be lost): Kitty,
+  Ghostty and other terminals with Kitty graphics get the image at full
+  quality, every other terminal (Sixel and iTerm2 included: their
+  pictures sit outside the character cells and could be left behind on
+  screen) gets half-block characters. Turned on later in a run, or
+  switched to `auto` from `halfblocks`, the pane draws half-blocks and
+  says a restart with it on draws better. Inside tmux, WezTerm and
+  Konsole the terminal is not asked and images are half-blocks (the two
+  answer for Kitty graphics but do not draw this kind; over ssh they
+  cannot be told apart, so if an image shows as rows of odd characters,
+  set `ui.images = halfblocks`). Half-blocks are colours: under
+  `NO_COLOR`, the `mono` theme or a terminal of few colours no image is
+  drawn, and the tab says why. `ui.images = halfblocks` never asks the
+  terminal; `off` draws no image. A binary
   file, a directory, a missing file or one outside where the agent's
   file tools read without asking (the workspace, its scratch directory,
   your skill directories and granted directories; never rkat-tui's own

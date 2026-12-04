@@ -15,6 +15,7 @@ mod dispatch;
 mod escalations;
 mod help;
 mod helpers;
+mod images;
 mod keys;
 mod mouse;
 mod permissions;

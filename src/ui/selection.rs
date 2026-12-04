@@ -409,32 +409,7 @@ fn styled(text: String, style: Style, selected: bool) -> Span<'static> {
     }
 }
 
-const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-fn b64_char(sextet: u32) -> char {
-    B64.get((sextet & 0x3f) as usize)
-        .map_or('A', |b| char::from(*b))
-}
-
-/// Standard base64 (RFC 4648, padded).
-pub fn base64_encode(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let b0 = u32::from(chunk.first().copied().unwrap_or(0));
-        let b1 = u32::from(chunk.get(1).copied().unwrap_or(0));
-        let b2 = u32::from(chunk.get(2).copied().unwrap_or(0));
-        let n = (b0 << 16) | (b1 << 8) | b2;
-        out.push(b64_char(n >> 18));
-        out.push(b64_char(n >> 12));
-        out.push(if chunk.len() > 1 {
-            b64_char(n >> 6)
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 { b64_char(n) } else { '=' });
-    }
-    out
-}
+pub use crate::hex::base64_encode;
 
 /// `text` cut (at a char boundary) so its base64 fits in [`CLIPBOARD_CAP`];
 /// the flag says whether anything was cut.
@@ -892,20 +867,9 @@ mod tests {
         }
     }
 
-    /// A plain RFC 4648 decoder, for the round trip above.
+    /// The RFC 4648 decoder, for the round trip above.
     fn decode(b64: &str) -> Vec<u8> {
-        let value = |c: u8| u32::try_from(B64.iter().position(|b| *b == c).unwrap()).unwrap();
-        let mut out = Vec::new();
-        for chunk in b64.as_bytes().chunks(4) {
-            let pad = chunk.iter().rev().take_while(|c| **c == b'=').count();
-            let n = chunk
-                .iter()
-                .map(|c| if *c == b'=' { 0 } else { value(*c) })
-                .fold(0u32, |acc, v| (acc << 6) | v);
-            let bytes = n.to_be_bytes();
-            out.extend_from_slice(&bytes[1..4 - pad]);
-        }
-        out
+        crate::hex::base64_decode(b64).unwrap()
     }
 
     #[test]

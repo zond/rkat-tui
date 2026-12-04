@@ -181,6 +181,18 @@ pub(super) struct Sidebar {
     pub(super) files: files::Files,
     /// The Plan tab, while there is a plan ([`super::plan`]).
     pub(super) plan: Option<super::plan::PlanTab>,
+    /// How images are drawn ([`super::images`]).
+    pub(super) images: ImagesState,
+}
+
+/// `ui.images` now, and what the terminal answered at start.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct ImagesState {
+    pub(super) mode: crate::config::ImagesMode,
+    pub(super) support: super::images::ImageSupport,
+    /// Bumped each time the terminal's screen is cleared (Kitty images
+    /// are sent again then).
+    pub(super) epoch: u64,
 }
 
 impl Default for Sidebar {
@@ -198,6 +210,7 @@ impl Default for Sidebar {
             frame: None,
             files: files::Files::default(),
             plan: None,
+            images: ImagesState::default(),
         }
     }
 }
@@ -221,9 +234,27 @@ impl App {
 
     /// Whether the side pane is on (`[ui] sidebar`), whatever the width.
     #[must_use]
-    #[cfg(any(test, feature = "test-support"))]
     pub fn sidebar_enabled(&self) -> bool {
         self.sidebar.enabled
+    }
+
+    /// How images are drawn (`[ui] images`).
+    #[must_use]
+    pub fn with_images(mut self, mode: crate::config::ImagesMode) -> Self {
+        self.sidebar.images.mode = mode;
+        self
+    }
+
+    /// `[ui] images` now.
+    #[must_use]
+    pub fn images_mode(&self) -> crate::config::ImagesMode {
+        self.sidebar.images.mode
+    }
+
+    /// What the terminal answered at start of its images (the UI loop
+    /// asks once, before reading events; tests set it).
+    pub fn set_image_support(&mut self, support: super::images::ImageSupport) {
+        self.sidebar.images.support = support;
     }
 
     /// The pane's width in the next frame, if it shows: it is on and the

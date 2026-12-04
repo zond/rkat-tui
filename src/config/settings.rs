@@ -433,6 +433,21 @@ impl CompactionPolicy {
     }
 }
 
+/// How the side pane draws images (`tui.toml` `[ui] images`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ImagesMode {
+    /// Ask the terminal at start which graphics it draws (only when the
+    /// side pane is on then, on a terminal that can answer), else
+    /// half-blocks.
+    #[default]
+    Auto,
+    /// Half-block characters only: the terminal is never asked.
+    Halfblocks,
+    /// No image drawn: an image's tab says its kind and size.
+    Off,
+}
+
 /// Whether the checklist panel shows (`tui.toml` `[ui] checklist`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

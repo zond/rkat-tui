@@ -107,14 +107,35 @@ fn fit<'a>(
 /// The file tab `id`: a title row (the path, its size, what is cut or
 /// plain), then the file from the tab's first line. The first line is
 /// bounded here, and a Markdown rendering kept for the next frame.
-pub(super) fn file_tab(app: &mut App, id: u64, body: Rect) -> Vec<Line<'static>> {
+pub(super) fn file_tab(
+    app: &mut App,
+    id: u64,
+    body: Rect,
+) -> (Vec<Line<'static>>, Option<Picture>) {
     let t = app.theme();
     let w = usize::from(body.width).max(4);
     let height = usize::from(body.height);
     let dim = Style::default().add_modifier(Modifier::DIM);
-    let Some(tab) = app.sidebar.files.tab_mut(id) else {
-        return Vec::new();
+    // An image: its picture fitted under the title row (asked for off the
+    // UI thread when it is not there yet), unless `ui.images = off`.
+    let picture_area = Rect {
+        y: body.y.saturating_add(1),
+        height: body.height.saturating_sub(1),
+        ..body
     };
+    let images = app.sidebar.images;
+    let halfblocks = app.image_halfblocks();
+    let colourless = app.images_colourless();
+    let picture = (images.mode != crate::config::ImagesMode::Off && colourless.is_none())
+        .then(|| app.image_for(id, picture_area.width, picture_area.height))
+        .flatten();
+    // A dialog over the pane: a graphics image is not drawn under it
+    // (half-blocks are cells the dialog covers).
+    let covered = app.modal.is_some() && !halfblocks;
+    let Some(tab) = app.sidebar.files.tab_mut(id) else {
+        return (Vec::new(), None);
+    };
+    let mut drawn: Option<Picture> = None;
     // Drawn: seen.
     tab.unseen = false;
     // A path is the agent's or the file system's words: sanitised (a
@@ -194,11 +215,52 @@ pub(super) fn file_tab(app: &mut App, id: u64, body: Rect) -> Vec<Line<'static>>
                     }
                 }
             }
-            FilePreview::Image { file } => {
-                lines = message(format!(
-                    "An image ({}): the side pane cannot show images yet.",
-                    size_words(file.len)
-                ));
+            FilePreview::Image {
+                file,
+                format,
+                base64,
+                too_large,
+            } => {
+                title.push_str(&format!(" · {}", format.name()));
+                if let Some((_, decoded)) = &tab.image.ready {
+                    title.push_str(&format!(" · {}×{} px", decoded.width, decoded.height));
+                }
+                title.push_str(&format!(" · {}", size_words(file.len)));
+                let what = format!("An image ({}, {})", format.name(), size_words(file.len));
+                if images.mode == crate::config::ImagesMode::Off {
+                    lines = message(format!("{what}: ui.images = off draws none."));
+                } else if !format.drawable() {
+                    lines = message(format!(
+                        "{what}: the side pane draws PNG, JPEG, GIF and WebP images."
+                    ));
+                } else if *too_large || base64.is_none() {
+                    lines = message(format!(
+                        "{what}: over the {} the side pane reads of an image.",
+                        size_words(crate::daemon::preview::PREVIEW_IMAGE_BYTES)
+                    ));
+                } else if let Some(why) = colourless {
+                    lines = message(format!("{what}: not drawn: {why}."));
+                } else if let Some(why) = &tab.image.failed {
+                    lines = message(format!("Not drawn: {why}. F5 tries again."));
+                } else if covered {
+                    lines = message("(behind the dialog)".to_string());
+                } else if let Some(decoded) = picture {
+                    drawn = Some(Picture {
+                        decoded,
+                        area: picture_area,
+                    });
+                } else {
+                    lines = message("drawing…".to_string());
+                }
+                // Not asked this run (the pane was off at start, or the
+                // setting was not `auto` then): a restart may do better.
+                if images.support.askable
+                    && !images.support.queried
+                    && halfblocks
+                    && images.mode == crate::config::ImagesMode::Auto
+                {
+                    title.push_str(" · restart with the side pane on for full image quality");
+                }
             }
             FilePreview::Binary { file } => {
                 lines = message(format!(
@@ -233,7 +295,13 @@ pub(super) fn file_tab(app: &mut App, id: u64, body: Rect) -> Vec<Line<'static>>
         Style::default().add_modifier(Modifier::REVERSED),
     ));
     out.extend(lines);
-    out
+    (out, drawn)
+}
+
+/// An image to draw over a tab's body after its lines.
+pub(in crate::ui) struct Picture {
+    pub(in crate::ui) decoded: crate::ui::images::Decoded,
+    pub(in crate::ui) area: Rect,
 }
 
 /// The Files tab: the files this conversation's file tools read or

@@ -72,9 +72,53 @@ async fn a_preview_reads_only_where_the_agent_s_file_tools_read() {
         preview(&bound, "blob.bin").await,
         FilePreview::Binary { .. }
     ));
+    // An image the pane draws comes whole, as base64 of its bytes (the
+    // daemon decodes nothing); one over the cap only says so; another
+    // format only names itself.
+    match preview(&bound, "pic.png").await {
+        FilePreview::Image {
+            format,
+            base64,
+            too_large,
+            ..
+        } => {
+            assert_eq!(format, rkat_tui::daemon::protocol::ImageFormat::Png);
+            assert!(!too_large);
+            assert_eq!(
+                rkat_tui::hex::base64_decode(&base64.unwrap()).unwrap(),
+                b"\x89PNG\r\n\x1a\nrest"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    let mut big = b"\x89PNG\r\n\x1a\n".to_vec();
+    big.resize(9 * 1024 * 1024, 0);
+    std::fs::write(ws.root.join("big.png"), &big).unwrap();
     assert!(matches!(
-        preview(&bound, "pic.png").await,
-        FilePreview::Image { .. }
+        preview(&bound, "big.png").await,
+        FilePreview::Image {
+            base64: None,
+            too_large: true,
+            ..
+        }
+    ));
+    // (A BMP's header has NUL bytes: "BM" before a text is text.)
+    std::fs::write(ws.root.join("old.bmp"), b"BM\0\0\0\0xx").unwrap();
+    assert!(matches!(
+        preview(&bound, "old.bmp").await,
+        FilePreview::Image {
+            base64: None,
+            too_large: false,
+            format: rkat_tui::daemon::protocol::ImageFormat::Bmp,
+            ..
+        }
+    ));
+    // A link in the workspace to an image outside: refused, no bytes.
+    std::fs::write(ws.sibling("away.png"), b"\x89PNG\r\n\x1a\naway").unwrap();
+    std::os::unix::fs::symlink(ws.sibling("away.png"), ws.root.join("away.png")).unwrap();
+    assert!(matches!(
+        preview(&bound, "away.png").await,
+        FilePreview::NotPermitted { .. }
     ));
     match preview(&bound, &outside.display().to_string()).await {
         FilePreview::NotPermitted { why, .. } => {

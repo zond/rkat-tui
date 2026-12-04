@@ -130,6 +130,64 @@ pub struct PreviewedFile {
     pub modified_ms: Option<u64>,
 }
 
+/// An image file's format, by its first bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ImageFormat {
+    Png,
+    Jpeg,
+    Gif,
+    Webp,
+    Bmp,
+    Ico,
+    Tiff,
+}
+
+impl ImageFormat {
+    /// Whether the side pane draws it.
+    #[must_use]
+    pub fn drawable(self) -> bool {
+        matches!(self, Self::Png | Self::Jpeg | Self::Gif | Self::Webp)
+    }
+
+    /// Its name in words (`PNG`).
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Png => "PNG",
+            Self::Jpeg => "JPEG",
+            Self::Gif => "GIF",
+            Self::Webp => "WebP",
+            Self::Bmp => "BMP",
+            Self::Ico => "ICO",
+            Self::Tiff => "TIFF",
+        }
+    }
+
+    /// The format whose file starts with `head`, if an image's.
+    #[must_use]
+    pub fn sniff(head: &[u8]) -> Option<Self> {
+        if head.starts_with(b"\x89PNG\r\n\x1a\n") {
+            Some(Self::Png)
+        } else if head.starts_with(b"\xFF\xD8\xFF") {
+            Some(Self::Jpeg)
+        } else if head.starts_with(b"GIF87a") || head.starts_with(b"GIF89a") {
+            Some(Self::Gif)
+        } else if head.len() >= 12 && head.starts_with(b"RIFF") && head.get(8..12) == Some(b"WEBP")
+        {
+            Some(Self::Webp)
+        } else if head.starts_with(b"BM") {
+            Some(Self::Bmp)
+        } else if head.starts_with(b"\0\0\x01\0") {
+            Some(Self::Ico)
+        } else if head.starts_with(b"II*\0") || head.starts_with(b"MM\0*") {
+            Some(Self::Tiff)
+        } else {
+            None
+        }
+    }
+}
+
 /// [`method::Preview`]'s answer: the file's text, or what it is instead.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -142,9 +200,19 @@ pub enum FilePreview {
         /// The file is longer than `text`.
         truncated: bool,
     },
-    /// An image (the side pane does not show images yet).
+    /// An image, recognised by its first bytes: its format, and, for a
+    /// format the side pane draws (PNG, JPEG, GIF, WebP) no larger than
+    /// [`crate::daemon::preview::PREVIEW_IMAGE_BYTES`], the whole file as
+    /// base64 (`None`: another format, or larger: `too_large` says which).
+    /// The daemon decodes nothing.
     Image {
         file: PreviewedFile,
+        format: ImageFormat,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base64: Option<std::sync::Arc<str>>,
+        /// A drawable format over the size limit.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        too_large: bool,
     },
     /// Not text.
     Binary {
@@ -180,7 +248,7 @@ impl FilePreview {
     pub fn file(&self) -> Option<&PreviewedFile> {
         match self {
             Self::Text { file, .. }
-            | Self::Image { file }
+            | Self::Image { file, .. }
             | Self::Binary { file }
             | Self::TooLarge { file }
             | Self::Directory { file } => Some(file),

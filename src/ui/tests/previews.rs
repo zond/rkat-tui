@@ -191,9 +191,12 @@ fn what_is_no_text_says_what_it_is() {
     let cases = [
         (
             FilePreview::Image {
-                file: file("p.png", 2048, 1),
+                file: file("p.bmp", 2048, 1),
+                format: crate::daemon::protocol::ImageFormat::Bmp,
+                base64: None,
+                too_large: false,
             },
-            "An image (2 KiB)",
+            "An image (BMP, 2 KiB)",
         ),
         (
             FilePreview::Binary {

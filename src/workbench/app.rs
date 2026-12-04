@@ -48,6 +48,7 @@ pub fn build_app(
         .with_bell(setup.ui.bell)
         .with_theme(setup.ui.theme, setup.theme_env)
         .with_sidebar(setup.ui.sidebar)
+        .with_images(setup.ui.images)
         .with_workspace(setup.workspace.clone())
         .with_history(history.to_vec())
         .with_global_history(global_history.to_vec())

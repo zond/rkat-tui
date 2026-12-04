@@ -128,6 +128,7 @@ fn rules_file_round_trip() {
             checklist: Some(ChecklistView::Shown),
             theme: Some(super::settings::ThemeName::Muted),
             sidebar: Some(true),
+            images: Some(super::settings::ImagesMode::Halfblocks),
         }),
     };
     let text = toml::to_string_pretty(&file).unwrap();

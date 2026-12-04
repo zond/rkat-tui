@@ -119,8 +119,14 @@ fn enter_tui_mode(mouse: bool) -> io::Result<()> {
         )?;
         KEYBOARD_ENHANCED.store(true, Ordering::SeqCst);
     }
+    capture_mouse(mouse)
+}
+
+/// With `mouse`, turn mouse capture on ([`restore_terminal`] turns it
+/// off).
+fn capture_mouse(mouse: bool) -> io::Result<()> {
     if mouse {
-        execute!(out, EnableMouseCapture)?;
+        execute!(io::stdout(), EnableMouseCapture)?;
         MOUSE_CAPTURED.store(true, Ordering::SeqCst);
     }
     Ok(())
@@ -147,6 +153,8 @@ struct LocalEffects {
     reroot: Option<std::path::PathBuf>,
     /// File previews to highlight.
     highlights: Vec<crate::ui::sidebar::files::HighlightJob>,
+    /// Images to decode and fit.
+    images: Vec<crate::ui::images::ImageJob>,
 }
 
 /// Leave TUI mode, run `job` with the terminal in cooked mode, then come
@@ -301,10 +309,20 @@ pub async fn run_ui(
     mut scratch: std::path::PathBuf,
 ) -> Result<(), UiError> {
     install_panic_hook();
-    let _guard = TerminalGuard::enter(mouse)?;
+    // Mouse capture waits for the graphics query below: a mouse report
+    // could not come between its answers then.
+    let _guard = TerminalGuard::enter(false)?;
     let mut terminal: Terminal<CrosstermBackend<Stdout>> =
         Terminal::new(CrosstermBackend::new(io::stdout()))?;
     terminal.clear()?;
+    // The terminal's graphics, asked once: in the alternate screen and
+    // before mouse capture and the event stream read stdin (its answers
+    // would read as keys otherwise); our own query, one second at most,
+    // half-blocks on anything else.
+    let (picker, support) =
+        crate::ui::images::start_picker(app.images_mode(), app.sidebar_enabled());
+    app.set_image_support(support);
+    capture_mouse(mouse)?;
 
     let via = Multiplexer::from_env(
         std::env::var_os("TMUX").as_deref(),
@@ -342,6 +360,11 @@ pub async fn run_ui(
         for job in local.highlights.drain(..) {
             spawn_highlight(job, &highlight_slots, index_tx.clone());
         }
+        // Images are decoded and fitted off the UI thread too, in the same
+        // slots.
+        for job in local.images.drain(..) {
+            spawn_image(job, &picker, &highlight_slots, index_tx.clone());
+        }
         if let Some(realm) = local.reroot.take() {
             reroot(&mut app, &mut histories, &realm);
             scratch = realm.join(DRAFTS);
@@ -368,10 +391,27 @@ pub async fn run_ui(
         }
         if std::mem::take(&mut local.redraw) {
             terminal.clear()?;
+            // The terminal's Kitty images went with the screen (or the
+            // alternate screen left meanwhile): sent again.
+            if apply(
+                &mut app,
+                Msg::ScreenCleared,
+                &effects,
+                &mut histories,
+                &mut copies,
+                &mut local,
+            )? {
+                return Ok(());
+            }
             terminal.draw(|frame| draw(frame, &mut app))?;
             local.draw = false;
         } else if std::mem::take(&mut local.draw) {
             terminal.draw(|frame| draw(frame, &mut app))?;
+        }
+        // A frame that found an image to fit to its cells asked for it:
+        // taken now, not after the next event.
+        if app.drew_requests() {
+            continue;
         }
         if std::mem::take(&mut local.bell) {
             ring_bell(terminal.backend_mut())?;
@@ -456,6 +496,30 @@ pub(crate) fn spawn_highlight(
     });
 }
 
+/// Decode and fit `job`'s image with `picker` in a blocking task once one
+/// of `slots` is free, and answer on `tx` with [`Msg::ImageDecoded`]: the
+/// picture, or why not (a task that panicked says so, and F5 retries).
+pub(crate) fn spawn_image(
+    job: crate::ui::images::ImageJob,
+    picker: &ratatui_image::picker::Picker,
+    slots: &Arc<tokio::sync::Semaphore>,
+    tx: mpsc::UnboundedSender<Msg>,
+) {
+    let slots = Arc::clone(slots);
+    let picker = picker.clone();
+    tokio::spawn(async move {
+        let _slot = slots.acquire_owned().await;
+        let (tab, key) = (job.tab, job.key);
+        let done =
+            tokio::task::spawn_blocking(move || crate::ui::images::decode(&job, &picker)).await;
+        let result = done.unwrap_or_else(|err| {
+            tracing::warn!(error = %err, "an image's decoding failed");
+            Err(format!("decoding failed ({err})"))
+        });
+        let _ = tx.send(Msg::ImageDecoded { tab, key, result });
+    });
+}
+
 /// Write BEL to `out` (the terminal backend, after a frame).
 fn ring_bell(out: &mut impl Write) -> io::Result<()> {
     out.write_all(b"\x07")?;
@@ -526,6 +590,7 @@ fn absorb(
             LocalEffect::Draw => local.draw = true,
             LocalEffect::Reroot(realm) => local.reroot = Some(realm),
             LocalEffect::Highlight(job) => local.highlights.push(job),
+            LocalEffect::DecodeImage(job) => local.images.push(job),
         }
     }
 }

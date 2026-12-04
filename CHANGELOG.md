@@ -26,6 +26,14 @@
   themselves. Previews read only where the agent's file tools read
   without asking (the daemon's new `rkat/preview`), the first 512 KiB of
   a file; images, binaries and refusals say what they are.
+- Image previews in the side pane: PNG, JPEG, GIF (first frame) and
+  WebP files up to 8 MiB and 32 megapixels are drawn fitted into their
+  tab, with Kitty graphics where the terminal has them (asked once at
+  start, with the side pane on, for at most a second) and half-block
+  characters elsewhere (tmux included; none under `NO_COLOR` or the
+  `mono` theme).
+  `ui.images = auto | halfblocks | off` (your own setting; a project
+  file may not set it).
 - The agents' `show_file` tool (no approval: it reads nothing
   `read_file` could not): the agent opens a file in your side pane
   without taking the focus, or, with the pane off, you get one line

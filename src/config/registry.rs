@@ -1508,6 +1508,17 @@ pub static SETTINGS: &[Setting] = &[
         hook: Hook::Ui,
     },
     Setting {
+        key: "ui.images",
+        kind: Kind::Choice(&["auto", "halfblocks", "off"]),
+        default: Fallback::Text("auto"),
+        project: ProjectRule::Never,
+        applies: Applies::Live,
+        about: "How the side pane draws images: `auto` asks the terminal which graphics it draws when rkat-tui starts with the side pane on (Kitty graphics where it can, else half-block characters); `halfblocks` never asks; `off` draws none (an image's tab says its kind and size). The terminal is asked only at start: turned on later, the pane draws half-blocks until a restart.",
+        flags: &[],
+        command: None,
+        hook: Hook::Ui,
+    },
+    Setting {
         key: "pricing.fetch",
         kind: Kind::Bool,
         default: Fallback::Bool(true),

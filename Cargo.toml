@@ -114,6 +114,11 @@ unicode-width = "0.2"
 # the pure-Rust fancy-regex (no oniguruma, no bundled colour themes, no
 # YAML loading), coloured with the theme's own roles (`ui::highlight`).
 two-face = { version = "0.5.3", default-features = false, features = ["syntect-fancy"] }
+# The side pane's image previews: decoded with `image` (PNG, JPEG, GIF,
+# WebP only, pure Rust), drawn by ratatui-image (Kitty graphics or
+# half-blocks; no chafa, no default codecs).
+ratatui-image = { version = "11.1", default-features = false, features = ["crossterm"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 
 # File tools and path policy
 ignore = "0.4"
@@ -126,7 +131,7 @@ htmd = "0.6"
 
 # Ctrl+Z: stop the process with SIGTSTP (job control).
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.29", features = ["signal", "process", "fs", "user", "hostname"] }
+nix = { version = "0.29", features = ["signal", "process", "fs", "user", "hostname", "poll"] }
 
 [features]
 # Makes the internal modules public and adds `harness` (the headless

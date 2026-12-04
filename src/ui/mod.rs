@@ -19,6 +19,7 @@ pub mod failures;
 mod helpers;
 pub mod highlight;
 pub mod history;
+pub mod images;
 pub mod input;
 mod input_mode;
 pub mod keymap;
@@ -647,6 +648,17 @@ pub enum Msg {
     /// The UI loop's highlight of this version ended without an answer
     /// (its task panicked): the file stays plain, F5 asks again.
     HighlightFailed(sidebar::files::HighlightKey),
+    /// The UI loop's answer to [`LocalEffect::DecodeImage`]: the image
+    /// of file tab `tab`, decoded and fitted for `key`, or why not (a
+    /// failed or panicked task says so too).
+    ImageDecoded {
+        tab: u64,
+        key: images::ImageKey,
+        result: Result<images::Decoded, String>,
+    },
+    /// The UI loop cleared the terminal's screen (back from outside the
+    /// alternate screen, or a full repaint): images are sent again.
+    ScreenCleared,
     /// The runner's answer to [`Effect::DecideQuit`].
     QuitDecided(QuitDecision),
     /// A re-home moved this client to another workspace (`/rehome`): `@`
@@ -1067,6 +1079,9 @@ pub enum LocalEffect {
     /// ([`highlight::highlight`]); the loop answers with
     /// [`Msg::Highlighted`].
     Highlight(sidebar::files::HighlightJob),
+    /// Decode and fit an image off the UI thread ([`images::decode`]);
+    /// the loop answers with [`Msg::ImageDecoded`].
+    DecodeImage(images::ImageJob),
     /// Ring the terminal bell (after the next frame).
     Bell,
     /// The state changed: draw a frame.
@@ -1837,6 +1852,7 @@ impl App {
                 self.sync_theme();
             }
             "ui.sidebar" => self.show_sidebar(value == Some("true")),
+            "ui.images" => self.sidebar.images.mode = read(value),
             _ => {}
         }
     }
@@ -1911,6 +1927,13 @@ impl App {
     /// Record the transcript viewport height (set by the renderer).
     pub fn set_viewport_height(&mut self, height: usize) {
         self.viewport_height = height.max(1);
+    }
+
+    /// Whether a frame asked the UI loop for work of its own (an image to
+    /// decode once its cells are known): the loop takes it before waiting.
+    #[must_use]
+    pub fn drew_requests(&self) -> bool {
+        !self.local.is_empty()
     }
 
     /// Everything the UI loop has to do itself since the last call, in the
@@ -2139,6 +2162,8 @@ impl App {
             Msg::ShowFile { id, display, line } => self.agent_shows(id, &display, line, &mut fx),
             Msg::Highlighted { key, lines } => self.highlighted(key, lines),
             Msg::HighlightFailed(key) => self.highlight_failed(&key),
+            Msg::ImageDecoded { tab, key, result } => self.image_decoded(tab, key, result),
+            Msg::ScreenCleared => self.screen_cleared(),
             Msg::Escalation(prompt, id) => {
                 self.escalation(prompt, id, now);
                 self.notify();

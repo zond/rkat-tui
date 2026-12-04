@@ -215,6 +215,7 @@ async fn the_settings_picker_shows_and_changes_a_setting() {
             "ui.checklist  hidden  (default)",
             "ui.theme  `muted` (`mono` under `NO_COLOR`, `terminal` on a terminal without 256 colours)  (default)",
             "ui.sidebar  false  (default)",
+            "ui.images  auto  (default)",
         ]
     );
     rig.send(Effect::PickedSetting {
@@ -250,6 +251,7 @@ async fn the_settings_picker_shows_and_changes_a_setting() {
             "ui.checklist  shown  (user)",
             "ui.theme  `muted` (`mono` under `NO_COLOR`, `terminal` on a terminal without 256 colours)  (default)",
             "ui.sidebar  false  (default)",
+            "ui.images  auto  (default)",
         ]
     );
     let refreshed = picker.at(3).refreshed(fresh);
