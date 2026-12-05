@@ -156,9 +156,29 @@ pub fn bounded_to(text: &str, max: usize) -> String {
     }
 }
 
+/// `value` with every string in it (keys too) cleaned of control and
+/// bidirectional characters, its whitespace kept.
+#[must_use]
+pub fn clean_value(value: &Value) -> Value {
+    match value {
+        Value::String(text) => Value::String(crate::text::sanitize_file_text(text)),
+        Value::Array(items) => Value::Array(items.iter().map(clean_value).collect()),
+        Value::Object(fields) => Value::Object(
+            fields
+                .iter()
+                .map(|(key, value)| (crate::text::sanitize_file_text(key), clean_value(value)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+/// A chunk of the agent's text or thinking, cleaned of control and
+/// bidirectional characters (its whitespace kept; a delta never splits a
+/// character, so each is cleaned on its own).
 fn chunk(text: &str, message: Option<&AssistantMessageId>) -> ContentChunk {
     ContentChunk {
-        content: ContentBlock::text(text),
+        content: ContentBlock::text(crate::text::sanitize_file_text(text)),
         message_id: message.map(ToString::to_string),
     }
 }
@@ -265,7 +285,7 @@ impl Translator {
         let raw = serde_json::to_string(args)
             .ok()
             .filter(|raw| raw.len() <= MAX_RAW_INPUT_BYTES && !args.is_null())
-            .map(|_| args.clone());
+            .map(|_| clean_value(args));
         SessionUpdate::ToolCall(ToolCall {
             tool_call_id: id.to_string(),
             title: title(name, args),
@@ -765,6 +785,53 @@ mod tests {
             ws,
         );
         assert!(wire(&big[0]).get("rawInput").is_none());
+    }
+
+    /// The agent's text and thinking and a call's raw input reach the
+    /// editor without control or bidirectional characters, their
+    /// whitespace kept.
+    #[test]
+    fn deltas_and_raw_input_are_cleaned() {
+        let mut t = Translator::default();
+        let ws = Path::new("/ws");
+        for event in [
+            AgentEvent::TextDelta {
+                delta: "a\u{202e}b\tc\n".into(),
+                assistant_message_id: None,
+            },
+            AgentEvent::ReasoningDelta {
+                delta: "x\u{1b}[2Jy".into(),
+                assistant_message_id: None,
+            },
+        ] {
+            let text = wire(&t.event(&event, ws)[0])["content"]["text"].clone();
+            let text = text.as_str().unwrap();
+            assert!(!text.contains(['\u{202e}', '\u{1b}']), "{text:?}");
+        }
+        let delta = t.event(
+            &AgentEvent::TextDelta {
+                delta: "a\tb\n".into(),
+                assistant_message_id: None,
+            },
+            ws,
+        );
+        assert_eq!(wire(&delta[0])["content"]["text"], "a\tb\n");
+        let call = t.event(
+            &AgentEvent::ToolCallRequested {
+                id: "s1".into(),
+                name: "shell".into(),
+                args: args(
+                    json!({"command": "echo \u{2066}x\u{2069}", "env": [{"k\u{202e}": "v\u{1b}"}]}),
+                ),
+            },
+            ws,
+        );
+        let raw = wire(&call[0])["rawInput"].to_string();
+        for bad in ['\u{202e}', '\u{2066}', '\u{2069}', '\u{1b}'] {
+            assert!(!raw.contains(bad), "{raw}");
+        }
+        assert!(!raw.contains("\\u001b"), "{raw}");
+        assert!(raw.contains("echo \u{fffd}x\u{fffd}"), "{raw}");
     }
 
     /// An edit's call carries its change as a diff, which stays first in

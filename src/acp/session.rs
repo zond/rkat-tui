@@ -16,7 +16,11 @@
 //! should it all the same, the daemon's idle notice settles it
 //! ([`OnIdle::Grace`]). While the editor does not read what is queued for
 //! it ([`super::rpc::MAX_BACKLOG_BYTES`]), the session takes no more of
-//! the daemon's notifications.
+//! the daemon's notifications, so what is serialized and queued for the
+//! editor stays bounded. The notifications themselves are not: the
+//! client transport keeps reading them into its unbounded channel, where
+//! they wait unserialized (for as long as a live turn runs while the
+//! editor stalls) until the session takes them again.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -221,7 +225,11 @@ pub enum Command {
         new: String,
     },
     /// The daemon answered `/btw`.
-    BtwAnswered(Result<String, String>),
+    BtwAnswered {
+        /// The `/btw`'s number ([`protocol::BtwParams::id`]).
+        id: u64,
+        answer: Result<String, String>,
+    },
 }
 
 /// What of a session is open towards the editor, for whoever must answer
@@ -328,7 +336,7 @@ pub fn card_for(prompt: &RecordedPrompt, translator: &Translator, local: u64) ->
 
 /// The session's state, run as one task.
 pub struct Session {
-    /// Its ACP id (the agent's name).
+    /// Its ACP id (the id of the conversation it was opened on).
     id: String,
     peer: Peer,
     backlog: Arc<Backlog>,
@@ -629,8 +637,10 @@ impl Session {
                     self.update(update);
                 }
             }
-            Command::BtwAnswered(answer) => {
-                if self.turn.as_ref().is_some_and(|turn| turn.side.is_some()) {
+            Command::BtwAnswered { id, answer } => {
+                // Only the open `/btw`'s own answer: one of a `/btw`
+                // cancelled before it is late and answers nothing.
+                if self.turn.as_ref().is_some_and(|turn| turn.side == Some(id)) {
                     match answer {
                         Ok(text) => {
                             self.update(SessionUpdate::AgentMessageChunk(ContentChunk {
@@ -941,7 +951,7 @@ impl Session {
                     ClientError::Rpc { message, .. } => message,
                     other => other.to_string(),
                 });
-            let _ = tx.send(Command::BtwAnswered(answer));
+            let _ = tx.send(Command::BtwAnswered { id, answer });
         });
     }
 

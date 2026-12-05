@@ -1754,8 +1754,9 @@ async fn a_bare_list_pins_nothing_and_lists_the_served_workspace() {
 }
 
 /// A list with a `cwd` before any session starts the workspace's daemon
-/// to read it and stops it again (no session uses it): no daemon is left
-/// behind, and a session opened later starts one of its own.
+/// to read it and keeps it, serving nothing: a later list and the
+/// session that follows use the same daemon (started once), and the
+/// process's end stops it: no daemon is left behind.
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_list_leaves_no_daemon_behind() {
@@ -1765,17 +1766,61 @@ async fn a_list_leaves_no_daemon_behind() {
     editor.initialize().await;
     let listed = editor.call("session/list", json!({"cwd": ws.root})).await;
     assert_eq!(listed["result"], json!({"sessions": []}), "{listed}");
-    assert!(
-        !endpoint_file(&ws.root).exists(),
-        "the daemon the list started was stopped\n{}",
-        editor.stderr.lock()
-    );
+    let started = rkat_tui::daemon::endpoint::Endpoint::read(&endpoint_file(&ws.root)).unwrap();
+    let again = editor.call("session/list", json!({"cwd": ws.root})).await;
+    assert!(again.get("result").is_some(), "{again}");
     let session = editor.new_session(&ws.root).await;
     assert!(meerkat_core::SessionId::parse(&session).is_ok());
-    assert!(endpoint_file(&ws.root).exists());
+    let serving = rkat_tui::daemon::endpoint::Endpoint::read(&endpoint_file(&ws.root)).unwrap();
+    assert_eq!(
+        serving.pid, started.pid,
+        "the list's daemon serves the session"
+    );
+    let stderr = editor.stderr.lock().clone();
+    assert_eq!(
+        stderr.matches("started rkat-tui-mob").count(),
+        1,
+        "{stderr}"
+    );
     let (status, stderr) = editor.close().await;
     assert!(status.success(), "{stderr}");
     assert!(!endpoint_file(&ws.root).exists(), "{stderr}");
+    assert!(parent_of(started.pid).is_none(), "{stderr}");
+}
+
+/// A list pins nothing: after a list of one workspace, a session in
+/// another workspace opens, and the daemon the list started for the first
+/// is stopped then; the session's own daemon stops at the end.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_list_of_one_workspace_then_a_session_in_another() {
+    let ws = Workspace::new();
+    fake_endpoint(&ws.root);
+    let other = ws.sibling("other-project");
+    std::fs::create_dir_all(&other).unwrap();
+    let mut editor = Editor::spawn(&ws.root, &[]);
+    editor.initialize().await;
+    let listed = editor.call("session/list", json!({"cwd": ws.root})).await;
+    assert!(listed.get("result").is_some(), "{listed}");
+    let spare = rkat_tui::daemon::endpoint::Endpoint::read(&endpoint_file(&ws.root)).unwrap();
+    let opened = editor
+        .call("session/new", json!({"cwd": other, "mcpServers": []}))
+        .await;
+    assert!(
+        opened["result"]["sessionId"].is_string(),
+        "{opened}\n{}",
+        editor.stderr.lock()
+    );
+    assert!(
+        !endpoint_file(&ws.root).exists(),
+        "the list's daemon was stopped\n{}",
+        editor.stderr.lock()
+    );
+    assert!(endpoint_file(&other).exists());
+    let (status, stderr) = editor.close().await;
+    assert!(status.success(), "{stderr}");
+    assert!(!endpoint_file(&other).exists(), "{stderr}");
+    assert!(parent_of(spare.pid).is_none(), "{stderr}");
 }
 
 /// A session whose daemon died is dropped by a load of its id, which
@@ -1952,6 +1997,45 @@ async fn a_btw_asks_no_question_of_another_run_and_cancels() {
     let id = editor.prompt(&session, "next").await;
     assert_eq!(editor.answer(id).await["result"]["stopReason"], "end_turn");
     tui.quit().await;
+    let (status, _) = editor.close().await;
+    assert!(status.success());
+    daemon.stop().await;
+}
+
+/// `/btw`, cancelled, then another `/btw` sent at once: the first's late
+/// end (its cancelled side call's error) answers nothing, and the second
+/// is answered with its own answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cancelled_btws_late_end_does_not_answer_the_next() {
+    let ws = Workspace::new();
+    let step = Step::Dynamic(Arc::new(|messages: &[meerkat_core::Message]| {
+        if format!("{messages:?}").contains("the first question") {
+            Step::Hang
+        } else {
+            Step::Text("the second answer")
+        }
+    }));
+    let llm = ScriptedLlmClient::new(vec![step; 4]);
+    let daemon = daemon(&ws.root, &llm, &[]).await;
+    let mut editor = Editor::spawn(&ws.root, &[]);
+    editor.initialize().await;
+    let session = editor.new_session(&ws.root).await;
+    let first = editor.prompt(&session, "/btw the first question").await;
+    llm.wait_call(0).await;
+    editor
+        .notify("session/cancel", json!({"sessionId": session}))
+        .await;
+    let second = editor.prompt(&session, "/btw the second question").await;
+    assert_eq!(
+        editor.answer(first).await["result"]["stopReason"],
+        "cancelled"
+    );
+    let second = editor.answer(second).await;
+    assert_eq!(second["result"]["stopReason"], "end_turn", "{second}");
+    assert_eq!(
+        chunks(&editor.updates_of(&session, "agent_message_chunk")),
+        "the second answer"
+    );
     let (status, _) = editor.close().await;
     assert!(status.success());
     daemon.stop().await;

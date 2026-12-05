@@ -205,7 +205,8 @@ pub fn with_attachments(words: &str, typed: &Typed, root: &ProjectRoot) -> Resul
         words.to_string()
     };
     // One budget for every attachment: what the mentions took is gone.
-    let mut budget = crate::mentions::MAX_TOTAL_BYTES.saturating_sub(text.len() - words.len());
+    let mut budget =
+        crate::mentions::MAX_TOTAL_BYTES.saturating_sub(text.len().saturating_sub(words.len()));
     for (label, content) in &typed.embedded {
         text.push_str("\n\n");
         text.push_str(&crate::mentions::editor_block(label, content, &mut budget));

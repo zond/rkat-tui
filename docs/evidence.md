@@ -6934,3 +6934,27 @@ Review fixes (same day, before any commit):
 - **A write's preview after the tool's own diff** is dropped
   (`Translator::set_diff`'s `made`):
   `acp::translate::tests::a_calls_change_stays_first_in_its_content`.
+
+Owner's reading (same day, after the commit):
+
+- **What the 8 MiB bounds, exactly**: the frames serialized and queued
+  for the editor (`rpc::Backlog`), which a stalled editor stops the
+  sessions and a replay at. Not bounded: the daemon's notifications the
+  sessions stop taking meanwhile; the client transport (not changed)
+  keeps reading them into its unbounded channel, where they wait
+  unserialized while a live turn goes on. The phase 1 entry's "they
+  wait in the client transport's channel" is that; the docs now say so.
+- **A cancelled `/btw`'s late end** answered the next `/btw`: the answer
+  now carries its number and counts only for the open one
+  (`a_cancelled_btws_late_end_does_not_answer_the_next`).
+- **A list keeps the daemon it reached** as a spare serving nothing
+  (`Setting::spare`, its child's pid recorded for a second signal): the
+  first session of that workspace takes it over, anything else (another
+  workspace's session, a list of another one, the leave) departs it,
+  stopping it only when this process started it and nobody uses it
+  (`a_list_leaves_no_daemon_behind`,
+  `a_list_of_one_workspace_then_a_session_in_another`).
+- The agent's text and thinking deltas and a call's raw input are cleaned
+  as titles and results are (`translate::clean_value`,
+  `deltas_and_raw_input_are_cleaned`); an empty context line a diff
+  writer left without its space reads as one (ours writes ` `).

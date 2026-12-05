@@ -163,6 +163,11 @@ pub fn of_unified(path: &Path, unified: &str) -> (Vec<ToolCallContent>, Option<u
         if let Some(rest) = line.strip_prefix(' ') {
             hunk.old.push(rest.to_string());
             hunk.new.push(rest.to_string());
+        } else if line.is_empty() {
+            // An empty context line some writers leave without its space
+            // (ours writes ` `).
+            hunk.old.push(String::new());
+            hunk.new.push(String::new());
         } else if let Some(rest) = line.strip_prefix('-') {
             hunk.old.push(rest.to_string());
         } else if let Some(rest) = line.strip_prefix('+') {
@@ -284,6 +289,17 @@ mod tests {
             first["newText"].as_str().unwrap().contains("B\nc"),
             "{first}"
         );
+        // An empty context line: ours writes it as ` `; a writer that
+        // strips it to nothing reads the same.
+        let blank =
+            crate::tools::FileDiff::new("t".into(), PathBuf::from("b"), "a\n\nc\n", "a\n\nC\n");
+        assert!(blank.unified.contains("\n \n"), "{}", blank.unified);
+        let stripped = blank.unified.replace("\n \n", "\n\n");
+        for unified in [&blank.unified, &stripped] {
+            let (diffs, _) = of_unified(Path::new("/ws/b"), unified);
+            assert_eq!(wire(&diffs[0])["oldText"], "a\n\nc", "{unified}");
+            assert_eq!(wire(&diffs[0])["newText"], "a\n\nC", "{unified}");
+        }
         let created = crate::tools::FileDiff::new("t".into(), PathBuf::from("n"), "", "x\ny\n");
         let (diffs, line) = of_unified(Path::new("/ws/n"), &created.unified);
         assert_eq!(wire(&diffs[0])["newText"], "x\ny");

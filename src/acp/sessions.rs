@@ -258,6 +258,17 @@ impl Shared {
             let workspace = self.workspace(&mut setting, cwd)?;
             (workspace.root.clone(), workspace.project_root.clone())
         };
+        // A list's spare daemon: the served daemon when it is this
+        // workspace's, else departed.
+        if let Some((spare_root, _)) = &setting.spare {
+            if spare_root == &root && setting.daemon.is_none() {
+                setting.daemon = setting.spare.take().map(|(_, spare)| spare);
+            } else {
+                for line in setting.depart_spare(&self.child).await {
+                    eprintln!("rkat-tui: {line}");
+                }
+            }
+        }
         if !setting.config_read {
             setting.config_read = true;
             let mut args = self.args.clone();
@@ -444,8 +455,9 @@ impl Shared {
     /// the served workspace (none yet: an empty page); with the served
     /// workspace's `cwd` the same; with another workspace's `cwd` while one
     /// is served, none; with a `cwd` while none is served, that
-    /// workspace's daemon is reached (or started) to list them, and one it
-    /// started is stopped again (no session uses it).
+    /// workspace's daemon is reached (or started) to list them and kept as
+    /// the spare ([`super::Setting::spare`]), which the first session of
+    /// that workspace takes over and anything else departs.
     pub(super) async fn list(
         self: &Arc<Self>,
         request: ListSessionsRequest,
@@ -474,22 +486,39 @@ impl Shared {
             }
             (Some(cwd), None) => {
                 let workspace = self.resolve(cwd)?;
-                let mut reached = daemon::Daemon::reach(workspace.place.clone())
-                    .await
-                    .map_err(|err| {
-                        refusal(
-                            code::INTERNAL_ERROR,
-                            format!("the workspace daemon could not be reached or started: {err}"),
-                        )
-                    })?;
-                let rows = conversations(&mut reached).await;
-                // Pinned by nothing: one this process started is stopped
-                // (no session uses it; none can start while the lock is
-                // held), one that ran already is left running.
-                for line in daemon::depart(Some(reached), Vec::new(), false).await {
-                    eprintln!("rkat-tui: {line}");
+                // A spare of another workspace goes first.
+                if setting
+                    .spare
+                    .as_ref()
+                    .is_some_and(|(root, _)| root != &workspace.root)
+                {
+                    for line in setting.depart_spare(&self.child).await {
+                        eprintln!("rkat-tui: {line}");
+                    }
                 }
-                page(&listable(rows?), &workspace.root, request.cursor.as_deref())
+                if setting.spare.is_none() {
+                    let reached = daemon::Daemon::reach(workspace.place.clone())
+                        .await
+                        .map_err(|err| {
+                            refusal(
+                                code::INTERNAL_ERROR,
+                                format!(
+                                    "the workspace daemon could not be reached or started: {err}"
+                                ),
+                            )
+                        })?;
+                    if let Some(pid) = reached.child() {
+                        self.child.store(pid, Ordering::SeqCst);
+                    }
+                    setting.spare = Some((workspace.root.clone(), reached));
+                }
+                let Some((_, spare)) = setting.spare.as_mut() else {
+                    return Err(refusal(code::INTERNAL_ERROR, "no daemon"));
+                };
+                // Kept, serving nothing: the session that usually follows
+                // a list takes it over.
+                let rows = conversations(spare).await?;
+                page(&listable(rows), &workspace.root, request.cursor.as_deref())
             }
         }
     }

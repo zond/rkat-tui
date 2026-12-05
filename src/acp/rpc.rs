@@ -202,8 +202,12 @@ pub fn read_frame(line: &str) -> Frame {
 
 type Waiters = Arc<Mutex<Option<HashMap<u64, oneshot::Sender<Result<Value, RpcError>>>>>>;
 
-/// Bytes queued for the editor past which the sessions stop taking the
-/// daemon's events for their updates, until the editor read them.
+/// Bytes serialized and queued for the editor past which the sessions
+/// stop taking the daemon's events for their updates, and a history's
+/// replay waits, until the editor read them. This bounds what waits for
+/// the editor here as written frames; the daemon's events the sessions
+/// stop taking are not bounded by it (they wait, unserialized, in the
+/// client transport's unbounded channel while a live turn goes on).
 pub const MAX_BACKLOG_BYTES: usize = 8 * 1024 * 1024;
 
 /// What is queued for the editor and not written yet.

@@ -126,6 +126,29 @@ struct Setting {
     /// The realm config (the models' context windows), read once.
     config: Option<Arc<meerkat_core::Config>>,
     config_read: bool,
+    /// The daemon a `session/list` reached before any workspace was
+    /// served, with its workspace's root: kept for the session that
+    /// usually follows the list, serving nothing until one opens there
+    /// (another workspace's session, a list of another one, or the leave
+    /// departs it, stopping it only when this process started it).
+    spare: Option<(PathBuf, daemon::Daemon)>,
+}
+
+impl Setting {
+    /// Depart the spare daemon, if one is held (stopped when this
+    /// process started it and nobody uses it): what to say.
+    async fn depart_spare(&mut self, child: &std::sync::atomic::AtomicU32) -> Vec<String> {
+        let Some((_, spare)) = self.spare.take() else {
+            return Vec::new();
+        };
+        let pid = spare.child();
+        let said = daemon::depart(Some(spare), Vec::new(), false).await;
+        if let Some(pid) = pid {
+            // No longer this process's to signal.
+            let _ = child.compare_exchange(pid, 0, Ordering::SeqCst, Ordering::SeqCst);
+        }
+        said
+    }
 }
 
 /// The process's state, shared by the protocol's handlers.
@@ -628,6 +651,9 @@ async fn leave(shared: &Arc<Shared>) {
         .chain(opening)
         .collect();
     for line in daemon::depart(setting.daemon.take(), leavings, shared.detach).await {
+        eprintln!("rkat-tui: {line}");
+    }
+    for line in setting.depart_spare(&shared.child).await {
         eprintln!("rkat-tui: {line}");
     }
     for handle in handles {

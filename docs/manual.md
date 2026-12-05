@@ -3324,9 +3324,12 @@ login (`authenticate` has no method).
   message as its title (one you never wrote in is left out). A list without a
   directory lists the workspace a session already serves (none yet: an
   empty list); a list of a directory while nothing is served reads that
-  workspace's daemon (starting it, and stopping it again, when none
-  runs) and serves nothing; a list of another workspace than the one
-  served is empty. Loading one replays
+  workspace's daemon (starting it when none runs) and serves nothing:
+  the daemon is kept for the session that usually follows, which uses
+  it without starting another; a session in another workspace, a list
+  of another directory or the end of the connection lets it go (stopped
+  when this process started it and nobody else uses it). A list of
+  another workspace than the one served is empty. Loading one replays
   it before the editor can prompt: your typed words (a skill call as you
   typed it, attached files and the daemon's own notes left out), the
   agent's text and thinking, and each tool call with its final status
@@ -3428,9 +3431,13 @@ it (detached), and at the end every agent of the editor is left running,
 detached, as `/detach` leaves it.
 
 When the editor stops reading what the agent sends (more than 8 MiB
-waiting), the session takes no more of the agent's events until it
-catches up: nothing is dropped; the events wait, unread, in its
-connection to the daemon.
+written and waiting for it), the session takes no more of the agent's
+events and a history's replay pauses until it catches up: nothing is
+dropped, and what is written for the editor stays within that bound.
+The agent's events themselves are not bounded meanwhile: while a turn
+goes on they keep arriving from the daemon and wait, unwritten, in
+`rkat-tui --acp`'s memory. An editor that stops reading altogether
+(its end closed) ends that: nothing waits for it any more.
 
 Standard output carries nothing but protocol messages. What the process
 has to say (the daemon it started, what it ignored, why it ended) goes
