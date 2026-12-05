@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.14] - 2026-12-05
+
 ### Added
 
 - A side pane right of the conversation: Alt+S or `/sidebar [on|off]`
@@ -30,7 +32,7 @@
   WebP files up to 8 MiB and 32 megapixels are drawn fitted into their
   tab, with Kitty graphics where the terminal has them (asked once at
   start, with the side pane on, for at most a second) and half-block
-  characters elsewhere (tmux included; none under `NO_COLOR` or the
+  characters elsewhere (tmux, WezTerm and Konsole included; none under `NO_COLOR` or the
   `mono` theme).
   `ui.images = auto | halfblocks | off` (your own setting; a project
   file may not set it).
@@ -49,7 +51,6 @@
   rendered as in the transcript, opens there by itself without taking
   the focus, stays while the agent carries it out, and closes on a
   switch of conversation or agent.
-
 - `/copy code [N]`: copies the last (or N-th last) code block of the
   answers, its text between the fences; a one-line block without a line
   break after it. The notice names the language and the lines. Tab
@@ -94,7 +95,6 @@
   an approval dialog takes the keys over it and leaves it; it goes when
   a turn starts, another mode is set, or the conversation or agent
   changes.
-
 - `helpers.allow_models` and `helpers.deny_models` take globs as the
   permission rules do: `*`, `?`, `[abc]` and `{a,b}` anywhere in an
   entry (`"*-mini"`, `"gpt-*-mini"`), where only a trailing `*` worked.
