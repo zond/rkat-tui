@@ -1,5 +1,5 @@
 //! Calling a skill as a slash command: `/name args`, where `name` is no
-//! built-in command ([`super::commands::COMMANDS`] always wins) and is a
+//! built-in command (`crate::ui::commands::COMMANDS` always wins) and is a
 //! skill the agent lists (`rkat/skills`, looked up when the line is sent),
 //! is sent as one user message ([`message`]) that says what it is, names
 //! the skill (and its source when two share the name), tells the agent to
@@ -8,7 +8,8 @@
 //! to (`crate::bootstrap::skills::mirror`). The message goes as any typed
 //! message does (a turn, or steered into the running one at its next
 //! step); the transcript shows what the user typed ([`typed`]), live,
-//! queued, from another client and restored alike.
+//! queued, from another client and restored alike. The TUI and
+//! `rkat-tui --acp` both call skills through this one module.
 
 use crate::bootstrap::skills::CallableSkill;
 

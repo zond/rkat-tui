@@ -51,8 +51,8 @@ use crate::cli::AttachMode;
 use crate::daemon::endpoint::Endpoint;
 use crate::daemon::protocol::Outcome;
 use crate::daemon::protocol::{self, AgentChoice, SetModeParams};
-use crate::endpoints::{EndpointRegistry, ModelRefError, WireDialect, parse_model_ref};
-use crate::models::{FetchResults, ModelCache};
+use crate::endpoints::WireDialect;
+use crate::models::FetchResults;
 use crate::ui::delivery::{PendingId, SteerFailure};
 use crate::ui::{
     Block, Checklist, ChecklistView, CompactFailure, Effect, EscalationAnswer, EscalationId, Msg,
@@ -1374,9 +1374,10 @@ mod tests {
         agent_entries, others_notice, report_lines, schedule_picker, settings_picker,
     };
     use super::steers::FatesAsk;
-    use super::turn::model_switch;
     use super::turn::state::{Deadline, Interrupt, Kind, Open};
     use super::*;
+    use crate::client::remote::model_switch;
+    use crate::endpoints::EndpointRegistry;
     use meerkat_core::lifecycle::InputId;
 
     /// A send admitted by the engine as `input`.

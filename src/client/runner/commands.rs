@@ -222,7 +222,7 @@ impl Runner {
     /// `auto.classifier_model` to `endpoint:model` (the daemon reviews with
     /// it at once); its answer is a notice.
     pub(super) fn set_classifier_model(&self, reference: &str, user: bool) {
-        let switch = match super::turn::model_switch(
+        let switch = match remote::model_switch(
             reference,
             self.endpoints(),
             self.bench.models(),

@@ -153,6 +153,20 @@ pub fn sanitize(text: &str, tab_width: usize) -> String {
     out
 }
 
+/// [`sanitize`] for a file's text, whose whitespace is its content (a
+/// diff's sides): line ends and tabs stay as they are; every other control
+/// and bidirectional character is `�`.
+#[must_use]
+pub fn sanitize_file_text(text: &str) -> String {
+    text.chars()
+        .map(|ch| match ch {
+            '\n' | '\t' | '\r' => ch,
+            c if c.is_control() || is_bidi_control(c) => '\u{fffd}',
+            c => c,
+        })
+        .collect()
+}
+
 /// Bidirectional embedding, override and isolate controls (U+202A–U+202E,
 /// U+2066–U+2069): text the model or a tool wrote could reorder what is
 /// shown (a "Trojan Source" display), so they are replaced too.

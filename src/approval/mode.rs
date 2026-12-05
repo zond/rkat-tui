@@ -78,6 +78,19 @@ impl PermissionMode {
         }
     }
 
+    /// What the mode does, in one line (an editor's mode picker shows it).
+    #[must_use]
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Manual => "ask before every action above the always-allowed reads",
+            Self::AcceptEdits => {
+                "edit files in the project without asking; ask before everything else"
+            }
+            Self::Plan => "read-only: research and present a plan, change nothing",
+            Self::Auto => "a classifier reviews the actions the rules do not settle",
+        }
+    }
+
     /// Parse a mode name (`default`, `accept-edits`, `plan`, `auto`), or the aliases `manual`,
     /// `acceptEdits` and `accept_edits` (case-insensitive).
     #[must_use]

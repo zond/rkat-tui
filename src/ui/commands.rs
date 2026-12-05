@@ -394,6 +394,11 @@ pub struct CommandSpec {
     pub usage: &'static str,
     /// One line on what the command does (the completion menu's).
     pub summary: &'static str,
+    /// Offered to an editor too (`rkat-tui --acp`'s
+    /// `available_commands_update`), which runs it as a prompt of that
+    /// text: only a command that is a daemon operation and makes sense
+    /// without the TUI (`crate::acp::commands` handles exactly these).
+    pub editor: bool,
     /// `/help` rows: the left column and the description, whose `\n`
     /// separates continuation lines.
     pub help: &'static [(&'static str, &'static str)],
@@ -449,6 +454,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         aliases: &[],
         usage: "[filter]",
         summary: "every setting: its value, where it comes from, edit it",
+        editor: false,
         help: &[(
             "/settings [filter]",
             "open a list of every setting (those whose key holds filter):\nthe value in force and its layer, what each layer holds and\nwhen a change applies; Enter edits the workspace's value, u\nyour own tui.toml's, d then y removes the value at the layer\nin force (user or workspace)",
@@ -464,6 +470,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         aliases: &[],
         usage: "[--user] <key> <value>",
         summary: "set a setting for this workspace, or with --user for you",
+        editor: false,
         help: &[(
             "/set [--user] <key> <value>",
             "write a setting to this workspace's tui.toml (with --user to\nyour own, every workspace); the answer says the file, the value\nin force and its layer, and when it applies",
@@ -475,6 +482,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         aliases: &[],
         usage: "[--user] <key>",
         summary: "remove a setting from this workspace's tui.toml, or with --user from yours",
+        editor: false,
         help: &[(
             "/unset [--user] <key>",
             "remove the workspace's value (with --user your own): the next\nlayer's applies",
@@ -486,6 +494,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         aliases: &["?"],
         usage: "",
         summary: "show the commands and keys",
+        editor: false,
         help: &[(
             "/help, /?",
             "open this help over the transcript (Tab: the keys; Esc, q or\nCtrl-C closes it)",
@@ -497,6 +506,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         aliases: &["exit", "q"],
         usage: "",
         summary: "leave rkat-tui",
+        editor: false,
         help: &[(
             "/quit, /exit, /q",
             "leave rkat-tui (asks again while a turn runs or messages are queued):\nstops the daemon when this rkat-tui started it and nobody detached\nsince, leaves it running when other clients are attached, else asks:\ndetach or terminate (/detach always leaves it running)",
@@ -508,6 +518,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         aliases: &[],
         usage: "",
         summary: "leave and keep the agent running",
+        editor: false,
         help: &[(
             "/detach",
             "leave; the daemon's agent and its turn go on, and a later /quit\nasks before stopping the daemon (rkat-tui reattaches)",
@@ -519,6 +530,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         aliases: &[],
         usage: "[name]",
         summary: "pick an agent: switch, start a new one, retire an idle one",
+        editor: false,
         help: &[(
             "/agents [name]",
             "open a picker of the agents working in this workspace (name,\nstate, conversation, clients, yours marked): Enter switches this\nrkat-tui to one (yours keeps running), the last row starts a\nnew agent, d then y retires an idle one nobody works with (its\nconversation stays in /resume); with a name, switch directly\n(a switch during a turn: runs when it ends)",
@@ -534,6 +546,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         aliases: &[],
         usage: "[workspace/agent | ssh://host[/workspace/agent]]",
         summary: "wire this agent to an agent of another workspace, or remove a wire",
+        editor: false,
         help: &[
             (
                 "/wire [workspace/agent]",
@@ -558,6 +571,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         aliases: &[],
         usage: "[n]",
         summary: "the audit log's last lines for this agent",
+        editor: false,
         help: &[(
             "/audit [n]",
             "the last n (default 20) lines of the daemon's audit log for this\nagent: each gate decision and who made it, and the changes of\nmode, rules and trust (rkat-tui --audit prints the whole file)",
@@ -573,6 +587,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         aliases: &[],
         usage: "[pause|resume|delete <name>]",
         summary: "pick one of this agent's schedules: pause, resume or delete it",
+        editor: false,
         help: &[
             (
                 "/schedules",
@@ -605,6 +620,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         aliases: &["new"],
         usage: "",
         summary: "clear the transcript and start a new session",
+        editor: false,
         help: &[(
             "/clear, /new",
             "clear the transcript and start a new session (during a turn:\nruns when it ends)",
@@ -616,6 +632,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         aliases: &[],
         usage: "[last | ~N | short id | id prefix]",
         summary: "resume a session (no ref: pick one)",
+        editor: false,
         help: &[(
             "/resume [ref]",
             "resume a session (last, ~N, the short id shown, or an id prefix);\nno ref opens a picker\n(so does rkat-tui --resume without a ref; archived sessions\nare not offered); during a turn: runs when it ends",
@@ -627,6 +644,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         aliases: &[],
         usage: "[blocked | rules | hosts | list | add [--user] allow|deny <tool> [pattern] | rm <n>]",
         summary: "approve blocked calls; see, add and remove rules, grants, statements and trusted hosts",
+        editor: false,
         help: &[
             (
                 "/permissions",
@@ -662,6 +680,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         aliases: &[],
         usage: "",
         summary: "trust the project's MCP and config files as they are now",
+        editor: false,
         help: &[(
             "/trust",
             "trust the project's .rkat/mcp.toml and .rkat/config.toml as\nthey are now (with mcp.project_files on, its .mcp.json,\n.cursor/mcp.json and .vscode/mcp.json too); their MCP servers\nand hooks run from the next session; rkat-tui --trust-project\ntrusts them for one run without recording",
@@ -673,6 +692,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         aliases: &[],
         usage: "[login <server> | logout <server>]",
         summary: "the MCP servers and their OAuth logins",
+        editor: false,
         help: &[
             (
                 "/mcp",
@@ -694,6 +714,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         aliases: &[],
         usage: "[[--user] default | accept-edits | plan | auto]",
         summary: "pick or set the permission mode",
+        editor: false,
         help: &[
             (
                 "/mode",
@@ -711,6 +732,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         aliases: &[],
         usage: "[[--user] terminal | muted | light | colorblind | mono]",
         summary: "pick or set the colour theme",
+        editor: false,
         help: &[
             (
                 "/theme",
@@ -728,6 +750,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         aliases: &[],
         usage: "[on | off]",
         summary: "show or hide the side pane",
+        editor: false,
         help: &[
             (
                 "/sidebar",
@@ -745,6 +768,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         aliases: &[],
         usage: "<path>[:line]",
         summary: "preview a file in the side pane",
+        editor: false,
         help: &[(
             "/open <path>[:line]",
             "open a file of the workspace (or of a directory the agent reads\nwithout asking) in a tab of the side pane, scrolled to the line;\nTab completes the path; up to 8 tabs, the oldest closed first;\nCtrl-W (the pane focused) or a click on its × closes one, F5\nreads it again",
@@ -756,6 +780,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         aliases: &[],
         usage: "[on | off | resume | stats | check | model]",
         summary: "show the mode; switch auto mode on, off, or resume it; its numbers; check or change its model",
+        editor: false,
         help: &[
             (
                 "/auto",
@@ -785,6 +810,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         aliases: &[],
         usage: "[[endpoint:]id | refresh]",
         summary: "pick or switch the model",
+        editor: false,
         help: &[
             (
                 "/model",
@@ -806,6 +832,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         aliases: &[],
         usage: "<text>",
         summary: "add a line to the workspace AGENTS.md",
+        editor: false,
         help: &[(
             "/remember <text>, #<text>",
             "add a line to the workspace AGENTS.md and to this session\n(\\# sends a literal #)",
@@ -817,6 +844,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         aliases: &[],
         usage: "<question>",
         summary: "ask a side question about this session; the agent's run goes on",
+        editor: true,
         help: &[(
             "/btw <question>",
             "a side question about this session, answered by one quick\nmodel call on the agent's model (no tools) while the agent\nworks; it is not added to the conversation and the agent\nnever sees it (Esc while it is pending cancels it only)",
@@ -828,6 +856,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         aliases: &[],
         usage: "[now | status | prepare [--user] [at <N | Nk | N%>|default] [<text>|off|default]]",
         summary: "compact the context (during a turn: before its next step)",
+        editor: false,
         help: &[
             (
                 "/compact [now]",
@@ -868,6 +897,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         aliases: &[],
         usage: "",
         summary: "version, model, session, workspace and trust state",
+        editor: false,
         help: &[(
             "/status",
             "version, model, session, workspace, realm, confinement, auto\nmode, trust of tui.toml and of each file /trust covers,\nhelper depth limit",
@@ -879,6 +909,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         aliases: &[],
         usage: "stop | start",
         summary: "shut the workspace's daemon down, or connect again",
+        editor: false,
         help: &[
             (
                 "/daemon stop",
@@ -900,6 +931,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         aliases: &[],
         usage: "[workspace | user | system]",
         summary: "pick AGENTS.md or SYSTEM.md to edit in your editor",
+        editor: false,
         help: &[
             (
                 "/memory",
@@ -923,6 +955,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         aliases: &[],
         usage: "",
         summary: "ask the agent to write AGENTS.md for this project",
+        editor: false,
         help: &[(
             "/init",
             "ask the agent to write or update AGENTS.md for this project\n(during a turn: runs when it ends)",
@@ -934,6 +967,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         aliases: &[],
         usage: "[file]",
         summary: "write the transcript as plain text",
+        editor: false,
         help: &[(
             "/export [file]",
             "write the transcript as plain text (default:\nexport-<session>-<time>.txt in the workspace's state\ndirectory, which the notice names)",
@@ -948,6 +982,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         aliases: &[],
         usage: "[directory|id|old path]",
         summary: "move this workspace's state, or adopt a moved one's",
+        editor: false,
         help: &[
             (
                 "/rehome",
@@ -976,6 +1011,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         aliases: &[],
         usage: "",
         summary: "context usage and what the context holds",
+        editor: false,
         help: &[(
             "/context",
             "context usage, the compaction policy and what the context holds",
@@ -987,6 +1023,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         aliases: &[],
         usage: "[code] [N]",
         summary: "copy the latest answer or code block (or the Nth)",
+        editor: false,
         help: &[
             (
                 "/copy [N]",
@@ -1004,6 +1041,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         aliases: &["cost", "stats"],
         usage: "",
         summary: "token usage and cost per model",
+        editor: false,
         help: &[(
             "/usage, /cost, /stats",
             "token usage and cost per model (footer: $0.42, ~ estimate, $? unpriced)",
@@ -1015,6 +1053,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         aliases: &["tasks"],
         usage: "[list [all] | expand|fold <label>|all]",
         summary: "pick a helper (sub-agent): open its full view, fold its work, or stop it",
+        editor: false,
         help: &[
             (
                 "/helpers, /tasks",
@@ -1470,7 +1509,8 @@ pub fn unescape_bang(input: &str) -> Option<String> {
 
 /// A slash command line's name and the rest verbatim (inner whitespace
 /// included, for `/remember`), trimmed; `None` when the line is not one.
-fn split_slash(input: &str) -> Option<(&str, &str)> {
+#[must_use]
+pub fn split_slash(input: &str) -> Option<(&str, &str)> {
     let trimmed = input.trim();
     let body = trimmed.strip_prefix('/')?;
     if body.starts_with('/') {

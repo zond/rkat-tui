@@ -17,8 +17,10 @@
 //!   path takes text, so `initialize` does not offer them. So is a `file:`
 //!   URI that decodes to a NUL byte.
 //!
-//! [`text_of`] reads files: the session runs it off the async workers
-//! (`spawn_blocking`).
+//! [`typed_of`] keeps the typed words and the editor's texts apart (a
+//! slash command is read from the words alone); [`with_attachments`]
+//! attaches them after the text sent, and reads files: the session runs
+//! both off the async workers (`spawn_blocking`).
 
 use std::path::{Path, PathBuf};
 
@@ -111,16 +113,38 @@ fn push_word(typed: &mut String, word: &str) {
     typed.push(' ');
 }
 
+/// A prompt's typed words (links as `@` mentions or paths) and the
+/// editor's embedded texts, before anything is attached: a slash command
+/// is read from the words alone ([`super::commands::classify`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Typed {
+    pub words: String,
+    /// The editor's texts by their label, attached after the mentions.
+    embedded: Vec<(String, String)>,
+}
+
 /// The text the agent gets for `blocks`, with the workspace `root`.
 ///
 /// # Errors
 ///
 /// [`Refused`] for content the send path does not take, an empty prompt,
 /// or one over [`MAX_PROMPT_BYTES`].
+#[cfg(any(test, feature = "test-support"))]
 pub fn text_of(blocks: &[ContentBlock], root: &ProjectRoot) -> Result<String, Refused> {
+    let typed = typed_of(blocks, root)?;
+    with_attachments(&typed.words, &typed, root)
+}
+
+/// The typed words and embedded texts of `blocks`.
+///
+/// # Errors
+///
+/// [`Refused`] for content the send path does not take, or an empty
+/// prompt.
+pub fn typed_of(blocks: &[ContentBlock], root: &ProjectRoot) -> Result<Typed, Refused> {
     let mut typed = String::new();
     // The editor's texts, attached after the mentions.
-    let mut embedded: Vec<(String, &str)> = Vec::new();
+    let mut embedded: Vec<(String, String)> = Vec::new();
     for block in blocks {
         match block {
             ContentBlock::Text { text } => typed.push_str(text),
@@ -145,7 +169,7 @@ pub fn text_of(blocks: &[ContentBlock], root: &ProjectRoot) -> Result<String, Re
                         Uri::Other => uri.clone(),
                     };
                     push_word(&mut typed, &label);
-                    embedded.push((label, text));
+                    embedded.push((label, text.clone()));
                 }
                 EmbeddedResource::Blob { .. } => {
                     return Err(Refused::Unsupported("binary resource"));
@@ -160,16 +184,31 @@ pub fn text_of(blocks: &[ContentBlock], root: &ProjectRoot) -> Result<String, Re
     if typed.trim().is_empty() && embedded.is_empty() {
         return Err(Refused::Empty);
     }
-    let mut text = if typed.contains('@') {
-        crate::mentions::expand_mentions(&typed, root).text
+    Ok(Typed {
+        words: typed,
+        embedded,
+    })
+}
+
+/// The text the agent gets: `words` (the typed words, or the message a
+/// skill call makes of them) with the files its `@` mentions name and the
+/// editor's texts of `typed` attached after it, as the TUI attaches them
+/// after a message it sends.
+///
+/// # Errors
+///
+/// [`Refused::TooLarge`] past [`MAX_PROMPT_BYTES`].
+pub fn with_attachments(words: &str, typed: &Typed, root: &ProjectRoot) -> Result<String, Refused> {
+    let mut text = if words.contains('@') {
+        crate::mentions::expand_mentions(words, root).text
     } else {
-        typed.clone()
+        words.to_string()
     };
     // One budget for every attachment: what the mentions took is gone.
-    let mut budget = crate::mentions::MAX_TOTAL_BYTES.saturating_sub(text.len() - typed.len());
-    for (label, content) in embedded {
+    let mut budget = crate::mentions::MAX_TOTAL_BYTES.saturating_sub(text.len() - words.len());
+    for (label, content) in &typed.embedded {
         text.push_str("\n\n");
-        text.push_str(&crate::mentions::editor_block(&label, content, &mut budget));
+        text.push_str(&crate::mentions::editor_block(label, content, &mut budget));
     }
     if text.len() > MAX_PROMPT_BYTES {
         return Err(Refused::TooLarge { bytes: text.len() });

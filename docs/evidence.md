@@ -6810,3 +6810,127 @@ documentation's examples round-tripped), `acp::rpc::tests::*`,
 Each integration test drives the real
 binary over pipes and fails on any standard-output line that is not a
 JSON-RPC frame.
+
+## `rkat-tui --acp` phase 2: sessions, diffs, plan, modes, model, commands, usage (2026-12-05)
+
+Built from ACP v1's stable schema only (`meta.json`; the reference
+schema crate 1.22.0 cross-checked for field names: `sessionCapabilities`
+`list`/`resume`, `UsageUpdate` and `config_option_update` carry no
+unstable gate). The owner's rule for it: `src/acp/` translates between
+the protocol and the daemon's existing methods and events and holds no
+behaviour of its own; what it needs of the TUI's code moved to a neutral
+place, never copied.
+
+Decisions:
+
+- **A session id is its conversation's id** (the daemon's `SessionId`),
+  not the agent's name as in phase 1: an agent retires at the end of an
+  editor's connection while its conversation stays, and an agent runs
+  several conversations over time. Load and resume attach with
+  `AgentChoice::Conversation`, as `rkat-tui --resume` does, and switch
+  back with `rkat/resume` when the owner moved on. The daemon binds an
+  unknown reference to its most recent agent (`Agents::bind`), so the id
+  is checked first against `rkat/conversations` on a probe (a probe is no
+  client): an unknown id is `-32002` and nothing is attached (a dead
+  route: binding first and leaving after a mismatch would `rkat/quit` a
+  stranger's detached agent). A conversation live in a TUI joins that
+  agent as one more client. A session the agent is later moved away from
+  keeps its id (it follows the agent, as in phase 1); loading the id
+  opens the conversation it names.
+- **Replay** walks `rkat/transcript`'s messages one at a time through
+  the live translator (tool calls and results as the same updates as
+  live), waiting on `rpc::Backlog::drained` before each message, so a long
+  history holds the 8 MiB bound. What a stored user message shows is
+  read with the TUI's own helpers, moved out of `src/ui/`:
+  `daemon::composed` (`composed_input`, `split_held`, `COMPACT_PROMPT`)
+  and `bootstrap::skills::call` (was `ui::skill_call`).
+- **Diffs**: an edit's arguments are its diff (fragments, as other ACP
+  agents send them); a write's question reads the file's current text
+  through `rkat/preview` (the daemon's reach rules, not a read in this
+  process), asked while the write waits on its decision; once a tool ran,
+  the daemon's `rkat/file_diff` (the tool's own unified diff) replaces it,
+  one `diff` per hunk, with the first hunk's line. Not read from disk at
+  the request (a dead route: an unasked write runs at once, and a read
+  racing it would show the new text as the old).
+- **Modes and model** come from `PermissionMode::ALL` (with a new
+  `PermissionMode::description`) and the daemon's `rkat/endpoints`, never
+  a list here. The mode is the daemon's (`rkat/set_mode`; every session
+  is told by `rkat/mode`); the model is the agent's (`rkat/set_model`
+  through `client::remote::model_switch`, moved out of the runner, and
+  `ModelSwitch::params`, which the TUI uses too). Both `modes` and a
+  `mode` config option are sent (the protocol asks for both while modes
+  are deprecated). No model listing is fetched: only the current model
+  and the endpoints' allowed models are offered.
+- **Commands**: `CommandSpec::editor` marks a command of the one table
+  for editors; `acp::commands::editor` maps the parsed `Command`, and a
+  test fails when the two disagree. Only `/btw` is marked (one daemon
+  call, `rkat/btw`). `/compact` is not: on an idle agent its quiet run is
+  the TUI runner's own behaviour (`compact_asked`), which would have to
+  move into the daemon first (upstream #2231 removes it).
+- **Usage**: `usage_update` (`used`, `size`) from `rkat/usage` at open and
+  `rkat/cost` after each model call, the window from the realm config's
+  model registry; nothing is sent while the window is unknown. No cost
+  (it needs the client's price table).
+
+Left out, unstable or not cheap: `session/close` and `session/delete`
+(stable, not asked for), `session/fork`, `session_info_update`, `plan_update`
+(needs the client's `plan` capability), compaction updates, subagents.
+
+Tests: `acp::diff::tests::*`, `acp::replay::tests::*`,
+`acp::options::tests::*`, `acp::commands::tests::*` (among them
+`the_marked_commands_are_exactly_the_handled_ones`),
+`acp::sessions::tests::the_list_pages_the_conversations`,
+`acp::translate::tests::a_calls_change_stays_first_in_its_content`,
+`acp::schema::tests::the_session_features_round_trip_the_documented_examples`;
+`tests/it/acp.rs`: `a_conversation_loads_with_its_history_in_another_process`,
+`an_unknown_session_is_not_found_and_attaches_nothing`,
+`loading_a_conversation_a_tui_works_on_joins_its_agent`,
+`a_resumed_session_replays_nothing_and_goes_on`,
+`edits_and_writes_show_their_diffs`,
+`the_tasks_are_the_plan_at_start_and_on_every_change`,
+`a_mode_set_in_one_session_reaches_the_other_and_the_model_option_is_checked`,
+`slash_commands_and_usage_reach_the_editor`.
+
+Review fixes (same day, before any commit):
+
+- **A dead editor could hang the leave.** The setup lock was held
+  across the replay, which waited on the backlog, and a writer that died
+  on a failed write never released it: the leave waited on the lock
+  forever and a child daemon was left running. Now the writer closes the
+  backlog when it ends (and the end of input closes it too),
+  `Backlog::drained` answers `Closed` and the replay stops; the lock is
+  held only while the daemon is reached and the agent attached, a
+  session between its attach and its insertion is registered as being
+  opened (the leave departs it; one id is not opened twice at once).
+  Tests: `acp::sessions::tests::a_closed_backlog_releases_its_waiters`,
+  `a_dead_editor_output_during_a_load_still_leaves_and_stops_the_daemon`.
+- **`session/list` serves nothing**: without `cwd` the served workspace
+  (none: an empty page); with a `cwd` while none is served, that
+  workspace's daemon is reached to list and one this process started is
+  stopped again (`daemon::depart` with no session). Tests:
+  `a_bare_list_pins_nothing_and_lists_the_served_workspace`,
+  `a_list_leaves_no_daemon_behind`.
+- **A session whose connection is gone** is dropped by a load of its id
+  (`session::Open::gone`) and attached again:
+  `a_session_whose_daemon_died_loads_again`.
+- **The id stays the editor's**: a load of a session whose agent moved
+  on switches the agent back (`Open::conversation`, `rkat/resume`),
+  refused while a prompt of it runs:
+  `a_load_of_a_session_moved_elsewhere_switches_its_agent_back`,
+  `a_load_of_a_session_open_here_replays_or_is_refused_during_a_prompt`.
+- **`/btw` asks no question of another run**, and cancels:
+  `a_btw_asks_no_question_of_another_run_and_cancels`.
+- **A skill call's arguments are the typed words**: `prompt::typed_of`
+  keeps the words and the editor's texts apart, the skill's message is
+  made of the words, and the attachments go after it (as the TUI's
+  runner expands mentions in what it sends); the replay splits the
+  attachments off before reading the call back:
+  `a_skill_call_from_the_editor_attaches_its_files_after_the_message`.
+- **Replay memory**: a call is forgotten once its result is replayed, a
+  replayed write keeps no content (`acp::replay::tests`).
+- **Modes**: the editor's own change is told in the other slot too, once
+  (`Session::pending_mode` keeps the daemon's push of it from being told
+  again); the mode test counts them.
+- **A write's preview after the tool's own diff** is dropped
+  (`Translator::set_diff`'s `made`):
+  `acp::translate::tests::a_calls_change_stays_first_in_its_content`.

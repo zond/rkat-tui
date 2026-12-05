@@ -721,7 +721,7 @@ async fn callable(rig: &mut Attached) -> Vec<rkat_tui::bootstrap::skills::Callab
 /// arguments verbatim; `skill_read` opens it from its copy.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_slash_call_of_a_listed_claude_skill_reaches_the_model() {
-    use rkat_tui::ui::skill_call::{Resolved, resolve};
+    use rkat_tui::bootstrap::skills::call::{Resolved, resolve};
     let ws = Workspace::new();
     let listed = ws.sibling("claude-skills");
     let dir = listed.join("release-notes");

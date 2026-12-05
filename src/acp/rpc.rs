@@ -211,6 +211,18 @@ pub const MAX_BACKLOG_BYTES: usize = 8 * 1024 * 1024;
 pub struct Backlog {
     bytes: AtomicUsize,
     drained: tokio::sync::Notify,
+    /// Nothing more is written: the writer ended (the editor's end is
+    /// closed) or the editor's input ended.
+    closed: std::sync::atomic::AtomicBool,
+}
+
+/// How a wait for the backlog ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Drained {
+    /// Under the bound: more may be queued.
+    Room,
+    /// Nothing more reaches the editor: stop producing for it.
+    Closed,
 }
 
 impl Backlog {
@@ -222,18 +234,35 @@ impl Backlog {
         }
     }
 
-    /// Whether the queue is over [`MAX_BACKLOG_BYTES`].
-    #[must_use]
-    pub fn over(&self) -> bool {
-        self.bytes.load(Ordering::Acquire) >= MAX_BACKLOG_BYTES
+    /// Nothing more will be written: every waiter is released, and none
+    /// waits from now on.
+    pub fn close(&self) {
+        self.closed.store(true, Ordering::Release);
+        self.drained.notify_waiters();
     }
 
-    /// Until the queue is under [`MAX_BACKLOG_BYTES`].
-    pub async fn drained(&self) {
+    /// Whether nothing more will be written.
+    #[must_use]
+    pub fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Acquire)
+    }
+
+    /// Whether the queue is over [`MAX_BACKLOG_BYTES`] (never once closed:
+    /// nobody waits for a writer that is gone).
+    #[must_use]
+    pub fn over(&self) -> bool {
+        !self.is_closed() && self.bytes.load(Ordering::Acquire) >= MAX_BACKLOG_BYTES
+    }
+
+    /// Until the queue is under [`MAX_BACKLOG_BYTES`], or closed.
+    pub async fn drained(&self) -> Drained {
         loop {
             let notified = self.drained.notified();
+            if self.is_closed() {
+                return Drained::Closed;
+            }
             if !self.over() {
-                return;
+                return Drained::Room;
             }
             notified.await;
         }

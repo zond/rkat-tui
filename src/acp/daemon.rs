@@ -260,33 +260,64 @@ impl Daemon {
             .map(|started| started.pid)
     }
 
-    /// Attach a new agent for one session. A daemon that stopped since it
-    /// was reached is reached again first (started when none answers).
+    /// Attach for one session, to the agent `choice` names (a new one, or
+    /// the one that owns a conversation, as `--resume` attaches). A daemon
+    /// that stopped since it was reached is reached again first (started
+    /// when none answers).
     ///
     /// # Errors
     ///
     /// [`ClientError`] when the daemon cannot be reached or refuses.
-    pub async fn attach(&mut self) -> Result<Attached, ClientError> {
-        match self.attach_once().await {
+    pub async fn attach(&mut self, choice: &AgentChoice) -> Result<Attached, ClientError> {
+        match self.attach_once(choice).await {
             Err(ClientError::Connect { .. }) => {
-                let place = self.place.clone();
-                let again = Self::reach(place).await?;
-                // The child that is gone was reaped; a new one replaces it.
-                *self = again;
-                self.attach_once().await
+                self.reach_again().await?;
+                self.attach_once(choice).await
             }
             other => other,
         }
     }
 
-    async fn attach_once(&mut self) -> Result<Attached, ClientError> {
+    /// A probe of the daemon (a connection bound to no agent, which is no
+    /// client of it), reached again first when it stopped.
+    ///
+    /// # Errors
+    ///
+    /// [`ClientError`] when the daemon cannot be reached.
+    pub async fn probe(
+        &mut self,
+    ) -> Result<
+        (
+            Connection,
+            tokio::sync::mpsc::UnboundedReceiver<Notification>,
+        ),
+        ClientError,
+    > {
+        match Connection::attach_as(&self.endpoint, ATTACH_TIMEOUT, None, true).await {
+            Err(ClientError::Connect { .. }) => {
+                self.reach_again().await?;
+                Connection::attach_as(&self.endpoint, ATTACH_TIMEOUT, None, true).await
+            }
+            other => other,
+        }
+    }
+
+    async fn reach_again(&mut self) -> Result<(), ClientError> {
+        let place = self.place.clone();
+        let again = Self::reach(place).await?;
+        // The child that is gone was reaped; a new one replaces it.
+        *self = again;
+        Ok(())
+    }
+
+    async fn attach_once(&mut self, choice: &AgentChoice) -> Result<Attached, ClientError> {
         let token = self.token.clone();
         let (connection, notes) = Connection::attach_to(
             &self.endpoint,
             ATTACH_TIMEOUT,
             token.as_deref(),
             false,
-            Some(AgentChoice::New),
+            Some(choice.clone()),
         )
         .await?;
         let owner = self.token.take().is_some();

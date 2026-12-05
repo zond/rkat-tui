@@ -33,13 +33,16 @@ use tokio::time::Instant;
 
 use super::rpc::{Backlog, Peer, RequestError, RpcError, code};
 use super::schema::{
-    ContentBlock, PromptResponse, RequestPermissionOutcome, RequestPermissionRequest,
-    RequestPermissionResponse, SessionNotification, SessionUpdate, StopReason, ToolCallStatus,
-    method as acp,
+    AvailableCommand, AvailableCommandsUpdate, ConfigOptionUpdate, ContentBlock, ContentChunk,
+    CurrentModeUpdate, PromptResponse, RequestPermissionOutcome, RequestPermissionRequest,
+    RequestPermissionResponse, SessionConfigOption, SessionModeState, SessionNotification,
+    SessionUpdate, SetSessionConfigOptionResponse, StopReason, ToolCallLocation, ToolCallStatus,
+    UsageUpdate, method as acp,
 };
 use super::translate::Translator;
 use super::turn::{OnIdle, RunEnd, Runs, Stale};
 use crate::approval::escalation::RecordedPrompt;
+use crate::approval::mode::PermissionMode;
 use crate::client::approvals::{Approvals, Change, decision_params};
 use crate::client::catchup::Mark;
 use crate::client::push::Push;
@@ -76,6 +79,86 @@ pub enum Sent {
     Reloaded(String),
     /// It was not sent.
     Failed(String),
+    /// It is `/btw <question>`: the daemon answers it, nothing is sent to
+    /// the agent ([`super::commands::Editor::Btw`]).
+    Btw(String),
+}
+
+/// What the session shows of its agent beside the turns: the daemon's
+/// permission mode, the agent's model and the daemon's endpoints
+/// ([`describe`]).
+#[derive(Debug, Clone, Default)]
+pub struct Described {
+    pub mode: PermissionMode,
+    /// The configured endpoint (else the provider) and the model the
+    /// conversation runs on, and the engine's provider.
+    pub model: Option<(String, String, String)>,
+    pub endpoints: Vec<protocol::EndpointInfo>,
+}
+
+impl Described {
+    /// The model as a reference (`endpoint:model`).
+    #[must_use]
+    pub fn reference(&self) -> Option<String> {
+        self.model
+            .as_ref()
+            .map(|(endpoint, model, _)| super::options::model_reference(endpoint, model))
+    }
+
+    #[must_use]
+    pub fn modes(&self) -> SessionModeState {
+        super::options::modes(self.mode)
+    }
+
+    #[must_use]
+    pub fn options(&self) -> Vec<SessionConfigOption> {
+        super::options::config_options(self.mode, self.reference().as_deref(), &self.endpoints)
+    }
+}
+
+/// What the daemon says of the agent behind `daemon` on `session`: the
+/// mode (`rkat/report`), the model (`events/snapshot`, `rkat/endpoint`)
+/// and the endpoints (`rkat/endpoints`). What does not answer is left out
+/// (the default mode, no model, no endpoints), said on standard error.
+pub async fn describe(daemon: &Connection, session: &SessionId) -> Described {
+    let bounded = ClientError::Timeout;
+    let report = tokio::time::timeout(
+        CALL_TIMEOUT,
+        remote::call::<method::Report>(daemon, &protocol::Empty {}),
+    )
+    .await
+    .unwrap_or(Err(bounded("reading the permission mode")));
+    let identity = tokio::time::timeout(CALL_TIMEOUT, async {
+        let (model, provider) = remote::identity(daemon, session).await?;
+        let endpoint = remote::session_endpoint(daemon, session).await?;
+        Ok::<_, ClientError>((
+            endpoint.unwrap_or_else(|| provider.clone()),
+            model,
+            provider,
+        ))
+    })
+    .await
+    .unwrap_or(Err(bounded("reading the model")));
+    let endpoints = tokio::time::timeout(
+        CALL_TIMEOUT,
+        remote::call::<method::Endpoints>(daemon, &protocol::Empty {}),
+    )
+    .await
+    .unwrap_or(Err(bounded("reading the endpoints")));
+    let mut described = Described::default();
+    match report {
+        Ok(report) => described.mode = report.mode.mode,
+        Err(err) => eprintln!("rkat-tui: the permission mode was not read: {err}"),
+    }
+    match identity {
+        Ok(model) => described.model = Some(model),
+        Err(err) => eprintln!("rkat-tui: the agent's model was not read: {err}"),
+    }
+    match endpoints {
+        Ok(list) => described.endpoints = list.endpoints,
+        Err(err) => eprintln!("rkat-tui: the daemon's endpoints were not read: {err}"),
+    }
+    described
 }
 
 /// What the protocol's handlers, and the session's own tasks, tell it.
@@ -99,6 +182,46 @@ pub enum Command {
     },
     /// The agent's stream was opened again.
     Reopened(Result<String, String>),
+    /// The answer to the session's setup went out: its commands, plan
+    /// and usage follow.
+    Started,
+    /// The conversation's tasks were read.
+    Tasks(Result<Vec<meerkat_tools::builtin::types::Task>, String>),
+    /// The conversation's context was read (its tokens).
+    Context(Option<u64>),
+    /// The skills were read: the commands to offer.
+    Offered(Vec<AvailableCommand>),
+    /// The agent was described again (after a switch or a model change).
+    Described(Described),
+    /// `session/set_mode` (`options`: `session/set_config_option`, which
+    /// answers every option), request `id`.
+    SetMode {
+        id: Value,
+        mode: String,
+        options: bool,
+    },
+    /// `session/set_config_option` of the model, request `id`.
+    SetModel { id: Value, value: String },
+    /// The daemon answered a mode change (`id`: the request to answer).
+    ModeSet {
+        id: Value,
+        options: bool,
+        result: Result<PermissionMode, String>,
+    },
+    /// The daemon answered a model change.
+    ModelSet {
+        id: Value,
+        result: Result<bool, String>,
+    },
+    /// What a file held before the write call `call` asks about.
+    Before {
+        call: String,
+        path: PathBuf,
+        before: super::diff::Before,
+        new: String,
+    },
+    /// The daemon answered `/btw`.
+    BtwAnswered(Result<String, String>),
 }
 
 /// What of a session is open towards the editor, for whoever must answer
@@ -109,6 +232,11 @@ pub struct Open {
     pub prompt: Option<Value>,
     /// The open `session/request_permission`s' request ids.
     pub questions: Vec<u64>,
+    /// Its daemon connection is gone: nothing reaches its agent any more.
+    pub gone: bool,
+    /// The conversation it streams now (its agent's: another client may
+    /// have moved it since the session opened).
+    pub conversation: Option<SessionId>,
 }
 
 /// The open `session/prompt`.
@@ -134,6 +262,9 @@ struct Turn {
     /// The daemon said the agent is idle while the turn's end was not seen:
     /// when the turn settles without it.
     grace: Option<Instant>,
+    /// It is a `/btw` the daemon answers (its number): no run of the
+    /// agent is the turn's.
+    side: Option<u64>,
 }
 
 /// A permission question the editor holds.
@@ -222,6 +353,17 @@ pub struct Session {
     open: Arc<Mutex<Open>>,
     /// Why the daemon's connection is gone, once it is.
     gone: Option<String>,
+    /// The mode, model and endpoints as the editor was last told.
+    described: Described,
+    /// The realm config (the models' context windows), when it was read.
+    config: Option<Arc<meerkat_core::Config>>,
+    /// The last usage sent.
+    usage: Option<UsageUpdate>,
+    /// The context's tokens as last read.
+    context: Option<u64>,
+    /// The mode this session asked the daemon for and is not answered
+    /// yet: its push is this session's own change, told with the answer.
+    pending_mode: Option<PermissionMode>,
 }
 
 /// What a session needs to start.
@@ -234,6 +376,14 @@ pub struct Setup {
     pub session: SessionId,
     pub workspace: PathBuf,
     pub root: ProjectRoot,
+    pub described: Described,
+    pub config: Option<Arc<meerkat_core::Config>>,
+}
+
+/// The `/btw` numbers of this process ([`protocol::BtwParams::id`]).
+fn next_btw() -> u64 {
+    static BTW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    BTW.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 impl Session {
@@ -242,7 +392,10 @@ impl Session {
     #[must_use]
     pub fn new(setup: Setup) -> (Self, mpsc::UnboundedSender<Command>, Arc<Mutex<Open>>) {
         let (tx, commands) = mpsc::unbounded_channel();
-        let open = Arc::new(Mutex::new(Open::default()));
+        let open = Arc::new(Mutex::new(Open {
+            conversation: Some(setup.session.clone()),
+            ..Open::default()
+        }));
         let session = Self {
             id: setup.id,
             backlog: setup.peer.backlog(),
@@ -263,6 +416,11 @@ impl Session {
             stale: Stale::default(),
             open: Arc::clone(&open),
             gone: None,
+            described: setup.described,
+            config: setup.config,
+            usage: None,
+            context: None,
+            pending_mode: None,
         };
         (session, tx, open)
     }
@@ -328,6 +486,8 @@ impl Session {
         let mut open = self.open.lock();
         open.prompt = self.turn.as_ref().map(|turn| turn.id.clone());
         open.questions = self.asks.values().map(|ask| ask.request).collect();
+        open.gone = self.gone.is_some();
+        open.conversation = Some(self.session.clone());
     }
 
     fn on_command(&mut self, command: Command) {
@@ -351,8 +511,353 @@ impl Session {
                     ))));
                 }
             }
+            Command::Started => {
+                self.offer_commands();
+                self.read_tasks();
+                self.read_context();
+            }
+            Command::Tasks(Ok(tasks)) => {
+                self.update(SessionUpdate::Plan(super::options::plan(&tasks)));
+            }
+            Command::Tasks(Err(why)) => {
+                eprintln!("rkat-tui: the conversation's tasks were not read: {why}");
+            }
+            Command::Context(tokens) => {
+                self.context = tokens;
+                self.send_usage();
+            }
+            Command::Offered(commands) => {
+                self.update(SessionUpdate::AvailableCommandsUpdate(
+                    AvailableCommandsUpdate {
+                        available_commands: commands,
+                    },
+                ));
+            }
+            Command::Described(described) => {
+                let mode = described.mode != self.described.mode;
+                self.described = described;
+                if mode {
+                    self.update(SessionUpdate::CurrentModeUpdate(CurrentModeUpdate {
+                        current_mode_id: self.described.mode.name().to_string(),
+                    }));
+                }
+                self.update(SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate {
+                    config_options: self.described.options(),
+                }));
+                self.send_usage();
+            }
+            Command::SetMode { id, mode, options } => self.set_mode(id, &mode, options),
+            Command::SetModel { id, value } => self.set_model(id, value),
+            Command::ModeSet {
+                id,
+                options,
+                result,
+            } => {
+                self.pending_mode = None;
+                match result {
+                    Ok(mode) => {
+                        self.described.mode = mode;
+                        // Answered, then the other of the two slots told
+                        // (the answer carries the one asked of): the
+                        // daemon's push of this change is not told again.
+                        if options {
+                            self.peer.respond_with(
+                                &id,
+                                Ok(SetSessionConfigOptionResponse {
+                                    config_options: self.described.options(),
+                                }),
+                            );
+                            self.update(SessionUpdate::CurrentModeUpdate(CurrentModeUpdate {
+                                current_mode_id: mode.name().to_string(),
+                            }));
+                        } else {
+                            self.peer.respond(&id, Ok(serde_json::json!({})));
+                            self.update(SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate {
+                                config_options: self.described.options(),
+                            }));
+                        }
+                    }
+                    Err(why) => self.peer.respond(
+                        &id,
+                        Err(RpcError::internal(format!(
+                            "the mode was not changed: {why}"
+                        ))),
+                    ),
+                }
+            }
+            Command::ModelSet { id, result } => match result {
+                Ok(reseated) => {
+                    if reseated {
+                        self.reopen();
+                    }
+                    let daemon = Arc::clone(&self.daemon);
+                    let session = self.session.clone();
+                    let tx = self.tx.clone();
+                    let peer = self.peer.clone();
+                    let endpoints = self.described.endpoints.clone();
+                    // Answered with the options as the daemon reads them
+                    // now.
+                    tokio::spawn(async move {
+                        let mut described = describe(&daemon, &session).await;
+                        if described.endpoints.is_empty() {
+                            described.endpoints = endpoints;
+                        }
+                        peer.respond_with(
+                            &id,
+                            Ok(SetSessionConfigOptionResponse {
+                                config_options: described.options(),
+                            }),
+                        );
+                        let _ = tx.send(Command::Described(described));
+                    });
+                }
+                Err(why) => self.peer.respond(
+                    &id,
+                    Err(RpcError::invalid_params(format!(
+                        "the model was not changed: {why}"
+                    ))),
+                ),
+            },
+            Command::Before {
+                call,
+                path,
+                before,
+                new,
+            } => {
+                let diff = super::diff::of_write(&path, &before, &new);
+                if let Some(update) = self.translator.set_diff(&call, vec![diff], None, false) {
+                    self.update(update);
+                }
+            }
+            Command::BtwAnswered(answer) => {
+                if self.turn.as_ref().is_some_and(|turn| turn.side.is_some()) {
+                    match answer {
+                        Ok(text) => {
+                            self.update(SessionUpdate::AgentMessageChunk(ContentChunk {
+                                content: ContentBlock::text(super::translate::bounded_to(
+                                    &text,
+                                    super::replay::MAX_TEXT_CHARS,
+                                )),
+                                message_id: None,
+                            }));
+                            self.finish(Ok(StopReason::EndTurn));
+                        }
+                        Err(why) => self.finish(Err(RpcError::internal(why))),
+                    }
+                }
+            }
         }
         self.sync_open();
+    }
+
+    /// Send the editor the usage when it changed and is known whole.
+    fn send_usage(&mut self) {
+        let window = self.window();
+        let Some(usage) = super::options::usage(self.context, window) else {
+            return;
+        };
+        if self.usage != Some(usage) {
+            self.usage = Some(usage);
+            self.update(SessionUpdate::UsageUpdate(usage));
+        }
+    }
+
+    /// The context window of the agent's model, from the realm config's
+    /// model registry (as the TUI's gauge reads a built-in endpoint's).
+    fn window(&self) -> Option<u64> {
+        let config = self.config.as_ref()?;
+        let (_, model, provider) = self.described.model.as_ref()?;
+        let provider = meerkat_core::Provider::parse_strict(provider)?;
+        crate::endpoints::registry_context_window(config, provider, model)
+    }
+
+    /// Read the skills and offer the commands.
+    fn offer_commands(&self) {
+        let daemon = Arc::clone(&self.daemon);
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let skills = tokio::time::timeout(
+                CALL_TIMEOUT,
+                remote::call::<method::Skills>(&daemon, &protocol::Empty {}),
+            )
+            .await
+            .unwrap_or(Err(ClientError::Timeout("listing the skills")));
+            let skills = match skills {
+                Ok(list) => list.skills,
+                Err(err) => {
+                    eprintln!("rkat-tui: the skills were not listed: {err}");
+                    Vec::new()
+                }
+            };
+            let _ = tx.send(Command::Offered(super::commands::available(&skills)));
+        });
+    }
+
+    /// Read the conversation's tasks (`rkat/tasks`) for the plan.
+    fn read_tasks(&self) {
+        let daemon = Arc::clone(&self.daemon);
+        let tx = self.tx.clone();
+        let params = protocol::SessionParams {
+            session_id: self.session.clone(),
+        };
+        tokio::spawn(async move {
+            let tasks = tokio::time::timeout(
+                CALL_TIMEOUT,
+                remote::call::<method::Tasks>(&daemon, &params),
+            )
+            .await
+            .unwrap_or(Err(ClientError::Timeout("reading the tasks")))
+            .map(|list| list.tasks)
+            .map_err(|err| err.to_string());
+            let _ = tx.send(Command::Tasks(tasks));
+        });
+    }
+
+    /// Read the conversation's context (`rkat/usage`) for the usage.
+    fn read_context(&self) {
+        let daemon = Arc::clone(&self.daemon);
+        let tx = self.tx.clone();
+        let params = protocol::SessionParams {
+            session_id: self.session.clone(),
+        };
+        tokio::spawn(async move {
+            let usage = tokio::time::timeout(
+                CALL_TIMEOUT,
+                remote::call::<method::Usage>(&daemon, &params),
+            )
+            .await
+            .unwrap_or(Err(ClientError::Timeout("reading the usage")));
+            match usage {
+                Ok(usage) => {
+                    let _ = tx.send(Command::Context(
+                        usage.context.map(|context| context.tokens),
+                    ));
+                }
+                Err(err) => eprintln!("rkat-tui: the conversation's usage was not read: {err}"),
+            }
+        });
+    }
+
+    /// Describe the agent again (another client switched its
+    /// conversation): the editor is told what changed.
+    fn describe_again(&self) {
+        let daemon = Arc::clone(&self.daemon);
+        let session = self.session.clone();
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let _ = tx.send(Command::Described(describe(&daemon, &session).await));
+        });
+    }
+
+    /// `session/set_mode` or the mode option: the daemon's mode, for every
+    /// agent of the workspace (`rkat/set_mode`, recorded as `/mode` does).
+    fn set_mode(&mut self, id: Value, mode: &str, options: bool) {
+        let Some(mode) = super::options::mode_of(mode) else {
+            self.peer.respond(
+                &id,
+                Err(RpcError::invalid_params(format!(
+                    "no mode {}: the modes are {}",
+                    crate::text::one_line(mode),
+                    PermissionMode::ALL.map(PermissionMode::name).join(", ")
+                ))),
+            );
+            return;
+        };
+        self.pending_mode = Some(mode);
+        let daemon = Arc::clone(&self.daemon);
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let params = protocol::SetModeParams { mode, user: false };
+            let result = tokio::time::timeout(
+                CALL_TIMEOUT,
+                remote::call::<method::SetMode>(&daemon, &params),
+            )
+            .await
+            .unwrap_or(Err(ClientError::Timeout("setting the mode")))
+            .map(|set| {
+                if let Some(warning) = set.warning {
+                    eprintln!("rkat-tui: {warning}");
+                }
+                set.status.mode
+            })
+            .map_err(|err| err.to_string());
+            let _ = tx.send(Command::ModeSet {
+                id,
+                options,
+                result,
+            });
+        });
+    }
+
+    /// The model option: the agent's conversation on another model
+    /// (`rkat/set_model`, as `/model` sends it); one of the offered values
+    /// only, and not while a prompt runs (the daemon refuses then too).
+    fn set_model(&self, id: Value, value: String) {
+        let offered = self
+            .described
+            .options()
+            .into_iter()
+            .find(|option| option.id == super::options::MODEL_OPTION)
+            .is_some_and(|option| option.options.iter().any(|o| o.value == value));
+        if !offered {
+            self.peer.respond(
+                &id,
+                Err(RpcError::invalid_params(format!(
+                    "{} is not one of the model option's values",
+                    crate::text::one_line(&value)
+                ))),
+            );
+            return;
+        }
+        if self.turn.is_some() {
+            self.peer.respond(
+                &id,
+                Err(RpcError::new(
+                    code::INVALID_REQUEST,
+                    "a prompt is running in this session; change the model once it ends",
+                )),
+            );
+            return;
+        }
+        let endpoints = crate::endpoints::EndpointRegistry::from_endpoints(
+            self.described
+                .endpoints
+                .iter()
+                .cloned()
+                .filter_map(crate::endpoints::Endpoint::from_daemon)
+                .collect(),
+        );
+        let current = self
+            .described
+            .model
+            .as_ref()
+            .map(|(endpoint, _, _)| endpoint.clone());
+        let switch = match remote::model_switch(&value, &endpoints, None, current.as_deref()) {
+            Ok(switch) => switch,
+            Err(err) => {
+                self.peer.respond(
+                    &id,
+                    Err(RpcError::invalid_params(format!(
+                        "the model was not changed: {err}"
+                    ))),
+                );
+                return;
+            }
+        };
+        let daemon = Arc::clone(&self.daemon);
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let params = switch.params();
+            let result = tokio::time::timeout(
+                CALL_TIMEOUT,
+                remote::call::<method::SetModel>(&daemon, &params),
+            )
+            .await
+            .unwrap_or(Err(ClientError::Timeout("changing the model")))
+            .map(|set| set.reseated)
+            .map_err(|err| err.to_string());
+            let _ = tx.send(Command::ModelSet { id, result });
+        });
     }
 
     fn prompt(&mut self, blocks: Vec<ContentBlock>, id: Value) {
@@ -386,20 +891,57 @@ impl Session {
             cancel: None,
             input_settled: false,
             grace: None,
+            side: None,
         });
         let daemon = Arc::clone(&self.daemon);
         let root = self.root.clone();
         let tx = self.tx.clone();
         tokio::spawn(async move {
-            // The mentions read files: off the async workers.
-            let text =
-                tokio::task::spawn_blocking(move || super::prompt::text_of(&blocks, &root)).await;
-            let sent = match text {
-                Ok(Ok(text)) => send(&daemon, text).await,
+            // The links are resolved against the workspace: off the async
+            // workers.
+            let typed = {
+                let root = root.clone();
+                tokio::task::spawn_blocking(move || super::prompt::typed_of(&blocks, &root)).await
+            };
+            let sent = match typed {
+                Ok(Ok(typed)) => send_prompted(&daemon, typed, root).await,
                 Ok(Err(refused)) => Sent::Refused(RpcError::invalid_params(refused.to_string())),
                 Err(err) => Sent::Failed(format!("the prompt could not be read: {err}")),
             };
             let _ = tx.send(Command::Sent(sent));
+        });
+    }
+
+    /// The prompt is `/btw <question>`: the daemon answers it on the
+    /// agent's model without touching its conversation (`rkat/btw`).
+    fn ask_btw(&mut self, question: String) {
+        let Some(turn) = self.turn.as_mut() else {
+            return;
+        };
+        if turn.cancel.is_some() {
+            self.finish(Ok(StopReason::Cancelled));
+            return;
+        }
+        let id = next_btw();
+        turn.side = Some(id);
+        let daemon = Arc::clone(&self.daemon);
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let params = protocol::BtwParams {
+                id,
+                question,
+                running_tool: None,
+                current_turn: None,
+            };
+            // The daemon bounds the side call itself.
+            let answer = remote::call::<method::Btw>(&daemon, &params)
+                .await
+                .map(|answer| answer.answer)
+                .map_err(|err| match err {
+                    ClientError::Rpc { message, .. } => message,
+                    other => other.to_string(),
+                });
+            let _ = tx.send(Command::BtwAnswered(answer));
         });
     }
 
@@ -456,6 +998,7 @@ impl Session {
             Sent::Failed(why) => self.finish(Err(RpcError::internal(format!(
                 "the prompt was not sent: {why}"
             )))),
+            Sent::Btw(question) => self.ask_btw(question),
         }
     }
 
@@ -467,6 +1010,20 @@ impl Session {
             return;
         };
         if turn.cancel.is_some() {
+            return;
+        }
+        if let Some(id) = turn.side {
+            // A `/btw`: its side call is cancelled, nothing of the agent's.
+            let daemon = Arc::clone(&self.daemon);
+            tokio::spawn(async move {
+                let params = protocol::BtwCancelParams { id };
+                let _ = tokio::time::timeout(
+                    CALL_TIMEOUT,
+                    remote::call::<method::BtwCancel>(&daemon, &params),
+                )
+                .await;
+            });
+            self.finish(Ok(StopReason::Cancelled));
             return;
         }
         turn.cancel = Some((Instant::now() + INTERRUPT_DEADLINE, false));
@@ -672,10 +1229,44 @@ impl Session {
             }
             Push::Switched(moved) if moved.agent == agent && moved.session_id != self.session => {
                 // Another client moved this agent to another conversation:
-                // its stream follows it, from that conversation's start.
+                // its stream follows it, from that conversation's start,
+                // and so do its model, plan and usage.
                 self.mark = Mark::rendered(&moved.session_id.to_string(), 0);
                 self.session = moved.session_id;
                 self.reopen();
+                self.describe_again();
+                self.read_tasks();
+                self.read_context();
+            }
+            Push::Mode(status)
+                if status.mode != self.described.mode && self.pending_mode != Some(status.mode) =>
+            {
+                // Another client (or plan mode's own end) changed the
+                // daemon's mode.
+                self.described.mode = status.mode;
+                self.update(SessionUpdate::CurrentModeUpdate(CurrentModeUpdate {
+                    current_mode_id: status.mode.name().to_string(),
+                }));
+                self.update(SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate {
+                    config_options: self.described.options(),
+                }));
+            }
+            Push::Cost(note) if note.session_id == self.session => {
+                self.context = note.context.map(|context| context.tokens);
+                self.send_usage();
+            }
+            Push::FileDiff(note) if note.agent == agent => {
+                // Relative to the project root when inside it.
+                if let Some(path) = super::diff::absolute(&note.path, self.root.as_path()) {
+                    let (diffs, line) = super::diff::of_unified(&path, &note.unified);
+                    let location = ToolCallLocation { path, line };
+                    if let Some(update) =
+                        self.translator
+                            .set_diff(&note.tool_use_id, diffs, Some(location), true)
+                    {
+                        self.update(update);
+                    }
+                }
             }
             _ => {}
         }
@@ -742,7 +1333,17 @@ impl Session {
         if self.stale.takes(event) {
             return;
         }
-        // No prompt of this session open: a run nobody here prompted.
+        // No prompt of this session open (or a `/btw`, which runs nothing
+        // of the agent's): a run nobody here prompted.
+        if self.turn.as_ref().is_none_or(|turn| turn.side.is_some()) {
+            return;
+        }
+        // A task tool's result: the plan is read again.
+        if let AgentEvent::ToolResultReceived { name, .. } = event
+            && crate::daemon::tasks::changes_tasks(name)
+        {
+            self.read_tasks();
+        }
         let Some(turn) = self.turn.as_mut() else {
             return;
         };
@@ -811,7 +1412,13 @@ impl Session {
     /// A decision the daemon pushed: this session's agent's question, while
     /// its prompt runs, goes to the editor.
     fn on_decision(&mut self, notice: meerkat_contracts::WireDecisionNotice) {
-        if self.turn.as_ref().is_none_or(|turn| turn.cancel.is_some()) {
+        // No prompt of the editor's runs an agent's run: none open, one
+        // cancelled, or a `/btw` (the agent's runs then are not its).
+        if self
+            .turn
+            .as_ref()
+            .is_none_or(|turn| turn.cancel.is_some() || turn.side.is_some())
+        {
             return;
         }
         let Some(Change::Show(prompt, local)) = self.approvals.notice(&self.session, notice) else {
@@ -828,9 +1435,47 @@ impl Session {
             );
             self.update(update);
         }
+        let mut tool_call = super::permission::tool_call(&prompt, &card.id);
+        // The call's change before the question's words (one content
+        // replaces the other), and the files it works on.
+        let words = tool_call.content.take().unwrap_or_default();
+        tool_call.content = Some(self.translator.content(&card.id, words));
+        let located = self.translator.locations_of(&card.id);
+        tool_call.locations = (!located.is_empty()).then_some(located);
+        // A write's question shows the file as it is now against what it
+        // would hold: read by the daemon's preview, only where the agent's
+        // file tools read without a question.
+        if let Some((path, new)) = self.translator.take_write(&card.id) {
+            let daemon = Arc::clone(&self.daemon);
+            let tx = self.tx.clone();
+            let call = card.id.clone();
+            tokio::spawn(async move {
+                let params = protocol::PreviewParams {
+                    path: path.display().to_string(),
+                };
+                let before = match tokio::time::timeout(
+                    CALL_TIMEOUT,
+                    remote::call::<method::Preview>(&daemon, &params),
+                )
+                .await
+                {
+                    Ok(Ok(preview)) => super::diff::before(preview),
+                    Ok(Err(err)) => super::diff::Before::Unknown(err.to_string()),
+                    Err(_) => super::diff::Before::Unknown(
+                        "the daemon did not read it in time".to_string(),
+                    ),
+                };
+                let _ = tx.send(Command::Before {
+                    call,
+                    path,
+                    before,
+                    new,
+                });
+            });
+        }
         let question = RequestPermissionRequest {
             session_id: self.id.clone(),
-            tool_call: super::permission::tool_call(&prompt, &card.id),
+            tool_call,
             options: super::permission::options(&prompt),
         };
         let (request, answer) = self.peer.request(acp::REQUEST_PERMISSION, &question);
@@ -861,7 +1506,13 @@ impl Session {
     /// A question withdrawn meanwhile (another client answered it, the turn
     /// was cancelled or ended) decides nothing.
     fn answered(&mut self, local: u64, outcome: Result<RequestPermissionOutcome, String>) {
-        if self.turn.as_ref().is_none_or(|turn| turn.cancel.is_some()) {
+        // No prompt of the editor's runs an agent's run: none open, one
+        // cancelled, or a `/btw` (the agent's runs then are not its).
+        if self
+            .turn
+            .as_ref()
+            .is_none_or(|turn| turn.cancel.is_some() || turn.side.is_some())
+        {
             self.asks.remove(&local);
             return;
         }
@@ -911,6 +1562,74 @@ impl Session {
                 Err(_) => eprintln!("rkat-tui: the daemon did not confirm the editor's answer"),
             }
         });
+    }
+}
+
+/// The text `words` makes with `typed`'s attachments, built off the async
+/// workers (the mentions read files).
+async fn attached(
+    words: String,
+    typed: super::prompt::Typed,
+    root: ProjectRoot,
+) -> Result<String, Sent> {
+    match tokio::task::spawn_blocking(move || {
+        super::prompt::with_attachments(&words, &typed, &root)
+    })
+    .await
+    {
+        Ok(Ok(text)) => Ok(text),
+        Ok(Err(refused)) => Err(Sent::Refused(RpcError::invalid_params(refused.to_string()))),
+        Err(err) => Err(Sent::Failed(format!("the prompt could not be read: {err}"))),
+    }
+}
+
+/// A prompt as an editor sent it, `typed`: read from its typed words, a
+/// built-in command offered to editors runs as such, `/name args` of a
+/// skill the user may call is the skill call's message (`rkat/skills` read
+/// now, as the TUI's look-up), anything else is the agent's as it is
+/// ([`super::commands::classify`]); the files and texts attached go after
+/// the message, as the TUI attaches them after what it sends.
+async fn send_prompted(
+    daemon: &Connection,
+    typed: super::prompt::Typed,
+    root: ProjectRoot,
+) -> Sent {
+    use super::commands::{Editor, Prompted};
+    use crate::bootstrap::skills::call::{self as skill_call, Resolved};
+    let send_words = |words: String| {
+        let typed = typed.clone();
+        let root = root.clone();
+        async move {
+            match attached(words, typed, root).await {
+                Ok(text) => send(daemon, text).await,
+                Err(sent) => sent,
+            }
+        }
+    };
+    match super::commands::classify(&typed.words) {
+        Prompted::Text => send_words(typed.words.clone()).await,
+        Prompted::Command(Editor::Btw(question)) => Sent::Btw(question),
+        Prompted::Usage(usage) => Sent::Refused(RpcError::invalid_params(usage)),
+        Prompted::Skill { name, args } => {
+            let skills = tokio::time::timeout(
+                CALL_TIMEOUT,
+                remote::call::<method::Skills>(daemon, &protocol::Empty {}),
+            )
+            .await
+            .unwrap_or(Err(ClientError::Timeout("listing the skills")));
+            match skills {
+                Ok(list) => match skill_call::resolve(&list.skills, &name, &args) {
+                    Resolved::Call(message) => send_words(message).await,
+                    Resolved::AgentOnly => {
+                        Sent::Refused(RpcError::invalid_params(skill_call::agent_only(&name)))
+                    }
+                    Resolved::Unknown => send_words(typed.words.clone()).await,
+                },
+                Err(err) => Sent::Failed(format!(
+                    "/{name} may be a skill, and the skills could not be listed: {err}"
+                )),
+            }
+        }
     }
 }
 
@@ -1042,6 +1761,7 @@ mod tests {
         let open = Arc::new(Mutex::new(Open {
             prompt: Some(json!(5)),
             questions: vec![3],
+            ..Open::default()
         }));
         let task = tokio::spawn(async { panic!("boom") });
         watch(task, Arc::clone(&open), peer.clone(), "main-a".into()).await;
@@ -1059,7 +1779,7 @@ mod tests {
         // Returned early: the same.
         *open.lock() = Open {
             prompt: Some(json!(6)),
-            questions: Vec::new(),
+            ..Open::default()
         };
         watch(
             tokio::spawn(async {}),
@@ -1073,7 +1793,7 @@ mod tests {
         // Aborted: nothing.
         *open.lock() = Open {
             prompt: Some(json!(7)),
-            questions: Vec::new(),
+            ..Open::default()
         };
         let task = tokio::spawn(std::future::pending::<()>());
         task.abort();

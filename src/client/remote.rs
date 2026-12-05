@@ -236,6 +236,62 @@ pub struct ModelSwitch {
     pub listed: Option<crate::daemon::protocol::ListedModel>,
 }
 
+impl ModelSwitch {
+    /// The daemon's `rkat/set_model` parameters for the switch.
+    #[must_use]
+    pub fn params(&self) -> crate::daemon::protocol::SetModelParams {
+        crate::daemon::protocol::SetModelParams {
+            model: self.model.clone(),
+            provider: self.provider.clone(),
+            auth_binding: self.auth_binding.clone(),
+            listed: self.listed,
+        }
+    }
+}
+
+/// `/model <reference>` (the TUI's, and an editor's model option):
+/// resolved against this process's endpoints and their fetched lists
+/// ([`crate::endpoints::parse_model_ref`]); a configured endpoint's
+/// switch carries its auth binding, a built-in one's clears it.
+///
+/// # Errors
+///
+/// [`crate::endpoints::ModelRefError`] when the reference picks no
+/// single endpoint.
+pub fn model_switch(
+    reference: &str,
+    endpoints: &crate::endpoints::EndpointRegistry,
+    models: Option<&crate::models::ModelCache>,
+    current: Option<&str>,
+) -> Result<ModelSwitch, crate::endpoints::ModelRefError> {
+    let index = models
+        .map(crate::models::ModelCache::index)
+        .unwrap_or_default();
+    let target =
+        crate::endpoints::parse_model_ref(reference, endpoints.as_slice(), &index, current)?;
+    let endpoint = endpoints.get(&target.endpoint).ok_or_else(|| {
+        crate::endpoints::ModelRefError::UnknownEndpoint {
+            name: target.endpoint.clone(),
+            known: endpoints.names(),
+        }
+    })?;
+    let listed = models
+        .and_then(|models| models.entry(&endpoint.name, &target.model))
+        .map(|entry| crate::daemon::protocol::ListedModel {
+            context_window: entry.context_window,
+            max_output_tokens: entry.max_output_tokens,
+            reasoning: entry.capabilities.reasoning,
+            vision: entry.capabilities.vision,
+        });
+    Ok(ModelSwitch {
+        model: target.model,
+        provider: Some(endpoint.dialect.as_str().to_string()),
+        auth_binding: endpoint.binding(),
+        endpoint: endpoint.name.clone(),
+        listed,
+    })
+}
+
 /// Call the daemon's own method `M` with `params`, its answer read as
 /// `M`'s result ([`Method`]).
 pub async fn call<M: Method>(

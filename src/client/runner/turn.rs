@@ -1211,7 +1211,7 @@ impl Runner {
     /// A bare id is resolved against this process's endpoints (their lists
     /// fetched first when several could serve it).
     pub(super) fn set_model(&mut self, reference: &str) {
-        match model_switch(
+        match remote::model_switch(
             reference,
             self.endpoints(),
             self.bench.models(),
@@ -1246,12 +1246,7 @@ impl Runner {
         let reports = self.reporter();
         self.models.switching = true;
         tokio::spawn(async move {
-            let params = protocol::SetModelParams {
-                model: switch.model.clone(),
-                provider: switch.provider.clone(),
-                auth_binding: switch.auth_binding.clone(),
-                listed: switch.listed,
-            };
+            let params = switch.params();
             let result = bounded(
                 SWITCH_TIMEOUT,
                 remote::call::<protocol::method::SetModel>(&connection, &params),
@@ -1581,43 +1576,4 @@ pub(super) fn joins_a_run(event: &AgentEvent) -> bool {
             | AgentEvent::RunCompleted { .. }
             | AgentEvent::RunFailed { .. }
     )
-}
-
-/// `/model <reference>`: resolved against this process's
-/// endpoints and their fetched lists ([`parse_model_ref`]); a configured endpoint's switch carries its auth
-/// binding, a built-in one's clears it.
-///
-/// # Errors
-///
-/// [`ModelRefError`] when the reference picks no single endpoint.
-pub fn model_switch(
-    reference: &str,
-    endpoints: &EndpointRegistry,
-    models: Option<&ModelCache>,
-    current: Option<&str>,
-) -> Result<ModelSwitch, ModelRefError> {
-    let index = models.map(ModelCache::index).unwrap_or_default();
-    let target = parse_model_ref(reference, endpoints.as_slice(), &index, current)?;
-    let endpoint =
-        endpoints
-            .get(&target.endpoint)
-            .ok_or_else(|| ModelRefError::UnknownEndpoint {
-                name: target.endpoint.clone(),
-                known: endpoints.names(),
-            })?;
-    let listed = models
-        .and_then(|models| models.entry(&endpoint.name, &target.model))
-        .map(|entry| crate::daemon::protocol::ListedModel {
-            context_window: entry.context_window,
-            max_output_tokens: entry.max_output_tokens,
-            reasoning: entry.capabilities.reasoning,
-            vision: entry.capabilities.vision,
-        });
-    Ok(ModelSwitch {
-        model: target.model,
-        provider: Some(endpoint.dialect.as_str().to_string()),
-        auth_binding: endpoint.binding(),
-        endpoint: endpoint.name.clone(),
-        listed,
-    })
 }

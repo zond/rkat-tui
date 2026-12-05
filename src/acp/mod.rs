@@ -16,24 +16,37 @@
 //!   leaving at the end (the process model).
 //! - [`session`]: one session's task: the prompt's turn, the agent's
 //!   events streamed, the approval questions asked, the cancel.
-//! - [`translate`], [`turn`], [`permission`], [`prompt`]: the pure parts:
-//!   events to `session/update`s, when a turn is over and its stop reason,
-//!   the dialog's options and answers, a prompt's content to text.
+//! - [`sessions`]: opening a session (new, loaded, resumed) and listing
+//!   them; what a session id is.
+//! - [`translate`], [`turn`], [`permission`], [`prompt`], [`replay`],
+//!   [`diff`], [`options`], [`commands`]: the pure parts: events to
+//!   `session/update`s, when a turn is over and its stop reason, the
+//!   dialog's options and answers, a prompt's content to text, a stored
+//!   conversation's updates, a file change's diffs, the modes, model, plan
+//!   and usage, the slash commands.
 //!
 //! Answered: `initialize`, `authenticate` (there is no method: the model
-//! keys are the daemon's), `session/new`, `session/prompt` and the
-//! `session/cancel` notification. Every other request is answered
-//! method-not-found, and other notifications are ignored. The editor's file
-//! system and terminal are never used, MCP servers it passes are ignored
-//! (they would run unreviewed), and one process serves one workspace, in
-//! as many sessions as the editor opens (each its own agent).
+//! keys are the daemon's), `session/new`, `session/load`,
+//! `session/resume`, `session/list`, `session/prompt`, `session/set_mode`,
+//! `session/set_config_option` and the `session/cancel` notification.
+//! Every other request is answered method-not-found, and other
+//! notifications are ignored. The editor's file system and terminal are
+//! never used, MCP servers it passes are ignored (they would run
+//! unreviewed), and one process serves one workspace, in as many sessions
+//! as the editor opens (each its own agent, or the agent that owns the
+//! conversation it loads).
 
+pub mod commands;
 pub mod daemon;
+pub mod diff;
+pub mod options;
 pub mod permission;
 pub mod prompt;
+pub mod replay;
 pub mod rpc;
 pub mod schema;
 pub mod session;
+pub mod sessions;
 pub mod translate;
 pub mod turn;
 pub mod wire;
@@ -47,16 +60,19 @@ use serde_json::Value;
 use tokio::sync::mpsc;
 
 use crate::cli::Args;
+use crate::client::SpawnPlan;
 use crate::client::launch::{self, Launch};
-use crate::client::{SpawnPlan, remote};
 use crate::error::TuiError;
 use crate::paths::ProjectRoot;
 use rpc::{Incoming, Peer, RpcError, code};
 use schema::{
     AgentCapabilities, CancelNotification, Implementation, InitializeRequest, InitializeResponse,
-    NewSessionRequest, NewSessionResponse, PromptCapabilities, PromptRequest, method,
+    ListSessionsRequest, LoadSessionRequest, NewSessionRequest, Offered, PromptCapabilities,
+    PromptRequest, SessionCapabilities, SetSessionConfigOptionRequest, SetSessionModeRequest,
+    method,
 };
-use session::{Command, Session, Setup};
+use session::Command;
+use sessions::Opening;
 
 /// Why `rkat-tui --acp` ended other than at the editor's end of input.
 #[derive(Debug, thiserror::Error)]
@@ -74,6 +90,22 @@ struct Handle {
     commands: mpsc::UnboundedSender<Command>,
     leaving: daemon::Leaving,
     task: tokio::task::AbortHandle,
+    /// What of it is open towards the editor.
+    open: Arc<parking_lot::Mutex<session::Open>>,
+}
+
+/// The sessions of the process, under one lock: [`leave`] takes both
+/// kinds at once, so a session being opened is either left by it or
+/// becomes open after it saw `closing` unset.
+#[derive(Default)]
+struct Sessions {
+    /// By their ACP id (their conversation's id).
+    open: HashMap<String, Handle>,
+    /// Being opened, by their number: the conversation they open (a load
+    /// or resume; one id is not opened twice at once) and, once attached,
+    /// how their agent is left.
+    opening: HashMap<u64, (Option<String>, Option<daemon::Leaving>)>,
+    next: u64,
 }
 
 /// The workspace this process serves (the first session's).
@@ -91,6 +123,9 @@ struct Setting {
     /// The process is leaving (set under this lock by [`leave`]): no
     /// session is set up any more, so none starts a daemon nobody leaves.
     closing: bool,
+    /// The realm config (the models' context windows), read once.
+    config: Option<Arc<meerkat_core::Config>>,
+    config_read: bool,
 }
 
 /// The process's state, shared by the protocol's handlers.
@@ -98,10 +133,11 @@ struct Shared {
     args: Args,
     detach: bool,
     initialized: AtomicBool,
-    /// Held while a session is set up (sessions are set up one at a time).
+    /// Held while a session's daemon is reached and its agent attached
+    /// (one at a time); never across what waits on the editor.
     setting: tokio::sync::Mutex<Setting>,
-    /// The sessions, by their ACP id (the agent's name).
-    sessions: parking_lot::Mutex<HashMap<String, Handle>>,
+    /// The sessions, open and being opened.
+    sessions: parking_lot::Mutex<Sessions>,
     /// The pid of a daemon this process started as its child (0: none),
     /// told to stop when a second signal cuts the leave short.
     child: std::sync::atomic::AtomicU32,
@@ -113,21 +149,25 @@ fn refusal(code: i64, message: impl Into<String>) -> RpcError {
 }
 
 /// What this agent offers, honestly: protocol version 1 (whatever the
-/// client asked for: it is the only one), no `session/load`, prompts of
-/// text, resource links and embedded text resources (no image, no audio),
-/// no authentication method, no MCP transports (the editor's servers are
-/// not used).
+/// client asked for: it is the only one), `session/load`, `session/list`
+/// and `session/resume`, prompts of text, resource links and embedded
+/// text resources (no image, no audio), no authentication method, no MCP
+/// transports (the editor's servers are not used).
 fn initialize_response() -> InitializeResponse {
     InitializeResponse {
         protocol_version: schema::PROTOCOL_VERSION,
         agent_capabilities: AgentCapabilities {
-            load_session: false,
+            load_session: true,
             prompt_capabilities: PromptCapabilities {
                 image: false,
                 audio: false,
                 embedded_context: true,
             },
             mcp_capabilities: None,
+            session_capabilities: Some(SessionCapabilities {
+                list: Some(Offered {}),
+                resume: Some(Offered {}),
+            }),
         },
         agent_info: Some(Implementation {
             name: "rkat-tui".to_string(),
@@ -157,6 +197,30 @@ impl Shared {
         setting: &'a mut Setting,
         cwd: &std::path::Path,
     ) -> Result<&'a Workspace, RpcError> {
+        let resolved = self.resolve(cwd)?;
+        if let Some(served) = &setting.workspace {
+            if served.root != resolved.root {
+                return Err(refusal(
+                    code::INVALID_PARAMS,
+                    format!(
+                        "this rkat-tui --acp serves the workspace {}; {} is another workspace (one process serves one workspace: start another agent for it)",
+                        served.root.display(),
+                        resolved.root.display()
+                    ),
+                ));
+            }
+        } else {
+            setting.workspace = Some(resolved);
+        }
+        setting
+            .workspace
+            .as_ref()
+            .ok_or_else(|| refusal(code::INTERNAL_ERROR, "the workspace was not set up"))
+    }
+
+    /// The workspace `cwd` resolves to and where its daemon is, without
+    /// serving it.
+    fn resolve(&self, cwd: &std::path::Path) -> Result<Workspace, RpcError> {
         if !cwd.is_absolute() {
             return Err(refusal(
                 code::INVALID_PARAMS,
@@ -172,18 +236,7 @@ impl Shared {
             )
         })?;
         let scope = layers.scope;
-        if let Some(served) = &setting.workspace {
-            if served.root != scope.context_root {
-                return Err(refusal(
-                    code::INVALID_PARAMS,
-                    format!(
-                        "this rkat-tui --acp serves the workspace {}; {} is another workspace (one process serves one workspace: start another agent for it)",
-                        served.root.display(),
-                        scope.context_root.display()
-                    ),
-                ));
-            }
-        } else {
+        {
             let files = {
                 let files = crate::daemon::endpoint::candidates(&scope.context_root);
                 if files.is_empty() {
@@ -209,167 +262,43 @@ impl Shared {
                 },
                 start_timeout: launch::START_TIMEOUT,
             };
-            setting.workspace = Some(Workspace {
+            Ok(Workspace {
                 root: scope.context_root.clone(),
                 project_root: scope.project_root,
                 place,
-            });
+            })
         }
-        setting
-            .workspace
-            .as_ref()
-            .ok_or_else(|| refusal(code::INTERNAL_ERROR, "the workspace was not set up"))
     }
 
-    /// `session/new`: a new agent of the workspace's daemon (reached, or
-    /// started, for the first session), its stream open.
-    async fn new_session(
-        self: &Arc<Self>,
-        request: NewSessionRequest,
-        peer: Peer,
-    ) -> Result<NewSessionResponse, RpcError> {
-        if !self.initialized.load(Ordering::SeqCst) {
-            return Err(refusal(
-                code::INVALID_REQUEST,
-                "call initialize before session/new",
-            ));
-        }
-        if !request.mcp_servers.is_empty() {
-            let names: Vec<String> = request
-                .mcp_servers
-                .iter()
-                .map(|server| {
-                    server
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .unwrap_or("unnamed")
-                        .to_string()
-                })
-                .collect();
-            eprintln!(
-                "rkat-tui: ignoring the {} MCP server(s) the editor passed ({}): they would run unreviewed; configure MCP servers in tui.toml or .mcp.json instead",
-                names.len(),
-                names.join(", ")
-            );
-        }
-        if request.system_prompt.is_some() {
-            eprintln!("rkat-tui: ignoring the editor's system prompt (not offered)");
-        }
-        if !request.additional_directories.is_empty() {
-            eprintln!(
-                "rkat-tui: ignoring the editor's additional directories (not offered): the agent works in its workspace"
-            );
-        }
-        let mut setting = self.setting.lock().await;
-        // The process is leaving: a daemon started now would be left by
-        // nobody.
-        if setting.closing {
-            return Err(refusal(
-                code::INTERNAL_ERROR,
-                "this agent is shutting down (the editor's connection ended)",
-            ));
-        }
-        let (place, root, project_root) = {
-            let workspace = self.workspace(&mut setting, &request.cwd)?;
-            (
-                workspace.place.clone(),
-                workspace.root.clone(),
-                workspace.project_root.clone(),
-            )
-        };
-        if setting.daemon.is_none() {
-            let reached = daemon::Daemon::reach(place).await.map_err(|err| {
-                refusal(
-                    code::INTERNAL_ERROR,
-                    format!("the workspace daemon could not be reached or started: {err}"),
-                )
-            })?;
-            if let Some(pid) = reached.child() {
-                self.child.store(pid, Ordering::SeqCst);
+    /// Answer a session request `id` with `opened` as `answer` writes it,
+    /// then tell the session its answer went out (its commands, plan and
+    /// usage follow it, as the protocol asks).
+    fn answer_opened(
+        &self,
+        peer: &Peer,
+        id: &Value,
+        opened: Result<(String, session::Described), RpcError>,
+        answer: impl FnOnce(String, &session::Described) -> serde_json::Result<Value>,
+    ) {
+        match opened {
+            Ok((session, described)) => {
+                let answered = answer(session.clone(), &described)
+                    .map_err(|err| RpcError::internal(err.to_string()));
+                let ok = answered.is_ok();
+                peer.respond(id, answered);
+                if ok {
+                    self.to_session(&session, Command::Started);
+                }
             }
-            setting.daemon = Some(reached);
+            Err(err) => peer.respond(id, Err(err)),
         }
-        let Some(daemon) = setting.daemon.as_mut() else {
-            return Err(refusal(code::INTERNAL_ERROR, "no daemon"));
-        };
-        let attached = daemon.attach().await.map_err(|err| {
-            refusal(
-                code::INTERNAL_ERROR,
-                format!("the workspace daemon refused a new agent: {err}"),
-            )
-        })?;
-        let daemon::Attached {
-            connection,
-            notes,
-            owner,
-        } = attached;
-        let connection = Arc::new(connection);
-        let opened = tokio::time::timeout(std::time::Duration::from_secs(30), async {
-            connection
-                .call(
-                    crate::daemon::protocol::engine::INITIALIZE,
-                    serde_json::json!({}),
-                )
-                .await?;
-            let session = connection
-                .session()
-                .cloned()
-                .ok_or(crate::client::ClientError::NoSession)?;
-            let stream = remote::open_stream(&connection, None).await?;
-            Ok::<_, crate::client::ClientError>((session, stream))
-        })
-        .await
-        .unwrap_or(Err(crate::client::ClientError::Timeout(
-            "opening the agent's stream",
-        )));
-        let leaving = daemon::Leaving {
-            connection: Arc::clone(&connection),
-            owner,
-        };
-        let (session, stream) = match opened {
-            Ok(opened) => opened,
-            Err(err) => {
-                // The agent seated for it is left as a quit leaves it.
-                drop(setting);
-                let said = daemon::depart_one(&leaving, self.detach).await;
-                eprintln!("rkat-tui: {said}");
-                return Err(refusal(
-                    code::INTERNAL_ERROR,
-                    format!("the new agent's conversation could not be followed: {err}"),
-                ));
-            }
-        };
-        let agent = connection.agent().to_string();
-        let (session, commands, open) = Session::new(Setup {
-            id: agent.clone(),
-            peer: peer.clone(),
-            daemon: Arc::clone(&connection),
-            notes,
-            stream,
-            session,
-            workspace: root,
-            root: project_root,
-        });
-        let run = tokio::spawn(session.run());
-        let task = run.abort_handle();
-        // A task that panics or ends early answers what it left open.
-        tokio::spawn(session::watch(run, open, peer, agent.clone()));
-        self.sessions.lock().insert(
-            agent.clone(),
-            Handle {
-                commands,
-                leaving,
-                task,
-            },
-        );
-        eprintln!("rkat-tui: session {agent}: a new agent of the workspace daemon");
-        Ok(NewSessionResponse { session_id: agent })
     }
 
     /// Hand `command` to session `id`; whether there is one.
     fn to_session(&self, id: &str, command: Command) -> bool {
         self.sessions
             .lock()
+            .open
             .get(id)
             .is_some_and(|handle| handle.commands.send(command).is_ok())
     }
@@ -431,7 +360,7 @@ pub async fn run(args: Args) -> Result<(), TuiError> {
         args,
         initialized: AtomicBool::new(false),
         setting: tokio::sync::Mutex::new(Setting::default()),
-        sessions: parking_lot::Mutex::new(HashMap::new()),
+        sessions: parking_lot::Mutex::new(Sessions::default()),
         child: std::sync::atomic::AtomicU32::new(0),
     });
     let (out, lines) = mpsc::unbounded_channel();
@@ -451,6 +380,9 @@ pub async fn run(args: Args) -> Result<(), TuiError> {
         end = served => end,
         signal = ended_by_signal() => End::Signal(signal),
     };
+    // Nothing waits for the editor to read any more (a replay under way
+    // stops): the leave below must not wait on an editor that is gone.
+    peer.backlog().close();
     match &end {
         End::Eof => eprintln!("rkat-tui: the editor closed the connection"),
         End::Signal(signal) => eprintln!("rkat-tui: {signal} received"),
@@ -522,16 +454,114 @@ impl Shared {
                 }
                 method::SESSION_NEW => match params::<NewSessionRequest>(&method, raw) {
                     Ok(request) => {
+                        sessions::ignored(
+                            &request.mcp_servers,
+                            request.system_prompt.is_some(),
+                            !request.additional_directories.is_empty(),
+                        );
                         // Reaching or starting the daemon takes a while.
                         let shared = Arc::clone(self);
                         let peer = peer.clone();
                         tokio::spawn(async move {
-                            let answer = shared.new_session(request, peer.clone()).await;
+                            let opened =
+                                shared.open(&request.cwd, Opening::New, peer.clone()).await;
+                            shared.answer_opened(&peer, &id, opened, |id, described| {
+                                serde_json::to_value(Shared::new_answer(id, described))
+                            });
+                        });
+                    }
+                    Err(err) => peer.respond(&id, Err(err)),
+                },
+                method::SESSION_LOAD | method::SESSION_RESUME => {
+                    match params::<LoadSessionRequest>(&method, raw) {
+                        Ok(request) => {
+                            sessions::ignored(
+                                &request.mcp_servers,
+                                request.system_prompt.is_some(),
+                                !request.additional_directories.is_empty(),
+                            );
+                            let opening = Opening::Stored {
+                                id: request.session_id.clone(),
+                                replay: method == method::SESSION_LOAD,
+                            };
+                            let shared = Arc::clone(self);
+                            let peer = peer.clone();
+                            tokio::spawn(async move {
+                                let opened = shared.open(&request.cwd, opening, peer.clone()).await;
+                                shared.answer_opened(&peer, &id, opened, |_, described| {
+                                    serde_json::to_value(Shared::load_answer(described))
+                                });
+                            });
+                        }
+                        Err(err) => peer.respond(&id, Err(err)),
+                    }
+                }
+                method::SESSION_LIST => match params::<ListSessionsRequest>(&method, raw) {
+                    Ok(request) => {
+                        let shared = Arc::clone(self);
+                        let peer = peer.clone();
+                        tokio::spawn(async move {
+                            let answer = shared.list(request).await;
                             peer.respond_with(&id, answer);
                         });
                     }
                     Err(err) => peer.respond(&id, Err(err)),
                 },
+                method::SESSION_SET_MODE => match params::<SetSessionModeRequest>(&method, raw) {
+                    Ok(request) => {
+                        let command = Command::SetMode {
+                            id: id.clone(),
+                            mode: request.mode_id,
+                            options: false,
+                        };
+                        if !self.to_session(&request.session_id, command) {
+                            peer.respond(
+                                &id,
+                                Err(RpcError::session_not_found(&request.session_id)),
+                            );
+                        }
+                    }
+                    Err(err) => peer.respond(&id, Err(err)),
+                },
+                method::SESSION_SET_CONFIG_OPTION => {
+                    match params::<SetSessionConfigOptionRequest>(&method, raw) {
+                        Ok(request) => {
+                            let value = request.value.as_str().map(str::to_string);
+                            let command = match (request.config_id.as_str(), value) {
+                                (options::MODE_OPTION, Some(mode)) => Some(Command::SetMode {
+                                    id: id.clone(),
+                                    mode,
+                                    options: true,
+                                }),
+                                (options::MODEL_OPTION, Some(value)) => Some(Command::SetModel {
+                                    id: id.clone(),
+                                    value,
+                                }),
+                                _ => None,
+                            };
+                            match command {
+                                Some(command) => {
+                                    if !self.to_session(&request.session_id, command) {
+                                        peer.respond(
+                                            &id,
+                                            Err(RpcError::session_not_found(&request.session_id)),
+                                        );
+                                    }
+                                }
+                                None => peer.respond(
+                                    &id,
+                                    Err(RpcError::invalid_params(format!(
+                                        "no option {} takes that value: the options are `{}` and `{}`, each a string",
+                                        crate::text::one_line(&request.config_id),
+                                        options::MODE_OPTION,
+                                        options::MODEL_OPTION
+                                    ))),
+                                ),
+                            }
+                        }
+                        Err(err) => peer.respond(&id, Err(err)),
+                    }
+                }
                 method::SESSION_PROMPT => match params::<PromptRequest>(&method, raw) {
                     Ok(request) => {
                         let command = Command::Prompt {
@@ -575,13 +605,28 @@ impl Shared {
 
 /// Leave the daemon as the process model says, and stop the sessions.
 async fn leave(shared: &Arc<Shared>) {
-    // A session being set up finishes first (its agent is then left too).
+    // A session's attach under way finishes first (its agent is then left
+    // too); one replaying or describing is left here, and finds itself
+    // no longer being opened.
     let mut setting = shared.setting.lock().await;
     // From now on no session is set up (it would start a daemon nobody
     // leaves).
     setting.closing = true;
-    let handles: Vec<Handle> = shared.sessions.lock().drain().map(|(_, h)| h).collect();
-    let leavings = handles.iter().map(|h| h.leaving.clone()).collect();
+    let (handles, opening) = {
+        let mut sessions = shared.sessions.lock();
+        let handles: Vec<Handle> = sessions.open.drain().map(|(_, h)| h).collect();
+        let opening: Vec<daemon::Leaving> = sessions
+            .opening
+            .drain()
+            .filter_map(|(_, (_, leaving))| leaving)
+            .collect();
+        (handles, opening)
+    };
+    let leavings = handles
+        .iter()
+        .map(|h| h.leaving.clone())
+        .chain(opening)
+        .collect();
     for line in daemon::depart(setting.daemon.take(), leavings, shared.detach).await {
         eprintln!("rkat-tui: {line}");
     }
@@ -606,17 +651,20 @@ mod tests {
             args: Args::try_parse_from(["rkat-tui", "--acp"]).unwrap(),
             initialized: AtomicBool::new(true),
             setting: tokio::sync::Mutex::new(Setting::default()),
-            sessions: parking_lot::Mutex::new(HashMap::new()),
+            sessions: parking_lot::Mutex::new(Sessions::default()),
             child: std::sync::atomic::AtomicU32::new(0),
         });
         leave(&shared).await;
         let (out, _written) = mpsc::unbounded_channel();
         let peer = rpc::Rpc::new(futures::stream::empty(), out).peer();
-        let request: NewSessionRequest = serde_json::from_value(serde_json::json!({
-            "cwd": "/nonexistent/workspace", "mcpServers": []
-        }))
-        .unwrap();
-        let refused = shared.new_session(request, peer).await.unwrap_err();
+        let refused = shared
+            .open(
+                std::path::Path::new("/nonexistent/workspace"),
+                Opening::New,
+                peer,
+            )
+            .await
+            .unwrap_err();
         assert!(refused.message.contains("shutting down"), "{refused}");
         let setting = shared.setting.lock().await;
         assert!(setting.daemon.is_none() && setting.workspace.is_none());

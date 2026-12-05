@@ -40,7 +40,6 @@ pub mod search;
 pub mod selection;
 mod shell;
 pub mod sidebar;
-pub mod skill_call;
 mod skills;
 pub mod theme;
 pub mod transcript;
@@ -737,7 +736,7 @@ pub const COMPACT_REQUESTED: &str = "the context will be compacted before the ag
 /// the conversation (the engine keeps a run's input), costs one short model
 /// call after the summary, and is left out wherever rkat-tui shows the
 /// conversation (live and restored).
-pub const COMPACT_PROMPT: &str = "[rkat-tui /compact] The user asked to compact this conversation; it was compacted before this message. Reply with the single word: compacted";
+pub use crate::daemon::composed::COMPACT_PROMPT;
 
 /// Notice shown once the engine took a `/compact` request on the idle
 /// agent: the client starts the short run whose check compacts.

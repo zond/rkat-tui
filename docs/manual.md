@@ -3251,12 +3251,15 @@ and output; it draws nothing. It is one more client of the workspace's
 daemon, beside any TUI: the agent, its tools, the confinement and the
 approval gate are the daemon's, exactly as for the TUI.
 
-Each editor session is a new agent of the workspace (`main-<id>`, also
-the session's id), as a fresh `rkat-tui` start gets one. The workspace is
-the session's working directory. One `rkat-tui --acp` serves one
-workspace: a second session in another directory is refused (start
-another agent server for it); several sessions in the same workspace
-work, each its own agent.
+Each new editor session is a new agent of the workspace, as a fresh
+`rkat-tui` start gets one. A session's id is its conversation's id (the
+one `/resume` and `rkat-tui --resume` take), so the editor can list,
+load and resume the workspace's conversations, those of the TUI
+included, from any later `rkat-tui --acp`. The workspace is the
+session's working directory. One `rkat-tui --acp` serves one workspace:
+a second session in another directory is refused (start another agent
+server for it); several sessions in the same workspace work, each its
+own agent.
 
 A Zed configuration (`settings.json`; the path is where your binary
 lives):
@@ -3316,12 +3319,81 @@ login (`authenticate` has no method).
 - A prompt ends `end_turn`, `max_tokens`, `max_turn_requests` (the
   engine's turn limit), `refusal` or `cancelled`; a run that failed is
   an error answer with the engine's reason.
+- **Earlier conversations.** The editor's session list is the
+  workspace's conversations, last used first, each with its first
+  message as its title (one you never wrote in is left out). A list without a
+  directory lists the workspace a session already serves (none yet: an
+  empty list); a list of a directory while nothing is served reads that
+  workspace's daemon (starting it, and stopping it again, when none
+  runs) and serves nothing; a list of another workspace than the one
+  served is empty. Loading one replays
+  it before the editor can prompt: your typed words (a skill call as you
+  typed it, attached files and the daemon's own notes left out), the
+  agent's text and thinking, and each tool call with its final status
+  and result; a call that never got a result ends failed. Compactions,
+  helpers and peer messages are not replayed. Resuming one opens it
+  without the replay. Either attaches as `rkat-tui --resume` does: to
+  the agent that owns the conversation (seated again when it retired,
+  switched back to it when it moved on, refused while that agent runs
+  another conversation's turn). When a TUI works on that agent, the
+  editor is one more client of it: both show the same conversation and
+  either can prompt. An id that names no conversation of the workspace
+  is an error at once, and nothing is attached for it. A long history
+  replays at the editor's pace (the same 8 MiB bound as below), and
+  stops when the editor stops reading altogether. A session keeps the id
+  it was opened with: when another client moves its agent to another
+  conversation, the editor follows the agent, and loading or resuming
+  the session's id switches the agent back to that conversation (refused
+  while a prompt of the session runs). Loading an id this process has
+  open replays it on the same agent; one whose connection to the daemon
+  is gone (the daemon stopped) is attached again.
+- **Diffs.** An `edit_file` call shows its change as a diff (the text it
+  replaces and the new text) from its request on, in its question too; a
+  `write_file` question shows the file's current content against the
+  new one (read by the daemon as the side pane's preview reads it: only
+  where the agent's file tools read without asking, up to its size
+  limit; otherwise the question says why not). Once a write or an edit
+  ran, the tool's own diff of the change replaces that (a preview that
+  comes later does not), one diff per changed part, and the call's
+  location gets its line. Changes over 128 KiB are not sent as diffs, and
+  the call says so.
+- **The checklist as the plan.** The conversation's tasks (the Ctrl+T
+  checklist), the newest 200 of them in the order they were created, are
+  the editor's plan when the session opens, after each of the agent's
+  task tool calls in a prompt of the editor's, and when the agent moves
+  to another conversation.
+- **Modes.** The permission modes are the session's modes (and its
+  `mode` option): default, accept edits, plan and auto. The mode is the
+  daemon's, as `/mode` is: setting it in one session sets it for every
+  agent of the workspace, and every session (and TUI) is told, the
+  editor's included when a TUI or plan mode's own end changes it. It is
+  recorded in the workspace's `tui.toml` as `/mode` records it; what the
+  daemon has to say of that (a higher layer that wins at the next
+  start, a write that failed) goes to standard error only.
+- **The model.** The `model` option is this agent's model (each agent's
+  own, as `/model` sets it): the current one and the models the daemon's
+  endpoints allow (`endpoints.<name>.models`). An endpoint without that
+  list serves models only its listing can name, which the editor does
+  not fetch: pick those with `/model` in a TUI on the same agent. A
+  change while a prompt runs is refused. A change a TUI makes is shown
+  in the editor when the agent next moves conversation, not at once.
+- **Slash commands.** The editor offers `/btw` (a side question about
+  the conversation, answered on the agent's model; the answer is the
+  prompt's reply and the agent never sees it) and every skill you may
+  call by name, as the TUI's `/name args` calls it: its arguments are the
+  words you typed (a linked file as its `@` mention), and the linked and
+  embedded files are attached after the call. Any other `/word`
+  (a command of the TUI's alone, or no command at all) is sent to the
+  model as text. The skills are read when the session opens.
+- **Usage.** After each model call the editor gets the context's size
+  against the model's window (when the realm's model registry knows the
+  window), as the TUI's gauge shows it. No cost is sent.
 
 ### What does not (yet)
 
-Not offered: loading or resuming an earlier conversation, diffs, the
-task checklist as a plan, permission modes, the model choice, slash
-commands, helpers as sub-agents. The editor's file system and terminal
+Not offered: helpers as sub-agents, closing or deleting a session, the
+editor's own system prompt and directories, `/compact` and the TUI's
+other commands, cost. The editor's file system and terminal
 are never used: the agent reads and writes the workspace on disk, so it
 does not see a buffer you have not saved (except a file you embed in the
 prompt). **MCP servers the editor passes are ignored** (they would run

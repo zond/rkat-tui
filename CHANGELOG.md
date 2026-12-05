@@ -21,9 +21,20 @@
   Without `--detach` a daemon it starts is its own child and stops when
   the editor disconnects, and a daemon that ran already keeps running;
   with `--detach` it is started detached and the agents keep running.
-  Not yet: loading a conversation, diffs, plans, modes, the model choice,
-  slash commands; the editor's MCP servers are ignored, and its file
-  system and terminal are not used (the manual's "Editors (ACP)").
+  A session's id is its conversation's: the editor lists the
+  workspace's conversations (`session/list`), loads one with its history
+  replayed (`session/load`) or resumes it (`session/resume`), attached
+  as `rkat-tui --resume` attaches (joining a TUI's agent that works on
+  it). Edits and writes show their change as diffs (in the question
+  too) with their file and line; the checklist's tasks (the newest 200)
+  are the editor's plan; the permission modes are the session's modes and its `mode`
+  option (the daemon's one mode: every session is told of a change),
+  the agent's model its `model` option (the models the endpoints allow);
+  `/btw` and the skills a user may call are the editor's slash commands;
+  the context's usage is reported after each model call.
+  Not yet: helpers as sub-agents, cost, the TUI's other commands; the
+  editor's MCP servers are ignored, and its file system and terminal are
+  not used (the manual's "Editors (ACP)").
 - The approval dialog's rendering names the tool call it asks about
   (`tool_use_id`), so a client can tie the question to the call.
 

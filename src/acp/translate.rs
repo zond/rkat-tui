@@ -7,7 +7,7 @@
 //! |---|---|
 //! | `text_delta` (`text_complete` when no delta came) | `agent_message_chunk` |
 //! | `reasoning_delta` (`reasoning_complete` when no delta came) | `agent_thought_chunk` |
-//! | `tool_call_requested` | `tool_call`, `pending`, with its title, kind, locations and raw input |
+//! | `tool_call_requested` | `tool_call`, `pending`, with its title, kind, locations and raw input (an edit's change as a `diff`, [`super::diff`]) |
 //! | `tool_execution_started` | `tool_call_update`, `in_progress` |
 //! | `tool_result_received` | `tool_call_update`, `completed` or `failed`, the result's text (bounded) |
 //! | `tool_execution_timed_out` | `tool_call_update`, `failed` |
@@ -52,10 +52,11 @@ pub fn kind_of(name: &str) -> ToolKind {
     }
 }
 
-/// `s` on one line and at most `max` characters (`…` after a cut).
+/// `s` on one line and at most `max` characters (`…` after a cut), cleaned
+/// of control and bidirectional characters ([`crate::text::sanitize`]).
 #[must_use]
 pub fn short(s: &str, max: usize) -> String {
-    let line = crate::text::one_line(s);
+    let line = crate::text::sanitize(&crate::text::one_line(s), 1);
     match crate::text::head_chars(&line, max.saturating_sub(1)) {
         (kept, true) => format!("{kept}…"),
         (kept, false) => kept.to_string(),
@@ -134,15 +135,24 @@ pub fn locations(name: &str, args: &Value, workspace: &Path) -> Vec<ToolCallLoca
     vec![ToolCallLocation { path, line }]
 }
 
-/// `text` cut to [`MAX_RESULT_CHARS`], saying how much was left out.
+/// `text` cut to [`MAX_RESULT_CHARS`], saying how much was left out, and
+/// cleaned of control and bidirectional characters (its whitespace kept).
 #[must_use]
 pub fn bounded(text: &str) -> String {
-    let (kept, cut) = crate::text::head_chars(text, MAX_RESULT_CHARS);
+    bounded_to(text, MAX_RESULT_CHARS)
+}
+
+/// `text` cut to `max` characters, saying how much was left out, and
+/// cleaned of control and bidirectional characters (its whitespace kept).
+#[must_use]
+pub fn bounded_to(text: &str, max: usize) -> String {
+    let (kept, cut) = crate::text::head_chars(text, max);
+    let kept = crate::text::sanitize_file_text(kept);
     if cut {
-        let left = text.chars().count() - MAX_RESULT_CHARS;
+        let left = text.chars().count() - max;
         format!("{kept}\n[… {left} more characters]")
     } else {
-        kept.to_string()
+        kept
     }
 }
 
@@ -174,6 +184,20 @@ struct Call {
     done: bool,
     /// When it was reported, for the newest-first lookup by name.
     order: u64,
+    /// The change it makes, shown first in its content
+    /// ([`super::diff`]).
+    diff: Vec<ToolCallContent>,
+    /// What its content shows after the change (its question, its
+    /// result): an update of the content sends both, since one replaces
+    /// the whole content.
+    tail: Vec<ToolCallContent>,
+    /// The files it works on.
+    locations: Vec<ToolCallLocation>,
+    /// A write's file and new content, while its question may ask for
+    /// the file's current content (up to [`super::diff::MAX_DIFF_BYTES`]).
+    write: Option<(PathBuf, String)>,
+    /// Its diff is the change the tool made: no preview replaces it.
+    made: bool,
 }
 
 /// The translation's state over one agent's stream.
@@ -215,12 +239,27 @@ impl Translator {
         status: ToolCallStatus,
     ) -> SessionUpdate {
         self.next += 1;
+        let diff: Vec<ToolCallContent> = match name {
+            "edit_file" => super::diff::of_edit(args, workspace).into_iter().collect(),
+            _ => Vec::new(),
+        };
+        let write = (name == "write_file")
+            .then(|| super::diff::write_target(args, workspace))
+            .flatten()
+            .filter(|(_, content)| content.len() <= super::diff::MAX_DIFF_BYTES)
+            .map(|(path, content)| (path, content.to_string()));
+        let located = locations(name, args, workspace);
         self.calls.insert(
             id.to_string(),
             Call {
                 name: name.to_string(),
                 done: false,
                 order: self.next,
+                diff: diff.clone(),
+                tail: Vec::new(),
+                locations: located.clone(),
+                write,
+                made: false,
             },
         );
         let raw = serde_json::to_string(args)
@@ -233,10 +272,75 @@ impl Translator {
             name: Some(name.to_string()),
             kind: Some(kind_of(name)),
             status: Some(status),
-            content: Vec::new(),
-            locations: locations(name, args, workspace),
+            content: diff,
+            locations: located,
             raw_input: raw,
         })
+    }
+
+    /// The files call `id` works on, as reported.
+    #[must_use]
+    pub fn locations_of(&self, id: &str) -> Vec<ToolCallLocation> {
+        self.calls
+            .get(id)
+            .map(|call| call.locations.clone())
+            .unwrap_or_default()
+    }
+
+    /// The file and new content of write call `id` (once: its question
+    /// reads the file's current content).
+    pub fn take_write(&mut self, id: &str) -> Option<(PathBuf, String)> {
+        self.calls.get_mut(id)?.write.take()
+    }
+
+    /// Call `id`'s whole content with `tail` after its change, which it
+    /// shows from now on (`tail` alone for a call never reported).
+    pub fn content(&mut self, id: &str, tail: Vec<ToolCallContent>) -> Vec<ToolCallContent> {
+        match self.calls.get_mut(id) {
+            Some(call) => {
+                call.tail = tail;
+                call.diff.iter().chain(&call.tail).cloned().collect()
+            }
+            None => tail,
+        }
+    }
+
+    /// Call `id`'s change is `diff` now (a write's preview, or the change
+    /// the tool reports it made), at `line` of `path` when known: the
+    /// update showing it, with what the content showed after it. `None`
+    /// for a call not reported (or forgotten), and for a preview (`made`
+    /// unset) once the tool's own change was shown.
+    pub fn set_diff(
+        &mut self,
+        id: &str,
+        diff: Vec<ToolCallContent>,
+        location: Option<ToolCallLocation>,
+        made: bool,
+    ) -> Option<SessionUpdate> {
+        let call = self.calls.get_mut(id)?;
+        // A preview that comes after the change the tool made is stale.
+        if call.made && !made {
+            return None;
+        }
+        call.made |= made;
+        call.diff = diff;
+        let content = call.diff.iter().chain(&call.tail).cloned().collect();
+        Some(SessionUpdate::ToolCallUpdate(ToolCallUpdate {
+            content: Some(content),
+            locations: location.map(|location| vec![location]),
+            ..ToolCallUpdate::of(id)
+        }))
+    }
+
+    /// Forget call `id` (a replayed call whose result was replayed).
+    pub fn forget(&mut self, id: &str) {
+        self.calls.remove(id);
+    }
+
+    /// The name of call `id`, while it is remembered.
+    #[must_use]
+    pub fn name_of(&self, id: &str) -> Option<&str> {
+        self.calls.get(id).map(|call| call.name.as_str())
     }
 
     fn finish(&mut self, id: &str, name: &str, workspace: &Path, out: &mut Vec<SessionUpdate>) {
@@ -309,9 +413,23 @@ impl Translator {
             AgentEvent::ToolCallRequested { id, name, args } if self.knows(id) => {
                 let args = args.as_value();
                 let locations = locations(name, args, workspace);
+                let edit = (name == "edit_file")
+                    .then(|| super::diff::of_edit(args, workspace))
+                    .flatten();
+                let content = match (edit, self.calls.get_mut(id.as_str())) {
+                    (Some(edit), Some(call)) => {
+                        call.diff = vec![edit];
+                        Some(call.diff.iter().chain(&call.tail).cloned().collect())
+                    }
+                    _ => None,
+                };
+                if let Some(call) = self.calls.get_mut(id.as_str()) {
+                    call.locations.clone_from(&locations);
+                }
                 out.push(SessionUpdate::ToolCallUpdate(ToolCallUpdate {
                     title: Some(title(name, args)),
                     kind: Some(kind_of(name)),
+                    content,
                     locations: (!locations.is_empty()).then_some(locations),
                     ..ToolCallUpdate::of(id.clone())
                 }));
@@ -351,9 +469,16 @@ impl Translator {
                 } else {
                     ToolCallStatus::Completed
                 };
-                let content =
-                    (!text.is_empty()).then(|| vec![ToolCallContent::text(bounded(&text))]);
-                out.push(status(id, final_status, content));
+                let tail: Vec<ToolCallContent> = (!text.is_empty())
+                    .then(|| ToolCallContent::text(bounded(&text)))
+                    .into_iter()
+                    .collect();
+                let content = self.content(id, tail);
+                out.push(status(
+                    id,
+                    final_status,
+                    (!content.is_empty()).then_some(content),
+                ));
             }
             AgentEvent::ToolExecutionTimedOut {
                 id,
@@ -361,14 +486,14 @@ impl Translator {
                 timeout_ms,
             } => {
                 self.finish(id, name, workspace, &mut out);
-                out.push(status(
+                let content = self.content(
                     id,
-                    ToolCallStatus::Failed,
-                    Some(vec![ToolCallContent::text(format!(
+                    vec![ToolCallContent::text(format!(
                         "timed out after {} s",
                         timeout_ms / 1000
-                    ))]),
-                ));
+                    ))],
+                );
+                out.push(status(id, ToolCallStatus::Failed, Some(content)));
             }
             _ => {}
         }
@@ -381,9 +506,10 @@ impl Translator {
     pub fn close(&mut self, id: &str, status: ToolCallStatus, text: &str) -> Option<SessionUpdate> {
         let call = self.calls.get_mut(id).filter(|call| !call.done)?;
         call.done = true;
+        let content = self.content(id, vec![ToolCallContent::text(text)]);
         Some(SessionUpdate::ToolCallUpdate(ToolCallUpdate {
             status: Some(status),
-            content: Some(vec![ToolCallContent::text(text)]),
+            content: Some(content),
             ..ToolCallUpdate::of(id)
         }))
     }
@@ -417,11 +543,8 @@ impl Translator {
         open.sort();
         open.into_iter()
             .map(|(_, id)| {
-                status(
-                    &id,
-                    ToolCallStatus::Failed,
-                    Some(vec![ToolCallContent::text(why)]),
-                )
+                let content = self.content(&id, vec![ToolCallContent::text(why)]);
+                status(&id, ToolCallStatus::Failed, Some(content))
             })
             .collect()
     }
@@ -642,6 +765,73 @@ mod tests {
             ws,
         );
         assert!(wire(&big[0]).get("rawInput").is_none());
+    }
+
+    /// An edit's call carries its change as a diff, which stays first in
+    /// its content when its result comes; the tool's own diff replaces it
+    /// with its line, keeping the result; a write's file and new content
+    /// are held for its question once.
+    #[test]
+    fn a_calls_change_stays_first_in_its_content() {
+        let mut t = Translator::default();
+        let ws = Path::new("/ws");
+        let requested = t.event(
+            &AgentEvent::ToolCallRequested {
+                id: "e1".into(),
+                name: "edit_file".into(),
+                args: args(json!({"path": "a.txt", "old_string": "a", "new_string": "b"})),
+            },
+            ws,
+        );
+        assert_eq!(wire(&requested[0])["content"][0]["type"], "diff");
+        let done = t.event(
+            &AgentEvent::ToolResultReceived {
+                id: "e1".into(),
+                name: "edit_file".into(),
+                content: vec![meerkat_core::ContentBlock::Text {
+                    text: "edited".into(),
+                }],
+                is_error: false,
+            },
+            ws,
+        );
+        let content = &wire(&done[0])["content"];
+        assert_eq!(content[0]["type"], "diff");
+        assert_eq!(content[1]["content"]["text"], "edited");
+        let replaced = t
+            .set_diff(
+                "e1",
+                vec![ToolCallContent::text("hunk")],
+                Some(ToolCallLocation {
+                    path: PathBuf::from("/ws/a.txt"),
+                    line: Some(3),
+                }),
+                true,
+            )
+            .unwrap();
+        let replaced = wire(&replaced);
+        assert_eq!(replaced["content"][0]["content"]["text"], "hunk");
+        assert_eq!(replaced["content"][1]["content"]["text"], "edited");
+        // A preview that comes after the tool's own change is stale.
+        assert!(
+            t.set_diff("e1", vec![ToolCallContent::text("preview")], None, false)
+                .is_none()
+        );
+        assert_eq!(replaced["locations"][0]["line"], 3);
+        assert!(t.set_diff("unknown", Vec::new(), None, true).is_none());
+        t.event(
+            &AgentEvent::ToolCallRequested {
+                id: "w1".into(),
+                name: "write_file".into(),
+                args: args(json!({"path": "b.txt", "content": "new"})),
+            },
+            ws,
+        );
+        assert_eq!(
+            t.take_write("w1"),
+            Some((PathBuf::from("/ws/b.txt"), "new".to_string()))
+        );
+        assert_eq!(t.take_write("w1"), None);
     }
 
     /// A call its question introduced is updated by its request, never

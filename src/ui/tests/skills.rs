@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::bootstrap::skills::CallableSkill;
+use crate::bootstrap::skills::call as skill_call;
 use crate::bootstrap::skills::mirror::Invocation;
 
 fn skill(name: &str, source: &str, user: bool) -> CallableSkill {

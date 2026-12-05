@@ -1,8 +1,11 @@
 //! The Agent Client Protocol (v1) messages this agent answers or sends,
 //! and nothing else: `initialize`, `authenticate` (refused),
-//! `session/new`, `session/prompt` with its content blocks, the
-//! `session/update` variants it emits, `session/request_permission` and its
-//! outcomes, `session/cancel` and `$/cancel_request`.
+//! `session/new`, `session/load`, `session/resume`, `session/list`,
+//! `session/set_mode`, `session/set_config_option` (select options only),
+//! `session/prompt` with its content blocks, the `session/update`
+//! variants it emits, `session/request_permission` and its outcomes,
+//! `session/cancel` and `$/cancel_request`. Everything here is in the v1
+//! stable schema (`meta.json`); nothing unstable is sent.
 //!
 //! Field names and spellings are the protocol's v1 documentation's
 //! (camelCase fields; snake_case tags), cross-checked against the
@@ -27,6 +30,11 @@ pub mod method {
     pub const INITIALIZE: &str = "initialize";
     pub const AUTHENTICATE: &str = "authenticate";
     pub const SESSION_NEW: &str = "session/new";
+    pub const SESSION_LOAD: &str = "session/load";
+    pub const SESSION_RESUME: &str = "session/resume";
+    pub const SESSION_LIST: &str = "session/list";
+    pub const SESSION_SET_MODE: &str = "session/set_mode";
+    pub const SESSION_SET_CONFIG_OPTION: &str = "session/set_config_option";
     pub const SESSION_PROMPT: &str = "session/prompt";
     pub const SESSION_CANCEL: &str = "session/cancel";
     pub const SESSION_UPDATE: &str = "session/update";
@@ -79,7 +87,23 @@ pub struct AgentCapabilities {
     pub prompt_capabilities: PromptCapabilities,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp_capabilities: Option<McpCapabilities>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_capabilities: Option<SessionCapabilities>,
 }
+
+/// The session methods offered beyond the baseline: each present (`{}`)
+/// is offered, each absent is not.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionCapabilities {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub list: Option<Offered>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume: Option<Offered>,
+}
+
+/// A capability's `{}`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Offered {}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -139,6 +163,137 @@ where
 #[serde(rename_all = "camelCase")]
 pub struct NewSessionResponse {
     pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modes: Option<SessionModeState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_options: Option<Vec<SessionConfigOption>>,
+}
+
+/// `session/load`'s and `session/resume`'s parameters.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoadSessionRequest {
+    pub session_id: String,
+    pub cwd: PathBuf,
+    /// The editor's MCP servers: ignored, as on `session/new`.
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub mcp_servers: Vec<Value>,
+    #[serde(
+        default,
+        deserialize_with = "null_as_default",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub additional_directories: Vec<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_prompt: Option<Value>,
+}
+
+/// `session/load`'s and `session/resume`'s result: the session's mode and
+/// options, as `session/new` answers them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoadSessionResponse {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modes: Option<SessionModeState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_options: Option<Vec<SessionConfigOption>>,
+}
+
+/// `session/list`'s parameters.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListSessionsRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+}
+
+/// `session/list`'s result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListSessionsResponse {
+    pub sessions: Vec<SessionInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+}
+
+/// One session `session/list` names.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionInfo {
+    pub session_id: String,
+    pub cwd: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+}
+
+/// The session's modes and the one in force.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionModeState {
+    pub current_mode_id: String,
+    pub available_modes: Vec<SessionMode>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionMode {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+/// `session/set_mode`'s parameters (its result is `{}`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetSessionModeRequest {
+    pub session_id: String,
+    pub mode_id: String,
+}
+
+/// A session configuration option: only `select` options are sent here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionConfigOption {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    /// Always `select`.
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub current_value: String,
+    pub options: Vec<SessionConfigSelectOption>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionConfigSelectOption {
+    pub value: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+/// `session/set_config_option`'s parameters: the value is a string for a
+/// `select` option (a boolean is refused: none is offered).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetSessionConfigOptionRequest {
+    pub session_id: String,
+    pub config_id: String,
+    pub value: Value,
+}
+
+/// `session/set_config_option`'s result: every option, as it is now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetSessionConfigOptionResponse {
+    pub config_options: Vec<SessionConfigOption>,
 }
 
 /// `session/prompt`'s parameters.
@@ -253,10 +408,84 @@ pub struct SessionNotification {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "sessionUpdate", rename_all = "snake_case")]
 pub enum SessionUpdate {
+    UserMessageChunk(ContentChunk),
     AgentMessageChunk(ContentChunk),
     AgentThoughtChunk(ContentChunk),
     ToolCall(ToolCall),
     ToolCallUpdate(ToolCallUpdate),
+    /// The whole plan, each time.
+    Plan(Plan),
+    AvailableCommandsUpdate(AvailableCommandsUpdate),
+    CurrentModeUpdate(CurrentModeUpdate),
+    ConfigOptionUpdate(ConfigOptionUpdate),
+    UsageUpdate(UsageUpdate),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Plan {
+    pub entries: Vec<PlanEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanEntry {
+    pub content: String,
+    pub priority: PlanEntryPriority,
+    pub status: PlanEntryStatus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanEntryPriority {
+    High,
+    Medium,
+    Low,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanEntryStatus {
+    Pending,
+    InProgress,
+    Completed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AvailableCommandsUpdate {
+    pub available_commands: Vec<AvailableCommand>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AvailableCommand {
+    pub name: String,
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<AvailableCommandInput>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AvailableCommandInput {
+    pub hint: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CurrentModeUpdate {
+    pub current_mode_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigOptionUpdate {
+    pub config_options: Vec<SessionConfigOption>,
+}
+
+/// The session's context: the tokens in it and the window's size (no
+/// cost is sent).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageUpdate {
+    pub used: u64,
+    pub size: u64,
 }
 
 /// A streamed piece of a message.
@@ -341,11 +570,22 @@ pub enum ToolCallStatus {
     Failed,
 }
 
-/// What a tool call produced (only plain content is sent here).
+/// What a tool call produced: plain content, or a file's change.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ToolCallContent {
-    Content { content: ContentBlock },
+    Content {
+        content: ContentBlock,
+    },
+    /// A change of the file at `path` (absolute): `old_text` absent for a
+    /// new file.
+    Diff {
+        path: PathBuf,
+        #[serde(rename = "oldText", default, skip_serializing_if = "Option::is_none")]
+        old_text: Option<String>,
+        #[serde(rename = "newText")]
+        new_text: String,
+    },
 }
 
 impl ToolCallContent {
@@ -556,6 +796,79 @@ mod tests {
         round_trips::<ToolCallLocation>(
             &json!({"path": "/home/user/project/src/main.py", "line": 42}),
         );
+    }
+
+    /// The phase 2 messages: the documentation's examples of session
+    /// setup, listing, modes, config options, plans, commands, usage and
+    /// diffs read and write back as they were.
+    #[test]
+    fn the_session_features_round_trip_the_documented_examples() {
+        round_trips::<AgentCapabilities>(&json!({
+            "loadSession": true,
+            "promptCapabilities": {"image": false, "audio": false, "embeddedContext": true},
+            "sessionCapabilities": {"list": {}, "resume": {}}
+        }));
+        round_trips::<LoadSessionRequest>(&json!({
+            "sessionId": "sess_789xyz", "cwd": "/home/user/project", "mcpServers": []
+        }));
+        round_trips::<ListSessionsRequest>(&json!({
+            "cwd": "/home/user/project", "cursor": "eyJwYWdlIjogMn0="
+        }));
+        round_trips::<ListSessionsResponse>(&json!({
+            "sessions": [
+                {"sessionId": "sess_abc123def456", "cwd": "/home/user/project",
+                 "title": "Implement session list API", "updatedAt": "2025-10-29T14:22:15Z"},
+                {"sessionId": "sess_uvw345rst678", "cwd": "/home/user/project",
+                 "updatedAt": "2025-10-27T15:30:00Z"}
+            ],
+            "nextCursor": "eyJwYWdlIjogM30="
+        }));
+        round_trips::<NewSessionResponse>(&json!({
+            "sessionId": "sess_abc123def456",
+            "modes": {
+                "currentModeId": "ask",
+                "availableModes": [
+                    {"id": "ask", "name": "Ask", "description": "Request permission before making any changes"},
+                    {"id": "code", "name": "Code"}
+                ]
+            },
+            "configOptions": [{
+                "id": "model", "name": "Model", "category": "model", "type": "select",
+                "currentValue": "model-1",
+                "options": [{"value": "model-1", "name": "Model 1", "description": "The fastest model"}]
+            }]
+        }));
+        round_trips::<SetSessionModeRequest>(&json!({"sessionId": "s", "modeId": "code"}));
+        round_trips::<SetSessionConfigOptionRequest>(
+            &json!({"sessionId": "s", "configId": "mode", "value": "code"}),
+        );
+        round_trips::<SessionUpdate>(&json!({
+            "sessionUpdate": "plan",
+            "entries": [{"content": "Analyze the existing codebase structure", "priority": "high", "status": "pending"}]
+        }));
+        round_trips::<SessionUpdate>(&json!({
+            "sessionUpdate": "available_commands_update",
+            "availableCommands": [
+                {"name": "web", "description": "Search the web for information", "input": {"hint": "query to search for"}},
+                {"name": "test", "description": "Run tests for the current project"}
+            ]
+        }));
+        round_trips::<SessionUpdate>(
+            &json!({"sessionUpdate": "current_mode_update", "currentModeId": "code"}),
+        );
+        round_trips::<SessionUpdate>(
+            &json!({"sessionUpdate": "usage_update", "used": 53000, "size": 200000}),
+        );
+        round_trips::<SessionUpdate>(&json!({
+            "sessionUpdate": "user_message_chunk",
+            "messageId": "msg_user_8f7a1",
+            "content": {"type": "text", "text": "What's the capital of France?"}
+        }));
+        round_trips::<ToolCallContent>(&json!({
+            "type": "diff", "path": "/home/user/project/src/config.json",
+            "oldText": "{\n  \"debug\": false\n}", "newText": "{\n  \"debug\": true\n}"
+        }));
+        round_trips::<ToolCallContent>(&json!({"type": "diff", "path": "/n.txt", "newText": "x"}));
     }
 
     #[test]

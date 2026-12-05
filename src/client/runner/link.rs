@@ -732,27 +732,7 @@ impl Runner {
         let theirs = list
             .endpoints
             .into_iter()
-            .filter_map(|info| {
-                let dialect = crate::endpoints::WireDialect::parse(&info.dialect)?;
-                let endpoint = if info.builtin {
-                    crate::endpoints::Endpoint::builtin(
-                        dialect,
-                        None,
-                        crate::endpoints::SecretString::default(),
-                    )
-                } else {
-                    crate::endpoints::Endpoint::configured(
-                        info.name,
-                        dialect,
-                        None,
-                        crate::endpoints::SecretString::default(),
-                        String::new(),
-                        info.priority,
-                        crate::endpoints::ApiStyle::default(),
-                    )
-                };
-                Some(endpoint.with_models(info.models))
-            })
+            .filter_map(crate::endpoints::Endpoint::from_daemon)
             .collect();
         let listed = self.config.endpoints.following(theirs);
         self.send(Msg::DaemonEndpoints(listed.names()));

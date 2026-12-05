@@ -1,5 +1,5 @@
 //! A `/name args` that is no built-in command: looked up among the skills
-//! a slash call can name when it is sent ([`super::skill_call`]), and the
+//! a slash call can name when it is sent ([`skill_call`]), and the
 //! `/` menu's skills arriving.
 //!
 //! The look-up asks the daemon (`rkat/skills`, read anew) rather than a
@@ -11,9 +11,9 @@
 use std::time::Instant;
 
 use super::keys::SkillIndex;
-use super::skill_call::{self, Resolved};
 use super::{App, Effect, NoticeLevel, commands};
 use crate::bootstrap::skills::CallableSkill;
+use crate::bootstrap::skills::call::{self as skill_call, Resolved};
 
 /// A skill call under way and what was sent meanwhile.
 #[derive(Debug, Default)]

@@ -373,6 +373,28 @@ impl Endpoint {
         }
     }
 
+    /// The daemon's endpoint `info` (`rkat/endpoints`) as a client holds
+    /// it: keyless, its allowed models the daemon's; `None` for a dialect
+    /// this build does not know.
+    #[must_use]
+    pub fn from_daemon(info: crate::daemon::protocol::EndpointInfo) -> Option<Self> {
+        let dialect = WireDialect::parse(&info.dialect)?;
+        let endpoint = if info.builtin {
+            Self::builtin(dialect, None, SecretString::default())
+        } else {
+            Self::configured(
+                info.name,
+                dialect,
+                None,
+                SecretString::default(),
+                String::new(),
+                info.priority,
+                ApiStyle::default(),
+            )
+        };
+        Some(endpoint.with_models(info.models))
+    }
+
     /// The endpoint with `endpoints.<name>.models` (`None`: unrestricted).
     #[must_use]
     pub fn with_models(mut self, models: Option<Vec<String>>) -> Self {

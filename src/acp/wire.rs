@@ -110,12 +110,20 @@ pub fn incoming(
 
 /// Write every line `lines` yields to `out` with its newline, flushed,
 /// until every sender is gone (or a write fails: the editor's end is
-/// closed).
+/// closed). However it ends, the backlog is closed then, so nothing waits
+/// for a writer that is gone.
 pub async fn writer(
     mut lines: mpsc::UnboundedReceiver<String>,
     mut out: impl tokio::io::AsyncWrite + Unpin,
     backlog: std::sync::Arc<super::rpc::Backlog>,
 ) {
+    struct Closing(std::sync::Arc<super::rpc::Backlog>);
+    impl Drop for Closing {
+        fn drop(&mut self) {
+            self.0.close();
+        }
+    }
+    let _closing = Closing(std::sync::Arc::clone(&backlog));
     while let Some(line) = lines.recv().await {
         let len = line.len();
         let mut bytes = line.into_bytes();

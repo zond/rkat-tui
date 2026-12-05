@@ -311,7 +311,7 @@ impl App {
         // again.
         let texts: Vec<String> = texts
             .into_iter()
-            .map(|text| super::skill_call::typed(&text).unwrap_or(text))
+            .map(|text| crate::bootstrap::skills::call::typed(&text).unwrap_or(text))
             .collect();
         let mut text = texts.join("\n");
         let current = self.input.text();
