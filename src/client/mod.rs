@@ -22,6 +22,8 @@
 //!   with `mob/append_system_context`);
 //!   `/trust` acts on the daemon's trust record (`rkat/trust`); `/compact now` asks the daemon's
 //!   engine (`mob/compact_member`).
+//! - [`runs`]: the runs a turn saw and when it is over, the one rule the
+//!   runner and `rkat-tui --acp` ([`crate::acp::turn`]) end a turn by.
 //! - [`helpers`]: the follower view of the agent's helpers, from the
 //!   mobs' own event streams.
 //! - [`sessions`]: `/new`, `/resume` (the daemon's `rkat/new`,
@@ -46,6 +48,7 @@ pub mod push;
 pub mod rehome;
 pub mod remote;
 pub mod runner;
+pub mod runs;
 pub mod sessions;
 pub mod transport;
 pub mod wire_remote;

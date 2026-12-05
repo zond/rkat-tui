@@ -740,7 +740,7 @@ impl Runner {
             RunStart::LeaveQuiet => {
                 if let Turn::Open(quiet) = std::mem::take(&mut self.turn) {
                     // The compaction's run, when it ran, ended in it.
-                    self.turns.finished_runs.extend(quiet.runs.ended);
+                    self.turns.finished_runs.extend(quiet.runs.into_ended());
                 }
             }
             RunStart::Quiet | RunStart::Join | RunStart::First | RunStart::Later => {}
@@ -862,9 +862,7 @@ impl Runner {
     /// The turn's run `run` (when named) ended as `end`.
     fn run_ended(&mut self, run: Option<&RunId>, end: Result<TurnSummary, TurnFailure>) {
         if let Some(turn) = self.turn.open_mut() {
-            if let Some(run) = run {
-                turn.runs.over(run);
-            }
+            turn.runs.ended(run);
             turn.record(end);
         }
     }
@@ -1051,13 +1049,12 @@ impl Runner {
         // The noted run's end, which may have fallen before this client's
         // stream opened (or before the render's last event) and so never
         // shows here: the idle notice after that run says it ended.
-        let mut late = false;
-        if let Some(run) = turn.runs.noted.take_if(|noted| Some(&*noted) == last_run) {
-            turn.runs.ended.insert(run);
-            late = turn.interrupt.is_some() && turn.result.is_none();
-        }
-        let over = turn.is_over(last_run);
+        let idle = turn.on_idle(last_run);
         let interrupted = turn.interrupt.is_some();
+        let (over, late) = (
+            idle.over,
+            idle.noted_ended && interrupted && turn.result.is_none(),
+        );
         if late {
             self.notice(
                 NoticeLevel::Info,
@@ -1106,7 +1103,7 @@ impl Runner {
         };
         // Not the runs still open: an unconfirmed turn's run shows again
         // when it reports.
-        self.turns.finished_runs = turn.runs.ended;
+        self.turns.finished_runs = turn.runs.into_ended();
         // A press right after an interrupted turn's end acts on nothing.
         self.turns.after_interrupt = turn
             .interrupt

@@ -1,16 +1,23 @@
-//! One `session/prompt`'s turn as the daemon reports it: the runs it saw
-//! start and end, and when it is over. Pure state, no I/O.
+//! One `session/prompt`'s answer as the daemon reports its turn. Pure
+//! state, no I/O.
 //!
-//! A turn is over on positive evidence only, as the TUI's: the daemon said
-//! the agent is idle (`rkat/idle`) after a run this turn saw end, and no run
-//! it saw start is still open. An idle notice of a run before the turn ends
-//! nothing. Its stop reason is the last run's end: the run's last model
-//! response (`max_tokens`, `refusal`), the engine's turn limit
-//! (`max_turn_requests`), a cancellation, or a failure (an error answer).
+//! The runs the turn saw and when it is over are the rule the TUI ends its
+//! turns by ([`crate::client::runs`]): the daemon said the agent is idle
+//! (`rkat/idle`) after a run this turn saw end, and no run it saw start is
+//! still open. What is the protocol's stays here: the stop reason, from the
+//! last run's end (the run's last model response, `max_tokens` or
+//! `refusal`; the engine's turn limit, `max_turn_requests`; a
+//! cancellation; or a failure, an error answer); the answer after a grace
+//! when the agent is idle but the turn's end was not seen (an editor waits
+//! for an answer, where the TUI waits for the daemon's next notice); and
+//! the runs an answered turn left open ([`Stale`]: the TUI shows their late
+//! events as a turn of their own, an editor must not take them for its
+//! next prompt's).
 
 use std::collections::HashSet;
 
 use super::schema::StopReason;
+use crate::client::runs::Runs;
 use meerkat_core::{AgentErrorClass, RunId};
 
 /// How a run ended.
@@ -25,22 +32,12 @@ pub enum RunEnd {
     },
 }
 
-/// The runs of one turn.
-///
-/// A run's events name it (`identity.run_id`); the engine leaves the id
-/// out only for an agent not run by its runtime (`live_run_identity` takes
-/// `runtime_started_run_id`), which the daemon's agents never are. Such a
-/// run is still counted (`anonymous`), so it can never strand the turn.
+/// What one prompt's answer is made of: the runs its turn saw (the shared
+/// [`Runs`]) and how the last of them ended.
 #[derive(Debug, Default)]
-pub struct Runs {
-    open: HashSet<RunId>,
-    ended: HashSet<RunId>,
-    /// Runs without an id that started and have not ended.
-    anonymous: usize,
-    /// Runs without an id that ended.
-    anonymous_ended: usize,
-    /// The run started last.
-    current: Option<RunId>,
+pub struct Answer {
+    /// The runs the turn saw.
+    pub runs: Runs,
     /// How the last run that ended ended.
     last_end: Option<RunEnd>,
     /// The stop reason of the current run's last model response.
@@ -54,21 +51,15 @@ pub enum OnIdle {
     Settle(Result<StopReason, String>),
     /// The agent is idle but the turn's end was not seen here: wait a
     /// moment for its end event (it may come after the notice), then
-    /// [`Runs::after_grace`].
+    /// [`Answer::after_grace`].
     Grace,
 }
 
-impl Runs {
+impl Answer {
     /// A run started (`None`: one without an id, counted all the same).
     pub fn started(&mut self, run: Option<&RunId>) {
         self.llm_stop = None;
-        match run {
-            Some(run) => {
-                self.open.insert(run.clone());
-                self.current = Some(run.clone());
-            }
-            None => self.anonymous += 1,
-        }
+        self.runs.started(run);
     }
 
     /// A model response of the current run stopped for `stop`.
@@ -79,72 +70,19 @@ impl Runs {
     /// A run ended. A completed run's end takes the stop reason of its last
     /// model response.
     pub fn ended(&mut self, run: Option<&RunId>, end: RunEnd) {
-        match run {
-            Some(run) => {
-                self.open.remove(run);
-                self.ended.insert(run.clone());
-            }
-            None => {
-                self.anonymous = self.anonymous.saturating_sub(1);
-                self.anonymous_ended += 1;
-            }
-        }
+        self.runs.ended(run);
         self.last_end = Some(match end {
             RunEnd::Completed(None) => RunEnd::Completed(self.llm_stop.take()),
             other => other,
         });
     }
 
-    /// The run to interrupt: the one started last, while it is open.
-    #[must_use]
-    pub fn current_open(&self) -> Option<&RunId> {
-        self.current.as_ref().filter(|run| self.open.contains(*run))
-    }
-
-    /// Whether any run of the turn was seen start.
-    #[must_use]
-    pub fn any_seen(&self) -> bool {
-        !self.open.is_empty()
-            || !self.ended.is_empty()
-            || self.anonymous > 0
-            || self.anonymous_ended > 0
-    }
-
-    /// Whether a run of the turn was seen end.
-    #[must_use]
-    pub fn any_ended(&self) -> bool {
-        !self.ended.is_empty() || self.anonymous_ended > 0
-    }
-
-    /// Whether no run of the turn is open.
-    #[must_use]
-    pub fn none_open(&self) -> bool {
-        self.open.is_empty() && self.anonymous == 0
-    }
-
-    /// The runs still open (left stale when the turn is answered anyway).
-    #[must_use]
-    pub fn still_open(&self) -> (Vec<RunId>, usize) {
-        (self.open.iter().cloned().collect(), self.anonymous)
-    }
-
-    /// Whether the turn is over given the daemon's idle notice naming
-    /// `last_run`: no run of it open, and `last_run` one it saw end (or,
-    /// without a name, an unnamed run of it ended).
-    #[must_use]
-    pub fn settled(&self, last_run: Option<&RunId>) -> bool {
-        self.none_open()
-            && match last_run {
-                Some(run) => self.ended.contains(run),
-                None => self.anonymous_ended > 0,
-            }
-    }
-
     /// The daemon said the agent is idle after `last_run`, with the turn's
-    /// prompt admitted (so nothing of it is still pending there).
-    #[must_use]
-    pub fn on_idle(&self, last_run: Option<&RunId>, cancelled: bool) -> OnIdle {
-        if self.settled(last_run) {
+    /// prompt admitted (so nothing of it is still pending there): settled
+    /// when the shared rule says the turn is over ([`Runs::idle`]), else a
+    /// grace for its end event.
+    pub fn on_idle(&mut self, last_run: Option<&RunId>, cancelled: bool) -> OnIdle {
+        if self.runs.idle(last_run).over {
             OnIdle::Settle(self.outcome(cancelled))
         } else {
             OnIdle::Grace
@@ -161,7 +99,7 @@ impl Runs {
     ///
     /// Why the turn is answered without its end.
     pub fn after_grace(&self, cancelled: bool) -> Result<StopReason, String> {
-        if self.any_ended() && self.none_open() {
+        if self.runs.any_ended() && self.runs.none_open() {
             return self.outcome(cancelled);
         }
         if cancelled {
@@ -212,6 +150,11 @@ pub fn stop_reason(stop: meerkat_core::StopReason) -> StopReason {
 /// later prompt: a session runs one run at a time, so while one of them is
 /// open every event is its, and its end is its own; a new run's start
 /// means they are over.
+///
+/// ACP's own: the TUI keeps no such set. It follows every run of its
+/// agent, so an unconfirmed run's late events show as a turn of their own
+/// there; here no turn opens without a prompt, and the next prompt must not
+/// take them for its own.
 #[derive(Debug, Default)]
 pub struct Stale {
     open: HashSet<RunId>,
@@ -266,32 +209,33 @@ impl Stale {
 mod tests {
     use super::*;
 
-    /// The turn is over when the idle notice names a run it saw end and
-    /// none is open; a stale notice, or one while a run is open, is not.
+    /// When the turn is over is the shared rule's
+    /// (`crate::client::runs::tests::a_turn_settles_on_the_idle_after_its_own_run`):
+    /// the answer settles on it, its events recorded through [`Answer`].
     #[test]
-    fn a_turn_settles_on_the_idle_after_its_own_run() {
-        let mut runs = Runs::default();
+    fn an_answer_settles_on_the_idle_after_its_own_run() {
+        let mut runs = Answer::default();
         let before = RunId::new();
-        let first = RunId::new();
-        let second = RunId::new();
-        assert!(!runs.settled(Some(&before)), "a run before the turn");
-        assert!(!runs.settled(None));
+        let (first, second) = (RunId::new(), RunId::new());
+        assert_eq!(runs.on_idle(Some(&before), false), OnIdle::Grace);
         runs.started(Some(&first));
-        assert_eq!(runs.current_open(), Some(&first));
+        assert_eq!(runs.runs.current_open(), Some(&first));
         runs.ended(Some(&first), RunEnd::Completed(None));
-        assert_eq!(runs.current_open(), None);
+        assert_eq!(runs.runs.current_open(), None);
         runs.started(Some(&second));
-        assert!(!runs.settled(Some(&first)), "a follow-up run is open");
+        assert_eq!(runs.on_idle(Some(&first), false), OnIdle::Grace);
         runs.ended(Some(&second), RunEnd::Completed(None));
-        assert!(runs.settled(Some(&second)));
-        assert!(runs.any_seen() && runs.none_open());
+        assert_eq!(
+            runs.on_idle(Some(&second), false),
+            OnIdle::Settle(Ok(StopReason::EndTurn))
+        );
     }
 
     #[test]
     fn the_stop_reason_is_the_last_run_s_end() {
         let run = RunId::new();
         let end = |end: RunEnd, llm: Option<meerkat_core::StopReason>| {
-            let mut runs = Runs::default();
+            let mut runs = Answer::default();
             runs.started(Some(&run));
             if let Some(stop) = llm {
                 runs.llm_stopped(stop);
@@ -331,19 +275,20 @@ mod tests {
             end(failed(AgentErrorClass::Llm), None).outcome(false),
             Err("boom".to_string())
         );
-        assert_eq!(Runs::default().outcome(false), Ok(StopReason::EndTurn));
+        assert_eq!(Answer::default().outcome(false), Ok(StopReason::EndTurn));
     }
 
     /// A run without an id is counted: it holds the turn open while it
     /// runs and settles it when it ends.
     #[test]
     fn a_run_without_an_id_does_not_strand_the_turn() {
-        let mut runs = Runs::default();
+        let mut runs = Answer::default();
         runs.started(None);
-        assert!(!runs.none_open());
-        assert!(!runs.settled(None));
+        assert!(!runs.runs.none_open());
+        assert!(!runs.runs.settled(None));
+        assert_eq!(runs.on_idle(None, false), OnIdle::Grace);
         runs.ended(None, RunEnd::Completed(None));
-        assert!(runs.none_open() && runs.settled(None));
+        assert!(runs.runs.none_open() && runs.runs.settled(None));
         assert_eq!(
             runs.on_idle(None, false),
             OnIdle::Settle(Ok(StopReason::EndTurn))
@@ -356,7 +301,7 @@ mod tests {
     #[test]
     fn an_idle_agent_without_the_turns_end_seen_settles_honestly() {
         let run = RunId::new();
-        let mut runs = Runs::default();
+        let mut runs = Answer::default();
         assert_eq!(runs.on_idle(Some(&run), false), OnIdle::Grace);
         let unseen = runs.after_grace(false).unwrap_err();
         assert!(unseen.contains("was not seen"), "{unseen}");

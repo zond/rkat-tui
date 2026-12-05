@@ -2401,6 +2401,64 @@ mod tests {
         assert_eq!(turn_ends(&drain(&mut rx)), 1);
     }
 
+    /// A run whose events name no run (the engine leaves the id out only
+    /// for an agent its runtime does not run) is counted as `--acp` counts
+    /// it (`crate::client::runs`): open, it holds the turn past a notice
+    /// naming a run the turn saw end; ended, a notice naming no run (the
+    /// daemon names only runs with an id) ends the turn, and one naming a
+    /// run before the turn does not. Before the rule was shared the TUI
+    /// ignored such a run and never ended a turn on a notice naming no run.
+    #[tokio::test]
+    async fn a_run_without_an_id_holds_and_then_ends_the_turn() {
+        use meerkat_core::types::TranscriptMessageIdentity;
+        let dir = tempfile::tempdir().unwrap();
+        let (mut runner, mut rx) = runner(dir.path());
+        let mut feed = Feed {
+            session: SessionId::new(),
+            seq: 0,
+        };
+        let anonymous = |envelope: EventEnvelope<AgentEvent>| {
+            let mut envelope = envelope;
+            match &mut envelope.payload {
+                AgentEvent::RunStarted { identity, .. }
+                | AgentEvent::RunCompleted { identity, .. } => {
+                    *identity = TranscriptMessageIdentity::default();
+                }
+                _ => {}
+            }
+            envelope
+        };
+        let nameless = |feed: &Feed| protocol::IdleNote {
+            last_run: None,
+            ..feed.idle(&RunId::new(), 0)
+        };
+        // Open, it holds the turn past a notice of a run the turn saw end.
+        let named = RunId::new();
+        runner.turn = prompted(0);
+        runner.on_event(feed.started(&named), None);
+        runner.on_event(feed.completed(&named), None);
+        runner.on_event(anonymous(feed.started(&RunId::new())), None);
+        runner.idle_reported(feed.idle(&named, 0));
+        assert!(runner.turn.is_open(), "the unnamed run is open");
+        runner.on_event(anonymous(feed.completed(&RunId::new())), None);
+        assert!(!runner.turn.is_open(), "its end, the notice kept");
+        assert_eq!(turn_ends(&drain(&mut rx)), 1);
+
+        // The turn's only run unnamed: a notice of an earlier run ends
+        // nothing, one naming no run ends it.
+        runner.turn = prompted(0);
+        runner.on_event(anonymous(feed.started(&RunId::new())), None);
+        runner.idle_reported(nameless(&feed));
+        assert!(runner.turn.is_open(), "the unnamed run is open");
+        runner.idle_reported(feed.idle(&RunId::new(), 0));
+        runner.on_event(anonymous(feed.completed(&RunId::new())), None);
+        assert!(runner.turn.is_open(), "a notice of a run before the turn");
+        assert_eq!(turn_ends(&drain(&mut rx)), 0);
+        runner.idle_reported(nameless(&feed));
+        assert!(!runner.turn.is_open());
+        assert_eq!(turn_ends(&drain(&mut rx)), 1);
+    }
+
     /// A run that is not the compaction's (a helper's note or peer message
     /// queued behind the compaction, or ahead of it) ends `/compact`'s quiet
     /// turn: it opens the UI's turn (`RemoteTurn`, so typed messages are
@@ -2499,14 +2557,14 @@ mod tests {
         runner.idle_reported(feed.idle(&earlier, 0));
         runner.run_noted(run.clone());
         assert!(runner.turn.is_open());
-        assert_eq!(open(&runner).runs.current.as_ref(), Some(&run));
+        assert_eq!(open(&runner).runs.current(), Some(&run));
         assert_eq!(remote_turns(&drain(&mut rx)), vec![None]);
         runner.settle_turn();
         assert!(runner.turn.is_open(), "the stale notice ends nothing");
         runner.on_event(feed.resumed(&run), None);
         runner.run_noted(run.clone());
-        assert_eq!(open(&runner).runs.noted, None, "the stream shows it now");
-        assert!(open(&runner).runs.open.contains(&run));
+        assert_eq!(open(&runner).runs.noted(), None, "the stream shows it now");
+        assert!(open(&runner).runs.is_open(&run));
         assert!(remote_turns(&drain(&mut rx)).is_empty(), "one turn");
         runner.on_event(feed.completed(&run), None);
         runner.idle_reported(feed.idle(&run, 0));
@@ -2545,9 +2603,9 @@ mod tests {
         let (noted, next) = (RunId::new(), RunId::new());
         runner.run_noted(noted.clone());
         runner.on_event(feed.started(&next), None);
-        assert_eq!(open(&runner).runs.current.as_ref(), Some(&next));
-        assert_eq!(open(&runner).runs.noted, None);
-        assert!(open(&runner).runs.ended.contains(&noted));
+        assert_eq!(open(&runner).runs.current(), Some(&next));
+        assert_eq!(open(&runner).runs.noted(), None);
+        assert!(open(&runner).runs.has_ended(&noted));
         assert_eq!(
             remote_turns(&drain(&mut rx)),
             vec![None, Some("x".to_string())],
@@ -2604,10 +2662,10 @@ mod tests {
         runner.turn = prompted(1);
         let run = RunId::new();
         runner.run_noted(run.clone());
-        assert_eq!(open(&runner).runs.current.as_ref(), Some(&run));
+        assert_eq!(open(&runner).runs.current(), Some(&run));
         runner.on_event(feed.started(&run), None);
-        assert!(open(&runner).runs.open.contains(&run));
-        assert_eq!(open(&runner).runs.noted, None);
+        assert!(open(&runner).runs.is_open(&run));
+        assert_eq!(open(&runner).runs.noted(), None);
         assert!(remote_turns(&drain(&mut rx)).is_empty());
     }
 
@@ -3020,10 +3078,10 @@ mod tests {
         let now = Instant::now();
         runner.turn = Turn::open(Kind::Joined);
         open_mut(&mut runner).interrupt = Some(interrupt_at(now, 1, Some(first.clone())));
-        open_mut(&mut runner).runs.seen(&first);
-        open_mut(&mut runner).runs.over(&first);
+        open_mut(&mut runner).runs.started(Some(&first));
+        open_mut(&mut runner).runs.ended(Some(&first));
         // A follow-up run (another client's message) is open now.
-        open_mut(&mut runner).runs.seen(&later);
+        open_mut(&mut runner).runs.started(Some(&later));
         for _ in 0..3 {
             runner.interrupt();
         }
@@ -3043,7 +3101,7 @@ mod tests {
 
         // After the turn's end, a press right away acts on nothing either,
         // and says nothing again.
-        open_mut(&mut runner).runs.over(&later);
+        open_mut(&mut runner).runs.ended(Some(&later));
         runner.finish_turn();
         runner.interrupt();
         assert!(interrupts_sent(&mut requests).await.is_empty());
@@ -3065,7 +3123,7 @@ mod tests {
         runner.conn = up(link);
         let run = RunId::new();
         runner.turn = Turn::open(Kind::Joined);
-        open_mut(&mut runner).runs.seen(&run);
+        open_mut(&mut runner).runs.started(Some(&run));
         runner.steering.steers.sending(PendingId(1));
         let input = InputId::new();
         runner.steering.steers.admitted(PendingId(1), input.clone());
@@ -3085,7 +3143,7 @@ mod tests {
         let interrupt = open_mut(&mut runner).interrupt.as_mut().unwrap();
         interrupt.first = past;
         interrupt.last_press = past;
-        open_mut(&mut runner).runs.current = Some(RunId::new());
+        open_mut(&mut runner).runs.note(RunId::new());
         runner.interrupt();
         let forced = interrupts_sent(&mut requests).await;
         assert_eq!(forced.len(), 1, "{forced:?}");
@@ -3374,8 +3432,8 @@ mod tests {
         });
         turn.unanswered_interrupts = vec![4];
         turn.result = Some(Err(TurnFailure::Interrupted));
-        turn.runs.seen(&run);
-        turn.runs.over(&run);
+        turn.runs.started(Some(&run));
+        turn.runs.ended(Some(&run));
         let (unread, read) = (InputId::new(), InputId::new());
         runner.steering.steers.sending(PendingId(1));
         runner.steering.steers.admitted(PendingId(1), read.clone());

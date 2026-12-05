@@ -27,7 +27,8 @@
 //!
 //! Every open turn ends the same way (the runner's `settle_turn`, on the
 //! idle notice after a run it saw end with nothing open or on its way:
-//! [`Open::is_over`]), or at once when the prompt's send failed, the
+//! [`Open::on_idle`], over the rule `rkat-tui --acp` shares,
+//! [`crate::client::runs`]), or at once when the prompt's send failed, the
 //! interrupt went unconfirmed, the link was lost or the agent switched.
 //!
 //! A combination no transition makes cannot be held: a quiet turn that took
@@ -36,12 +37,12 @@
 //! from another client, a deadline or a force with no interrupt, an
 //! interrupt with no first press.
 
-use std::collections::HashSet;
 use std::time::Duration;
 
 use meerkat_core::lifecycle::RunId;
 use tokio::time::Instant;
 
+use crate::client::runs::{Idle, Runs};
 use crate::daemon::protocol::InterruptTarget;
 use crate::ui::{TurnFailure, TurnSummary};
 
@@ -120,24 +121,6 @@ pub(in crate::client::runner) enum RunStart {
     /// A later run of the turn: it may carry steers of this client that
     /// missed the boundary, or what others sent.
     Later,
-}
-
-/// The runs a turn saw.
-#[derive(Debug, Default)]
-pub(in crate::client::runner) struct Runs {
-    /// Started and not ended.
-    pub(in crate::client::runner) open: HashSet<RunId>,
-    /// The run to stop.
-    pub(in crate::client::runner) current: Option<RunId>,
-    /// The run the daemon says is open ([`crate::daemon::protocol::RUNNING`])
-    /// whose start and end this client has not seen: it started before
-    /// this client's stream opened. A live start of it moves it to
-    /// `open`; the daemon's idle notice naming it is its end, which may
-    /// have fallen before the stream too.
-    pub(in crate::client::runner) noted: Option<RunId>,
-    /// The runs that ended in it: the daemon's idle notice names the run
-    /// it follows ([`crate::daemon::protocol::IdleNote::last_run`]).
-    pub(in crate::client::runner) ended: HashSet<RunId>,
 }
 
 /// The user's interrupt of the turn, from its first press.
@@ -282,8 +265,7 @@ impl Turn {
 
     /// The open turn saw `run` start or end.
     pub(in crate::client::runner) fn knows(&self, run: &RunId) -> bool {
-        self.open_ref()
-            .is_some_and(|open| open.runs.ended.contains(run) || open.runs.open.contains(run))
+        self.open_ref().is_some_and(|open| open.runs.knows(run))
     }
 
     /// Record how the open turn's run ended (nothing with no turn open).
@@ -337,8 +319,8 @@ impl Open {
         self.result = Some(crate::ui::merge_turn_end(self.result.take(), end));
     }
 
-    /// A run of the turn started or resumed (`run`, when named): the
-    /// prompt's turn has its first run when this one is the prompt's
+    /// A run of the turn started or resumed (`run`; one without an id is
+    /// counted all the same, [`Runs`]): the prompt's turn has its first run when this one is the prompt's
     /// (`own`), the noted turn is joined, and the run is the one to stop.
     pub(in crate::client::runner) fn run_seen(&mut self, run: Option<&RunId>, own: bool) {
         match &mut self.kind {
@@ -346,9 +328,7 @@ impl Open {
             kind @ Kind::Noted => *kind = Kind::Joined,
             Kind::Compaction { .. } | Kind::Joined => {}
         }
-        if let Some(run) = run {
-            self.runs.seen(run);
-        }
+        self.runs.started(run);
     }
 
     /// A steer of this client joined the turn.
@@ -358,15 +338,17 @@ impl Open {
         }
     }
 
-    /// Whether the turn is over, the agent idle after `last_run`: no run
-    /// of it open or noted, no interrupt call of it unanswered, and
-    /// `last_run` one it saw end (a stale notice, of a run before this
-    /// turn, ends nothing). The runner adds the steers on their way.
-    pub(in crate::client::runner) fn is_over(&self, last_run: Option<&RunId>) -> bool {
-        self.runs.open.is_empty()
-            && self.runs.noted.is_none()
-            && self.unanswered_interrupts.is_empty()
-            && last_run.is_some_and(|run| self.runs.ended.contains(run))
+    /// The agent is idle after `last_run`: whether the turn is over is
+    /// the shared rule ([`Runs::idle`], which takes a notice naming the
+    /// noted run as its end) and, the TUI's own, no interrupt call of it
+    /// unanswered (its answer returns the messages). The runner adds the
+    /// steers on their way.
+    pub(in crate::client::runner) fn on_idle(&mut self, last_run: Option<&RunId>) -> Idle {
+        let idle = self.runs.idle(last_run);
+        Idle {
+            over: idle.over && self.unanswered_interrupts.is_empty(),
+            ..idle
+        }
     }
 
     /// A new interrupt, numbered `epoch`, pressed `now`: for the run the
@@ -378,10 +360,7 @@ impl Open {
         now: Instant,
         give_up_at: Instant,
     ) -> InterruptTarget {
-        let run =
-            self.runs.current.clone().filter(|run| {
-                self.runs.open.contains(run) || self.runs.noted.as_ref() == Some(run)
-            });
+        let run = self.runs.current_open().cloned();
         let interrupt = Interrupt {
             epoch,
             first: now,
@@ -478,48 +457,11 @@ impl Open {
     }
 }
 
-impl Runs {
-    /// The run `run` started (or was resumed), as the stream shows it: the
-    /// run to stop. Another run noted before it has ended unseen (an
-    /// agent runs one run at a time).
-    pub(in crate::client::runner) fn seen(&mut self, run: &RunId) {
-        if let Some(noted) = self.noted.take()
-            && noted != *run
-        {
-            self.ended.insert(noted);
-        }
-        self.open.insert(run.clone());
-        self.current = Some(run.clone());
-    }
-
-    /// The daemon noted `run` as open: the run to stop. A run noted before
-    /// it has ended.
-    pub(in crate::client::runner) fn note(&mut self, run: RunId) {
-        if let Some(earlier) = self.noted.replace(run.clone())
-            && earlier != run
-        {
-            self.ended.insert(earlier);
-        }
-        self.current = Some(run);
-    }
-
-    /// The run `run` ended.
-    pub(in crate::client::runner) fn over(&mut self, run: &RunId) {
-        if self.noted.as_ref() == Some(run) {
-            self.noted = None;
-        }
-        self.open.remove(run);
-        self.ended.insert(run.clone());
-    }
-}
-
 impl Interrupt {
     /// Whether the run it is for has not ended (as far as the turn saw; a
     /// run the daemon has not named yet counts as open).
     pub(in crate::client::runner) fn run_open(&self, runs: &Runs) -> bool {
-        self.run
-            .as_ref()
-            .is_none_or(|run| !runs.ended.contains(run))
+        self.run.as_ref().is_none_or(|run| !runs.has_ended(run))
     }
 
     /// Its run, as `rkat/interrupt` names it.
@@ -618,7 +560,7 @@ mod tests {
         let Turn::Open(mut turn) = Turn::open(Kind::Joined) else {
             panic!("open");
         };
-        turn.runs.seen(&run);
+        turn.runs.started(Some(&run));
         assert_eq!(turn.press(start, repeat, grace), Press::New);
         turn.begin_interrupt(1, start, start + grace);
         let at = |ms| start + Duration::from_millis(ms);
@@ -628,7 +570,7 @@ mod tests {
         );
         assert_eq!(turn.press(at(2100), repeat, grace), Press::Force);
         assert_eq!(turn.press(at(2200), repeat, grace), Press::Forced);
-        turn.runs.over(&run);
+        turn.runs.ended(Some(&run));
         assert_eq!(
             turn.press(at(2300), repeat, grace),
             Press::Stopped { say: true }

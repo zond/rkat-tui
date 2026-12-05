@@ -44,7 +44,7 @@ use super::schema::{
     UsageUpdate, method as acp,
 };
 use super::translate::Translator;
-use super::turn::{OnIdle, RunEnd, Runs, Stale};
+use super::turn::{Answer, OnIdle, RunEnd, Stale};
 use crate::approval::escalation::RecordedPrompt;
 use crate::approval::mode::PermissionMode;
 use crate::client::approvals::{Approvals, Change, decision_params};
@@ -261,7 +261,8 @@ struct Turn {
     resend: Option<String>,
     /// It was sent again once already.
     resent: bool,
-    runs: Runs,
+    /// The runs its turn saw and how the last ended.
+    answer: Answer,
     /// `session/cancel` came: when the interrupt gives up waiting next,
     /// and whether it was made hard already.
     cancel: Option<(Instant, bool)>,
@@ -897,7 +898,7 @@ impl Session {
             sending: true,
             resend: None,
             resent: false,
-            runs: Runs::default(),
+            answer: Answer::default(),
             cancel: None,
             input_settled: false,
             grace: None,
@@ -1071,7 +1072,7 @@ impl Session {
         let Some(turn) = self.turn.as_ref() else {
             return;
         };
-        let target = match turn.runs.current_open() {
+        let target = match turn.answer.runs.current_open() {
             Some(run) => protocol::InterruptTarget::Run {
                 run_id: run.clone(),
             },
@@ -1118,7 +1119,8 @@ impl Session {
                 // Nothing of the turn runs and its prompt cannot run later:
                 // taken back before a run took it, or the run that took it
                 // is over.
-                if turn.runs.none_open() && (returned || (nothing_runs && turn.runs.any_ended())) {
+                let runs = &turn.answer.runs;
+                if runs.none_open() && (returned || (nothing_runs && runs.any_ended())) {
                     self.finish(Ok(StopReason::Cancelled));
                 } else if let protocol::RunInterrupt::Failed { why } = answer.run {
                     eprintln!("rkat-tui: the interrupt did not stop the run: {why}");
@@ -1135,7 +1137,7 @@ impl Session {
         };
         if turn.grace.is_some_and(|at| at <= now) {
             turn.grace = None;
-            let outcome = turn.runs.after_grace(turn.cancel.is_some());
+            let outcome = turn.answer.after_grace(turn.cancel.is_some());
             self.finish(outcome.map_err(RpcError::internal));
             return;
         }
@@ -1152,7 +1154,7 @@ impl Session {
                 // `cancelled` only when the prompt can no longer run unseen:
                 // its input was taken back or read, or a run of it was seen.
                 // Otherwise the daemon's idle notice ends the turn.
-                if turn.input_settled || turn.runs.any_seen() {
+                if turn.input_settled || turn.answer.runs.any_seen() {
                     eprintln!(
                         "rkat-tui: the cancelled run has not confirmed its end; the prompt is answered cancelled (the run may still report in the daemon)"
                     );
@@ -1326,7 +1328,7 @@ impl Session {
             return;
         }
         match turn
-            .runs
+            .answer
             .on_idle(note.last_run.as_ref(), turn.cancel.is_some())
         {
             OnIdle::Settle(outcome) => self.finish(outcome.map_err(RpcError::internal)),
@@ -1358,10 +1360,12 @@ impl Session {
             return;
         };
         match event {
-            AgentEvent::RunStarted { identity, .. } => turn.runs.started(identity.run_id.as_ref()),
-            AgentEvent::TurnCompleted { stop_reason, .. } => turn.runs.llm_stopped(*stop_reason),
+            AgentEvent::RunStarted { identity, .. } => {
+                turn.answer.started(identity.run_id.as_ref());
+            }
+            AgentEvent::TurnCompleted { stop_reason, .. } => turn.answer.llm_stopped(*stop_reason),
             AgentEvent::RunCompleted { identity, .. } => {
-                turn.runs
+                turn.answer
                     .ended(identity.run_id.as_ref(), RunEnd::Completed(None));
             }
             AgentEvent::RunFailed {
@@ -1369,7 +1373,7 @@ impl Session {
                 error_report,
                 ..
             } => {
-                turn.runs.ended(
+                turn.answer.ended(
                     identity.run_id.as_ref(),
                     RunEnd::Failed {
                         class: error_report.class,
@@ -1385,10 +1389,10 @@ impl Session {
         // A run's end that came after the idle notice settles the turn.
         if let Some(turn) = self.turn.as_ref()
             && turn.grace.is_some()
-            && turn.runs.none_open()
-            && turn.runs.any_ended()
+            && turn.answer.runs.none_open()
+            && turn.answer.runs.any_ended()
         {
-            let outcome = turn.runs.outcome(turn.cancel.is_some());
+            let outcome = turn.answer.outcome(turn.cancel.is_some());
             self.finish(outcome.map_err(RpcError::internal));
         }
     }
@@ -1411,7 +1415,7 @@ impl Session {
             self.update(update);
         }
         self.translator.reset();
-        self.stale.left_by(&turn.runs);
+        self.stale.left_by(&turn.answer.runs);
         self.peer.respond_with(
             &turn.id,
             outcome.map(|stop_reason| PromptResponse { stop_reason }),

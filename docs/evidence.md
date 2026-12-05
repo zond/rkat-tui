@@ -6958,3 +6958,51 @@ Owner's reading (same day, after the commit):
   as titles and results are (`translate::clean_value`,
   `deltas_and_raw_input_are_cleaned`); an empty context line a diff
   writer left without its space reads as one (ours writes ` `).
+
+## When a turn is over, stated once for the TUI and `--acp` (2026-12-05)
+
+What was duplicated: the TUI's runner (`client::runner::turn::state::Runs`,
+`Open::is_over`, the noted-run step inline in `settle_turn`) and `--acp`
+(`acp::turn::Runs`: `settled`, `none_open`, the anonymous counts) each
+kept the runs a turn saw and the rule that ends it: the daemon's idle
+notice (`IdleNote::last_run`) names a run the turn saw end, and no run it
+saw start is open.
+
+What is shared now: `client::runs::Runs`, a plain struct both hold
+(`started`, `note`, `ended`, `current_open`, `knows`, `has_ended`,
+`none_open`, `settled`, and `idle`, which takes a notice naming the
+noted run as that run's end and says whether the turn is over). The TUI's
+`Open::on_idle` adds its own condition (no unanswered interrupt call);
+`acp::turn::Answer` holds the shared runs plus what is the protocol's
+(the last end, the stop reason).
+
+Where the two differed, and what was done:
+
+- **Runs without an id** (the engine leaves the id out only for an agent
+  its runtime does not run, which the daemon's agents never are): `--acp`
+  counted them, the TUI ignored them and never settled on a notice naming
+  no run. One rule now, `--acp`'s: such a run holds the turn open and its
+  end settles it on a notice naming no run. A TUI behaviour change, not
+  reachable with today's engine; pinned by
+  `client::runner::tests::a_run_without_an_id_holds_and_then_ends_the_turn`.
+- **The noted run** (`rkat/running`): the TUI's only; it is in the shared
+  type (open until its start, its end, another start, or the notice
+  naming it). `--acp` never notes a run, so nothing changes there.
+- **The run to stop**: the TUI's open-or-noted, `--acp`'s open; the same
+  rule now (`current_open`), the same for `--acp`, which notes nothing.
+- **Kept apart, as real differences**: `--acp`'s 2 s grace after a notice
+  whose run end it did not see and its honest answer then (an editor
+  waits for an answer; the TUI waits for the next notice, kept in
+  `turns.idle` and looked at again on every run end); `Stale` (an editor
+  must not take an answered turn's late events for its next prompt; the
+  TUI shows them as a turn of their own and keeps `finished_runs` so a
+  replayed end opens none); a notice with messages held (the TUI ends
+  the turn and warns, `--acp` waits); the prompt's admission (`--acp`)
+  against steers on their way (the TUI); `RunResumed` (a daemon restart
+  ends an `--acp` session, so only the TUI sees it).
+
+Tests: `client::runs::tests::{a_turn_settles_on_the_idle_after_its_own_run,
+a_run_without_an_id_does_not_strand_the_turn,
+a_noted_run_ends_on_the_notice_naming_it}`;
+`acp::turn::tests::an_answer_settles_on_the_idle_after_its_own_run` and
+the earlier `acp::turn` and runner tests, unchanged in what they assert.
