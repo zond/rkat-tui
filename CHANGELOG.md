@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.15] - 2026-12-05
+
 ### Added
 
 - `rkat-tui --acp`: rkat-tui as an editor's agent over the Agent Client
