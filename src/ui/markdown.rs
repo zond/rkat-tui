@@ -1892,4 +1892,32 @@ mod tests {
         assert_eq!(md("one\ntwo", 40), vec!["one", "two"]);
         assert_eq!(md("a\u{1b}[31mb", 40), vec!["a\u{fffd}[31mb"]);
     }
+
+    /// Review 9 (with its H1): an answer nested very deep (quotes, lists,
+    /// brackets, emphasis) renders on a small stack: the parser keeps its
+    /// tree in an arena and this pass over its events is linear.
+    #[test]
+    fn deeply_nested_markdown_renders_on_a_small_stack() {
+        let deep = 20_000;
+        let texts = [
+            format!("{} x", ">".repeat(deep)),
+            (0..2_000).fold(String::new(), |mut list, n| {
+                list.push_str(&"  ".repeat(n));
+                list.push_str("- x\n");
+                list
+            }),
+            format!("{}x{}", "[".repeat(deep), "](u)".repeat(deep)),
+            format!("{}x{}", "*_".repeat(deep), "_*".repeat(deep)),
+        ];
+        std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(move || {
+                for text in &texts {
+                    assert!(!render_markdown(text, 80).is_empty());
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
 }

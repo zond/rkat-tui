@@ -151,7 +151,7 @@ impl UserSteers {
     /// are its input now, kept by the engine with the run.
     pub fn run_started(&mut self, prompt: &str) {
         self.followed
-            .retain(|typed| typed.written || !prompt.contains(&typed.text));
+            .retain(|typed| typed.written || !carries(prompt, &typed.text));
     }
 
     /// `inputs` were taken back or ended (a recall, an interrupt).
@@ -197,10 +197,53 @@ impl UserSteers {
     }
 }
 
+/// Whether a run's `prompt` carries the message `text` whole: as lines of
+/// their own (the engine joins a run's inputs a line apart), blanks around
+/// it aside. The run's start names no input, so its text is what there
+/// is; a message that is only a part of a line (`ok` in a peer's "ok, the
+/// build passed") is not carried.
+fn carries(prompt: &str, text: &str) -> bool {
+    if text.is_empty() {
+        return false;
+    }
+    prompt.match_indices(text).any(|(at, _)| {
+        let before = &prompt[..at];
+        let after = &prompt[at + text.len()..];
+        let line_start = before.rsplit('\n').next().unwrap_or_default();
+        let line_end = after.split('\n').next().unwrap_or_default();
+        line_start.trim().is_empty() && line_end.trim().is_empty()
+    })
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
+
+    /// Review 9's L5: a short message waiting while another run starts
+    /// whose input merely contains its text (a peer's message) is not
+    /// forgotten; one the run carries as lines of its own is.
+    #[test]
+    fn a_run_carries_a_message_only_as_whole_lines() {
+        let mut steers = UserSteers::default();
+        steers.sent("k1", "ok");
+        steers.answered("k1", Ok(InputId::new()));
+        steers.run_started("Peer message from beta/main-ab12:\nok, the build passed");
+        steers.run_started("that looks okay to me");
+        assert_eq!(
+            steers.followed().len(),
+            1,
+            "a part of a line is not the message"
+        );
+        steers.run_started("a peer's note\n\n  ok \n\nmore");
+        assert!(steers.followed().is_empty(), "carried as a line of its own");
+        steers.sent("k2", "two\nlines");
+        steers.answered("k2", Ok(InputId::new()));
+        steers.run_started("xtwo\nlines");
+        assert_eq!(steers.followed().len(), 1);
+        steers.run_started("two\nlines");
+        assert!(steers.followed().is_empty());
+    }
 
     /// Three messages typed during one model call are followed by their
     /// inputs; written ones stay until their round is committed, queued

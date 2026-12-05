@@ -4119,6 +4119,7 @@ dependencies = [
  "globset",
  "hmac",
  "htmd",
+ "html5ever",
  "ignore",
  "image",
  "indexmap",

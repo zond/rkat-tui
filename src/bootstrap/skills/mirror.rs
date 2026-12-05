@@ -721,12 +721,37 @@ pub fn read_skills(dir: &Path, readable: &dyn Fn(&Path) -> bool) -> Vec<ReadSkil
             ReadSkill {
                 readable: canonical.as_deref().is_some_and(readable),
                 dir: canonical.unwrap_or(path.clone()),
-                content: std::fs::read_to_string(path.join(SKILL_FILE))
-                    .map_err(|err| format!("its SKILL.md cannot be read: {err}")),
+                content: read_skill_file(&path.join(SKILL_FILE)),
                 name,
             }
         })
         .collect()
+}
+
+/// The most of a `SKILL.md` read: eight times what `skill_read` returns
+/// of one ([`crate::tools::MAX_SKILL_BYTES`]). The project's skills are
+/// read before the user trusted them (their digest is what is trusted),
+/// so a repository's file costs no more than this at every pass.
+pub const MAX_SKILL_FILE_BYTES: usize = 8 * crate::tools::MAX_SKILL_BYTES;
+
+/// `file` as text, at most [`MAX_SKILL_FILE_BYTES`]; a larger one is an
+/// error that says so.
+fn read_skill_file(file: &Path) -> Result<String, String> {
+    use std::io::Read as _;
+    let cap = MAX_SKILL_FILE_BYTES;
+    let mut bytes = Vec::new();
+    std::fs::File::open(file)
+        .and_then(|f| f.take(cap as u64 + 1).read_to_end(&mut bytes))
+        .map_err(|err| format!("its SKILL.md cannot be read: {err}"))?;
+    if bytes.len() > cap {
+        return Err(format!(
+            "its SKILL.md is larger than {} KiB, the most read of one: make it smaller (move detail into files beside it that it names)",
+            cap / 1024
+        ));
+    }
+    String::from_utf8(bytes).map_err(|_| {
+        "its SKILL.md cannot be read: it is not UTF-8 text (save it as UTF-8)".to_string()
+    })
 }
 
 /// The SHA-256 of what `skills` read, in lower-case hex: each skill's
@@ -1294,6 +1319,41 @@ mod tests {
         assert_ne!(read(), edited);
         std::fs::remove_dir_all(dir.join("two")).unwrap();
         assert_eq!(read(), edited);
+    }
+
+    /// Review 9's L8: a `SKILL.md` larger than the bound is read no
+    /// further than it and left out with the reason; one at the bound is
+    /// read whole.
+    #[test]
+    fn a_skill_file_over_the_bound_is_left_out_unread() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("skills");
+        let head = "---\ndescription: big\n---\n";
+        for (name, size) in [
+            ("fits", MAX_SKILL_FILE_BYTES),
+            ("huge", MAX_SKILL_FILE_BYTES * 40),
+        ] {
+            std::fs::create_dir_all(dir.join(name)).unwrap();
+            let body = "x".repeat(size - head.len());
+            std::fs::write(dir.join(name).join(SKILL_FILE), format!("{head}{body}")).unwrap();
+        }
+        let read = read_skills(&dir, &|_| false);
+        let by_name = |name: &str| read.iter().find(|s| s.name == name).unwrap();
+        assert_eq!(
+            by_name("fits").content.as_ref().map(String::len),
+            Ok(MAX_SKILL_FILE_BYTES)
+        );
+        let why = by_name("huge").content.as_ref().unwrap_err();
+        assert!(
+            why.contains("larger than 256 KiB") && why.contains("make it smaller"),
+            "{why}"
+        );
+        let left = left_out(&dir);
+        assert!(
+            left.iter()
+                .any(|skill| skill.name == "huge" && skill.why.contains("larger than 256 KiB")),
+            "{left:?}"
+        );
     }
 
     /// The left-out line names at most three, bounded.

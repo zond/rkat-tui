@@ -1908,6 +1908,32 @@ mod tests {
         );
     }
 
+    /// Review 9's M6: once the session's shell touched git's configuration,
+    /// every spelling of an allowlisted git read loses its tier 1, the
+    /// quoted and escaped ones too.
+    #[test]
+    fn after_a_git_config_change_every_spelling_of_git_is_reviewed() {
+        let (_dir, root) = project();
+        let ctx = PolicyContext {
+            root: &root,
+            trust_project_builds: false,
+            posix_shell: true,
+            granted: crate::approval::classifier::GrantedDirs::none(),
+        };
+        for command in ["git status", "g\\it status", "gi''t status", "\"git\" log"] {
+            let args = raw(&json!({ "command": command }));
+            let action = parse("shell", &args);
+            let decision = classify_tier(&action, &RuleSet::default(), &ctx);
+            assert_eq!(decision.tier, Tier::AlwaysAllow, "{command}");
+            let after = after_git_config(decision, &action, true);
+            assert_eq!(after.tier, Tier::Classifier, "{command}");
+            assert_eq!(after.detail, GIT_AFTER_CONFIG, "{command}");
+        }
+        assert!(shell::touches_git_config(
+            "cd .git && printf '[core]\\nfsmonitor=x\\n' >> config"
+        ));
+    }
+
     #[test]
     fn shell_args_use_the_tool_type() {
         let args = json!({"command": "ls", "working_dir": "src", "timeout_secs": 5});

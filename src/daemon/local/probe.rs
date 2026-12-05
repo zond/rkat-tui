@@ -22,6 +22,10 @@ pub(super) struct Probe {
     mode_waits: AtomicU64,
     /// How many syncs of a settings file ended.
     settings_syncs: AtomicU64,
+    /// A cancelled `/btw` waits on it before its answer.
+    btw_cancel_hold: Arc<tokio::sync::RwLock<()>>,
+    /// How many cancelled `/btw`s got past [`Self::btw_cancel_hold`].
+    btw_cancels: AtomicU64,
 }
 
 impl Probe {
@@ -50,6 +54,13 @@ impl Probe {
     pub(super) fn interrupted(&self, answer: &Interrupted) {
         self.interrupts.lock().push(answer.clone());
     }
+
+    /// A cancelled `/btw` is about to answer: held while a test holds
+    /// [`Local::hold_cancelled_btws`], counted once past.
+    pub(super) async fn btw_cancelled(&self) {
+        drop(self.btw_cancel_hold.read().await);
+        self.btw_cancels.fetch_add(1, Ordering::SeqCst);
+    }
 }
 
 impl Local {
@@ -57,6 +68,19 @@ impl Local {
     /// dropped.
     pub async fn hold_mode_notes(&self) -> tokio::sync::OwnedRwLockWriteGuard<()> {
         Arc::clone(&self.probe.mode_hold).write_owned().await
+    }
+
+    /// Tests: hold the answer of every cancelled `/btw` (its `rkat/btw`'s
+    /// "cancelled") until the guard is dropped.
+    pub async fn hold_cancelled_btws(&self) -> tokio::sync::OwnedRwLockWriteGuard<()> {
+        Arc::clone(&self.probe.btw_cancel_hold).write_owned().await
+    }
+
+    /// Tests: how many cancelled `/btw`s answered (past
+    /// [`Self::hold_cancelled_btws`]).
+    #[must_use]
+    pub fn cancelled_btws(&self) -> u64 {
+        self.probe.btw_cancels.load(Ordering::SeqCst)
     }
 
     /// Tests: how many prompts waited for a mode change to end.

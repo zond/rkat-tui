@@ -63,7 +63,11 @@ impl Local {
         let joined = task.await;
         self.btws.lock().remove(&params.id);
         let (answer, usage) = match joined {
-            Err(_) => return Err(refuse("cancelled".to_string())),
+            Err(_) => {
+                #[cfg(any(test, feature = "test-support"))]
+                self.probe.btw_cancelled().await;
+                return Err(refuse("cancelled".to_string()));
+            }
             Ok(Err(_)) => {
                 return Err(refuse(format!(
                     "no answer within {}s; ask again, or wait for the agent",

@@ -22,8 +22,9 @@
 //! explicit `null` for an optional field, which it can leave out.
 //!
 //! One case stays as it was: a recursive type keeps its `$ref` past
-//! [`MAX_REF_DEPTH`] (and so its `$defs`), and a strict backend may still
-//! refuse that one tool.
+//! [`MAX_REF_DEPTH`] (and so its `$defs`), and so does every `$ref` once
+//! the inlining made [`MAX_INLINED_NODES`] nodes; a strict backend may
+//! still refuse that one tool.
 //!
 //! The same decorator sends each request's messages without blank text
 //! (`super::blank_text`: an assistant's empty or whitespace-only text
@@ -56,10 +57,17 @@ use crate::endpoints::EndpointRegistry;
 /// there and keeps its `$ref`).
 const MAX_REF_DEPTH: usize = 8;
 
+/// How many nodes the inlining makes in all: past it no `$ref` is inlined
+/// (they and their `$defs` stay). A tool's schema is a few hundred nodes;
+/// one whose definitions each name the next many times (an MCP server's)
+/// would otherwise grow exponentially with [`MAX_REF_DEPTH`], and as deep.
+const MAX_INLINED_NODES: usize = 20_000;
+
 /// `schema` in the form every dialect accepts (see the module docs).
 #[must_use]
 pub fn normalize(schema: &Value) -> Value {
-    let mut out = inline_refs(schema, schema, 0);
+    let mut budget = MAX_INLINED_NODES;
+    let mut out = inline_refs(schema, schema, 0, &mut budget);
     if !contains_ref(&out)
         && let Value::Object(root) = &mut out
     {
@@ -71,21 +79,24 @@ pub fn normalize(schema: &Value) -> Value {
 }
 
 /// Every `$ref` into the schema's own `$defs` / `definitions` replaced by
-/// what it names (its siblings kept, the target's keys filling in).
-fn inline_refs(root: &Value, value: &Value, depth: usize) -> Value {
+/// what it names (its siblings kept, the target's keys filling in), while
+/// `budget` nodes are left to make ([`MAX_INLINED_NODES`]).
+fn inline_refs(root: &Value, value: &Value, depth: usize, budget: &mut usize) -> Value {
+    *budget = budget.saturating_sub(1);
     match value {
         Value::Object(obj) => {
             if let Some(Value::String(reference)) = obj.get("$ref")
                 && depth < MAX_REF_DEPTH
+                && *budget > 0
                 && let Some(target) = resolve(root, reference)
             {
-                let mut merged = match inline_refs(root, target, depth + 1) {
+                let mut merged = match inline_refs(root, target, depth + 1, budget) {
                     Value::Object(target) => target,
                     other => return other,
                 };
                 for (key, value) in obj {
                     if key != "$ref" {
-                        merged.insert(key.clone(), inline_refs(root, value, depth));
+                        merged.insert(key.clone(), inline_refs(root, value, depth, budget));
                     }
                 }
                 return Value::Object(merged);
@@ -96,7 +107,7 @@ fn inline_refs(root: &Value, value: &Value, depth: usize) -> Value {
                         let inlined = if key == "$defs" || key == "definitions" {
                             value.clone()
                         } else {
-                            inline_refs(root, value, depth)
+                            inline_refs(root, value, depth, budget)
                         };
                         (key.clone(), inlined)
                     })
@@ -106,7 +117,7 @@ fn inline_refs(root: &Value, value: &Value, depth: usize) -> Value {
         Value::Array(items) => Value::Array(
             items
                 .iter()
-                .map(|item| inline_refs(root, item, depth))
+                .map(|item| inline_refs(root, item, depth, budget))
                 .collect(),
         ),
         other => other.clone(),
@@ -910,6 +921,50 @@ mod tests {
         let mut missing = Vec::new();
         untyped(&out, "$", &mut missing);
         assert!(missing.is_empty(), "{missing:?}");
+    }
+
+    fn nodes(value: &Value) -> usize {
+        1 + match value {
+            Value::Object(obj) => obj.values().map(nodes).sum(),
+            Value::Array(items) => items.iter().map(nodes).sum(),
+            _ => 0,
+        }
+    }
+
+    /// Definitions that each name the next many times would inline to a
+    /// schema exponentially large (here 4^8 copies of the last one, about
+    /// 87,000 nodes): the inlining stops at its budget and the rest keeps
+    /// its `$ref`s and `$defs`.
+    #[test]
+    fn inlining_stops_at_its_budget() {
+        let mut defs = Map::new();
+        for level in 0..8 {
+            let next = json!({ "$ref": format!("#/$defs/D{}", level + 1) });
+            defs.insert(
+                format!("D{level}"),
+                json!({
+                    "type": "object",
+                    "properties": { "a": next, "b": next, "c": next, "d": next }
+                }),
+            );
+        }
+        defs.insert("D8".into(), json!({ "type": "string" }));
+        let schema = json!({
+            "type": "object",
+            "properties": { "root": { "$ref": "#/$defs/D0" } },
+            "$defs": defs
+        });
+        let out = normalize(&schema);
+        assert!(
+            nodes(&out) < MAX_INLINED_NODES + nodes(&schema) * 2,
+            "{} nodes",
+            nodes(&out)
+        );
+        assert!(
+            out.get("$defs").is_some(),
+            "the $refs left need their $defs"
+        );
+        assert_eq!(out["properties"]["root"]["type"], "object");
     }
 
     #[test]

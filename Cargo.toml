@@ -128,6 +128,9 @@ regex = "1"
 similar = "2"
 # `web_fetch`: an HTML page as Markdown (html5ever's parser, Apache-2.0).
 htmd = "0.6"
+# The same parser, for the page's depth before `htmd` walks it
+# (`src/tools/web_fetch/html.rs`); the version `htmd` uses.
+html5ever = "0.40"
 
 # Ctrl+Z: stop the process with SIGTSTP (job control).
 [target.'cfg(unix)'.dependencies]

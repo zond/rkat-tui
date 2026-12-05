@@ -620,31 +620,102 @@ pub fn launch_failure(host: &SshHost, code: Option<i32>, stderr: &str) -> Remote
     }
 }
 
-/// Read one reply line from `stdout`, or the launch's failure.
+/// The most of ssh's standard error kept: its last lines, for the "why".
+const STDERR_TAIL: usize = 8 * 1024;
+
+/// The longest reply line read.
+pub(crate) const MAX_REPLY_LINE: u64 = 1024 * 1024;
+
+/// How long the rest of ssh's standard error is waited for once ssh has
+/// ended (a process it left behind, a shared connection's master, may
+/// hold the pipe open).
+const STDERR_AFTER_EXIT: Duration = Duration::from_secs(1);
+
+/// A child's standard error, read as it comes for as long as the child
+/// writes it, so a full pipe never blocks the child (a link's ssh writes a
+/// line for every forwarded connection that fails); the last
+/// [`STDERR_TAIL`] bytes are kept.
+struct StderrTail {
+    kept: Arc<parking_lot::Mutex<Vec<u8>>>,
+    task: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl StderrTail {
+    /// Start reading `child`'s standard error.
+    fn drain(child: &mut tokio::process::Child) -> Self {
+        let kept = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let task = child.stderr.take().map(|mut err| {
+            let kept = Arc::clone(&kept);
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 8 * 1024];
+                loop {
+                    match tokio::io::AsyncReadExt::read(&mut err, &mut buf).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            let mut kept = kept.lock();
+                            kept.extend_from_slice(buf.get(..n).unwrap_or_default());
+                            if kept.len() > 2 * STDERR_TAIL {
+                                let cut = kept.len() - STDERR_TAIL;
+                                kept.drain(..cut);
+                            }
+                        }
+                    }
+                }
+            })
+        });
+        Self { kept, task }
+    }
+
+    /// The tail, once the child closed its standard error or after
+    /// [`STDERR_AFTER_EXIT`] (call it after the child ended).
+    async fn text(&mut self) -> String {
+        if let Some(task) = self.task.take() {
+            let _ = tokio::time::timeout(STDERR_AFTER_EXIT, task).await;
+        }
+        let kept = self.kept.lock();
+        let from = kept.len().saturating_sub(STDERR_TAIL);
+        String::from_utf8_lossy(kept.get(from..).unwrap_or_default()).into_owned()
+    }
+}
+
+impl Drop for StderrTail {
+    fn drop(&mut self) {
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
+    }
+}
+
+/// Read one reply line (at most [`MAX_REPLY_LINE`] bytes) from `stdout`,
+/// or the launch's failure.
 async fn read_reply(
     host: &SshHost,
     child: &mut tokio::process::Child,
+    stderr: &mut StderrTail,
 ) -> Result<Reply, RemoteError> {
     let stdout = child.stdout.take();
-    let mut line = String::new();
+    let mut bytes = Vec::new();
     if let Some(stdout) = stdout {
-        let mut reader = tokio::io::BufReader::new(stdout);
-        let _ = reader.read_line(&mut line).await;
-        child.stdout = Some(reader.into_inner());
+        let mut reader =
+            tokio::io::AsyncReadExt::take(tokio::io::BufReader::new(stdout), MAX_REPLY_LINE);
+        let _ = reader.read_until(b'\n', &mut bytes).await;
+        child.stdout = Some(reader.into_inner().into_inner());
     }
+    let line = String::from_utf8_lossy(&bytes);
     if let Ok(reply) = serde_json::from_str::<Reply>(line.trim()) {
         return Ok(reply);
     }
-    // No reply: what ssh, or the remote shell, said instead.
+    // No reply: what ssh, or the remote shell, said instead (read all
+    // along, so a child that writes much of it ends; its standard output
+    // closed, so one that writes more there ends too).
+    drop(child.stdout.take());
     let status = child.wait().await.ok();
-    let mut stderr = String::new();
-    if let Some(mut err) = child.stderr.take() {
-        let _ = tokio::io::AsyncReadExt::read_to_string(&mut err, &mut stderr).await;
-    }
+    let stderr = stderr.text().await;
     if !line.trim().is_empty() && stderr.trim().is_empty() {
+        let line = crate::text::head_chars(line.trim(), 200).0;
         return Err(RemoteError::Version {
             host: host.to_string(),
-            said: format!("it answered `{}`", line.trim()),
+            said: format!("it answered `{line}`"),
             build: crate::BUILD.to_string(),
         });
     }
@@ -668,21 +739,23 @@ async fn write_request(child: &mut tokio::process::Child, request: &Request) -> 
 /// A link that runs as an ssh process.
 struct SshLink {
     child: tokio::process::Child,
+    /// Its standard error, read all the while it is up.
+    stderr: StderrTail,
 }
 
 impl LinkRun for SshLink {
     fn ended(self: Box<Self>) -> BoxFuture<'static, String> {
-        let mut child = self.child;
+        let Self {
+            mut child,
+            mut stderr,
+        } = *self;
         Box::pin(async move {
             // `wait` closes the child's standard input first, and its end
             // is the end of the remote side's hold: kept open until then.
             let stdin = child.stdin.take();
             let status = child.wait().await;
             drop(stdin);
-            let mut stderr = String::new();
-            if let Some(mut err) = child.stderr.take() {
-                let _ = tokio::io::AsyncReadExt::read_to_string(&mut err, &mut stderr).await;
-            }
+            let stderr = stderr.text().await;
             let said = stderr
                 .lines()
                 .map(str::trim)
@@ -708,13 +781,14 @@ impl Transport for Ssh {
         let host = host.clone();
         Box::pin(async move {
             let mut child = self.spawn(&argv)?;
+            let mut stderr = StderrTail::drain(&mut child);
             let talk = async {
                 if let Err(why) = write_request(&mut child, &request).await {
                     tracing::debug!(%host, %why, "the request did not go to ssh");
                 }
                 // The remote side answers one line and ends.
                 drop(child.stdin.take());
-                read_reply(&host, &mut child).await
+                read_reply(&host, &mut child, &mut stderr).await
             };
             tokio::time::timeout(CALL_BOUND, talk)
                 .await
@@ -733,6 +807,7 @@ impl Transport for Ssh {
         Box::pin(async move {
             let argv = link_argv(&spec, &self.extra, remote_limit)?;
             let mut child = self.spawn(&argv)?;
+            let mut stderr = StderrTail::drain(&mut child);
             let request = Request::new(Op::Hold {
                 forward: spec.remote_forward.clone(),
             });
@@ -742,7 +817,7 @@ impl Transport for Ssh {
                     tracing::debug!(%host, %why, "the hold request did not go to ssh");
                 }
                 // Standard input stays open: its end is the link's end there.
-                read_reply(&host, &mut child).await
+                read_reply(&host, &mut child, &mut stderr).await
             };
             let reply = tokio::time::timeout(READY_BOUND, ready)
                 .await
@@ -751,7 +826,7 @@ impl Transport for Ssh {
                     secs: READY_BOUND.as_secs(),
                 })??;
             reply.into_result::<serde_json::Value>(&host)?;
-            Ok(Box::new(SshLink { child }) as Box<dyn LinkRun>)
+            Ok(Box::new(SshLink { child, stderr }) as Box<dyn LinkRun>)
         })
     }
 }
@@ -1284,5 +1359,103 @@ mod tests {
             down_from_words("ws/main-ab12", "").contains("it works on another machine"),
             "unknown host"
         );
+    }
+
+    /// A stand-in `ssh`: a shell script of `body` in `dir`.
+    fn fake_ssh(dir: &Path, body: &str) -> Ssh {
+        use std::os::unix::fs::PermissionsExt as _;
+        let program = dir.join("ssh");
+        std::fs::write(&program, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        Ssh::with(program, Vec::new())
+    }
+
+    fn ok_line() -> String {
+        serde_json::to_string(&Reply::ok(serde_json::json!([]))).unwrap()
+    }
+
+    /// Far more standard error than a pipe holds (64 KiB): the writer
+    /// blocks unless it is read as it comes.
+    const CHATTER: &str = "head -c 300000 /dev/zero | tr '\\0' x >&2; echo >&2";
+
+    /// M1/L2 of review 9: a control call whose ssh writes much to standard
+    /// error before its reply is answered, not held until the call's bound.
+    #[tokio::test]
+    async fn a_call_s_ssh_writing_much_to_stderr_is_not_blocked() {
+        let dir = tempfile::tempdir().unwrap();
+        let ssh = fake_ssh(dir.path(), &format!("{CHATTER}\necho '{}'", ok_line()));
+        let reply = tokio::time::timeout(
+            Duration::from_secs(10),
+            ssh.call(&host("box"), "rkat-tui", Request::new(Op::List)),
+        )
+        .await
+        .expect("the call was held: ssh blocked on its standard error")
+        .unwrap();
+        assert!(
+            reply
+                .into_result::<Vec<RemoteAgent>>(&host("box"))
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    /// M1 of review 9: a link's ssh that writes much to standard error
+    /// while the link is up goes on (it reaches its marker), and the link's
+    /// end still says ssh's last words.
+    #[tokio::test]
+    async fn a_link_s_ssh_is_read_all_the_while_it_is_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("past-the-chatter");
+        let ssh = fake_ssh(
+            dir.path(),
+            &format!(
+                "read request\necho '{}'\n{CHATTER}\ntouch '{}'\nsleep 1\necho 'ssh: the last words' >&2\nexit 3",
+                ok_line(),
+                marker.display()
+            ),
+        );
+        let link = tokio::time::timeout(Duration::from_secs(10), ssh.link(spec(), 108))
+            .await
+            .unwrap()
+            .unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while !marker.exists() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "ssh stayed blocked on its standard error"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let why = tokio::time::timeout(Duration::from_secs(10), link.ended())
+            .await
+            .unwrap();
+        assert_eq!(why, "ssh ended (exit status: 3): ssh: the last words");
+    }
+
+    /// L2 of review 9: a reply line is read up to its bound, not whole.
+    #[tokio::test]
+    async fn a_reply_line_is_read_up_to_its_bound() {
+        let dir = tempfile::tempdir().unwrap();
+        let ssh = fake_ssh(
+            dir.path(),
+            &format!(
+                "{{ head -c {} /dev/zero | tr '\\0' x; echo; }} 2>/dev/null",
+                MAX_REPLY_LINE * 3
+            ),
+        );
+        let err = tokio::time::timeout(
+            Duration::from_secs(10),
+            ssh.call(&host("box"), "rkat-tui", Request::new(Op::List)),
+        )
+        .await
+        .unwrap()
+        .unwrap_err();
+        let text = err.to_string();
+        assert!(
+            text.contains("it answered `xxx"),
+            "{}",
+            crate::text::head_chars(&text, 400).0
+        );
+        assert!(text.len() < 2_000, "{}", text.len());
     }
 }

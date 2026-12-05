@@ -28,7 +28,7 @@ the `##` section named after it):
   approval prompt, deny comments and the `?` panel"; "Permission modes on
   Shift+Tab"; "Plan mode's read-only review, and "Plan ready" above the
   input"; "Plan mode's review is auto mode's, with a read-only rule"; "P3: approvals on the daemon side"; "The approval engine after
-  the senior review".
+  the senior review"; ""Runs git" from the shell's words".
 - **Confinement:** "Phase 3 (confinement + custody)"; "Confinement refusal,
   sandbox grants, config dir and env-only endpoint keys"; "Sealing, the fork
   prompt and the model switch"; "Shell mode"; "Engine-property tests left
@@ -7006,3 +7006,71 @@ a_run_without_an_id_does_not_strand_the_turn,
 a_noted_run_ends_on_the_notice_naming_it}`;
 `acp::turn::tests::an_answer_settles_on_the_idle_after_its_own_run` and
 the earlier `acp::turn` and runner tests, unchanged in what they assert.
+
+## A deeply nested page aborted the daemon (H1 of senior review 9, 2026-12-05)
+
+`web_fetch` handed an HTML page to `htmd` 0.6.1, whose walk of the parsed
+page recurses once per level of nesting with no bound of its own, on a
+`spawn_blocking` thread (tokio's 2 MiB stack in the installed binary:
+`.cargo/config.toml`'s `RUST_MIN_STACK` reaches only cargo-run
+processes). Probe (a release build of `htmd` alone, a 2 MiB thread):
+1,000 nested `<div>` convert; 3,000 (15 kB of HTML) overflow the stack,
+which aborts the process, the daemon and every run in it. Measured
+further: `htmd` takes about 1 to 2 KiB of stack a level in a release
+build and 2 to 4 KiB in a debug one; html5ever's parse itself is
+iterative (100,000 levels parse on a 256 KiB stack) but its cost grows
+with the depth of its open elements: 100,000 nested `<div>` take about
+11 s, so a 5 MiB page of them would hold a core for many minutes.
+
+What was built (`src/tools/web_fetch/html.rs`):
+
+- The page is parsed first by html5ever (the version `htmd` uses) into a
+  sink of our own that keeps only each node's parent and depth, fed in
+  16 kB chunks and stopped once a node lands deeper than 400 levels: the
+  depth is the parser's, not the tags' (`<div></span>` repeated, or
+  `<div><object></div>` whose `</div>` the parser ignores, nest as deep
+  as the parser builds them). A deep page costs no more than a shallow
+  one.
+- A page that passes is parsed by `htmd` into its tree, whose depth is
+  measured again, exactly and iteratively, before the walk.
+- The conversion runs on a thread of its own with a 64 MiB stack (160 KiB
+  a level at the bound, about ten times what a debug build takes).
+- A page over the bound comes back as its text, tags, comments, scripts
+  and styles removed, with a line saying it was not converted and why.
+
+Looked at for the same fault and left: the gate's argument digest, the
+transcript's string cuts and `--acp`'s cleaning walk `serde_json` values
+recursively, but `serde_json` refuses input nested more than 128 deep;
+`toml` (the project's `tui.toml`) refuses more than 80; pulldown-cmark
+(the TUI's Markdown) builds its tree in an arena and our pass over its
+events is linear. `schema_compat::normalize` inlines `$ref`s up to 8
+deep: depth stays bounded (8 times the 128 `serde_json` allows), but the
+size grew exponentially with definitions naming the next many times; it
+stops at 20,000 inlined nodes now.
+
+Tests: `tools::web_fetch::html::tests::{a_page_nested_100_000_deep_comes_back_as_its_text,
+the_depth_is_the_parser_s_not_the_tags, a_page_just_under_the_bound_converts}`,
+`tools::web_fetch::tests::a_page_nested_100_000_deep_comes_back_as_text_said_so`,
+`daemon::schema_compat::tests::inlining_stops_at_its_budget`.
+
+## "Runs git" from the shell's words (M6 and L7 of senior review 9, 2026-12-05)
+
+Once the session's shell touched git's configuration, the gate takes back
+the tier 1 of an allowlisted git read (`policy::after_git_config`): git
+runs what `.git/config` names. Whether a command runs git was decided
+from its raw text split on blanks and punctuation, while the allowlist
+compares the command word after quote removal: `g\it status`,
+`gi''t status` and `"git" log` were allowlisted git reads the latch did
+not see, so they still ran unreviewed after a config change. Now
+`shell::runs_git` reads the lexer's words (quotes and escapes removed,
+redirect targets included): any word that is `git` or ends in `/git`,
+which covers every segment's command word past `command`, `builtin` and
+assignments; the text check stays for a command the lexer does not take.
+`shell::touches_git_config` also counts a word that is `.git` or ends in
+`/.git` (`cd .git && printf … >> config` named neither `.git/` nor a
+config key); that command is itself reviewed, so this only strengthens
+the second line.
+
+Tests: `approval::shell::tests::{git_runs_and_touches_are_judged_from_the_shell_s_words,
+every_allowlisted_spelling_of_git_runs_git}`,
+`approval::policy::tests::after_a_git_config_change_every_spelling_of_git_is_reviewed`.

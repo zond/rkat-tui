@@ -972,3 +972,121 @@ async fn a_real_ssh_wire_carries_messages_both_ways() {
     let _ = sshd.wait().await;
     assert!(status.success(), "the other side failed: {status}");
 }
+
+/// A stand-in for `ssh` whose control call handing a remote daemon a new
+/// key ([`rkat_tui::daemon::remote_wire::Op::Wire`]) answers only once
+/// the test lets one through; its links are never up.
+struct HeldHandOver {
+    /// One permit per hand-over let through.
+    through: tokio::sync::Semaphore,
+    /// The hand-overs called.
+    called: std::sync::atomic::AtomicUsize,
+}
+
+impl Transport for HeldHandOver {
+    fn call(
+        &self,
+        host: &SshHost,
+        _program: &str,
+        request: Request,
+    ) -> BoxFuture<'_, Result<Reply, RemoteError>> {
+        let host = host.clone();
+        Box::pin(async move {
+            if !matches!(request.op, rkat_tui::daemon::remote_wire::Op::Wire { .. }) {
+                return Err(FakeSsh::unreachable(&host));
+            }
+            self.called.fetch_add(1, Ordering::SeqCst);
+            self.through.acquire().await.unwrap().forget();
+            Ok(Reply::ok(
+                serde_json::to_value(protocol::Wired {
+                    label: "alpha/main-ab12".into(),
+                    already: false,
+                })
+                .unwrap(),
+            ))
+        })
+    }
+
+    fn link(
+        &self,
+        spec: LinkSpec,
+        _remote_limit: usize,
+    ) -> BoxFuture<'_, Result<Box<dyn LinkRun>, RemoteError>> {
+        Box::pin(async move { Err(FakeSsh::unreachable(&spec.host)) })
+    }
+}
+
+/// Review 9's M3: handing the remote daemon an agent's new key is not
+/// awaited by the switch that changed it. With the hand-over held, the
+/// daemon starts and `/new` answers; once let through, the record says
+/// the agent's current key was sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_switch_does_not_wait_for_the_key_hand_over() {
+    let (_ws, root) = workspace("alpha");
+    let llm = ScriptedLlmClient::new(vec![]);
+    let first = Running::start(&root, &llm).await;
+    let agent = first.agent.clone();
+    first.stop().await;
+    // A stored ssh wire whose remote daemon knows an older key.
+    let realm = common::realm_of(&root);
+    let records = realm.join(rkat_tui::daemon::wires::RECORDS_FILE);
+    let wire_dir = realm.join("wire");
+    let card = json!({
+        "workspace": "/elsewhere/beta",
+        "agent": "main-cd34",
+        "peer_id": "peer-of-beta",
+        "pubkey": "ed25519:AAAA",
+        "address": format!("uds://{}", wire_dir.join("s-0123456789abcdef.sock").display()),
+        "via": {
+            "host": "box",
+            "remote_target": "/b/r/wire/main-cd34.sock",
+            "remote_forward": "/b/r/wire/s-fedcba9876543210.sock",
+            "remote_limit": 107,
+            "sent_key": "ed25519:old"
+        }
+    });
+    std::fs::write(
+        &records,
+        serde_json::to_vec(&json!({ "agents": { agent.clone(): [card] } })).unwrap(),
+    )
+    .unwrap();
+    let ssh = Arc::new(HeldHandOver {
+        through: tokio::sync::Semaphore::new(0),
+        called: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let options = Running::options(&root, &llm).with_transport(Arc::clone(&ssh) as _);
+    let a = Running::start_with(&args_for(&root), options).await;
+    assert_eq!(a.agent, agent);
+    // The start's hand-over is called and held.
+    common::until(|| ssh.called.load(Ordering::SeqCst) == 1).await;
+    let mut c = client(&root).await;
+    c.send(Effect::NewSession);
+    c.wait_for(|m| matches!(m, Msg::ResetTranscript(blocks) if blocks.is_empty()))
+        .await;
+    // The switch answered with the hand-over still held.
+    assert_eq!(ssh.through.available_permits(), 0);
+    let sent_key = || -> String {
+        let records: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&records).unwrap()).unwrap();
+        records["agents"][&agent][0]["via"]["sent_key"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    };
+    assert_eq!(sent_key(), "ed25519:old");
+    // Let them through: the last record is the agent's key now.
+    ssh.through.add_permits(2);
+    let connection = a.connect_bound().await;
+    let current = rkat_tui::client::remote::call::<protocol::method::Card>(
+        &connection,
+        &protocol::WireAgentParams {
+            agent: Some(agent.clone()),
+        },
+    )
+    .await
+    .unwrap()
+    .pubkey;
+    common::until(|| sent_key() == current).await;
+    c.quit().await;
+    a.stop().await;
+}

@@ -38,6 +38,37 @@
 - The approval dialog's rendering names the tool call it asks about
   (`tool_use_id`), so a client can tie the question to the call.
 
+### Fixed
+
+- `web_fetch` of a deeply nested page no longer crashes the daemon (and
+  every run in it): 3,000 nested elements overflowed the converter's
+  stack. A page nested more than 400 levels deep comes back as its text,
+  tags removed, with a line saying why it was not converted to Markdown,
+  and such a page no longer costs the converter seconds of CPU.
+- After the session's shell touched git's configuration, every git
+  command is reviewed again, also one spelled with quotes or escapes
+  (`g\it status`, `gi''t status`, `"git" log`) that the shell runs as
+  git; and a write made from inside `.git` (`cd .git && … >> config`)
+  counts as touching that configuration.
+- An ssh wire's link no longer hangs once ssh has written much to its
+  standard error (a line for each failed forwarded connection while the
+  other machine's daemon is down): it is read all the while, its last
+  lines kept for the "why" of a drop; a remote's reply line is read up to
+  1 MiB.
+- `/new` and `/resume` no longer wait for an ssh wire's other machine to
+  be told the agent's new key (up to 30 s per wire when that machine is
+  unreachable): it is told in the background, and a failure is still
+  said.
+- `/mcp login`'s callback listener serves connections side by side: a
+  browser's speculative connection that sends nothing no longer holds the
+  real redirect back by 5 s.
+- A skill's `SKILL.md` larger than 256 KiB is left out, with the reason,
+  instead of read whole, also from a project's `.claude/skills` not yet
+  trusted.
+- An MCP server's tool schema whose definitions refer to each other many
+  times over is no longer inlined without bound (it could grow
+  exponentially): past 20,000 nodes its `$ref`s stay as they are.
+
 ## [0.1.14] - 2026-12-05
 
 ### Added

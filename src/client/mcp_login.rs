@@ -39,6 +39,9 @@ const MAX_HEAD: usize = 8 * 1024;
 /// How long one connection may take to send its request.
 const READ_BOUND: Duration = Duration::from_secs(5);
 
+/// How many connections the callback listener serves at once.
+const SERVED_AT_ONCE: usize = 16;
+
 /// The loopback host a redirect names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoopbackHost {
@@ -245,16 +248,27 @@ impl CallbackListener {
     /// other request is answered and ignored. Runs until one comes; the
     /// caller bounds it (the deadline, a cancel) and drops it, which closes
     /// the listener.
+    ///
+    /// Connections are served side by side, at most [`SERVED_AT_ONCE`],
+    /// each for at most [`READ_BOUND`]: one that sends nothing (a
+    /// browser's speculative connection, a local process) does not hold
+    /// the real redirect back; the first that carries the attempt's state
+    /// wins.
     pub async fn wait(self, state: &str) -> Result<String, Redirected> {
+        use futures::StreamExt as _;
+        let mut serving = futures::stream::FuturesUnordered::new();
         loop {
-            let accepted = accept_any(&self.listeners).await;
-            let Ok(stream) = accepted else {
-                continue;
-            };
-            if let Ok(Some(outcome)) =
-                tokio::time::timeout(READ_BOUND, self.serve(stream, state)).await
-            {
-                return outcome;
+            tokio::select! {
+                accepted = accept_any(&self.listeners), if serving.len() < SERVED_AT_ONCE => {
+                    if let Ok(stream) = accepted {
+                        serving.push(tokio::time::timeout(READ_BOUND, self.serve(stream, state)));
+                    }
+                }
+                Some(served) = serving.next(), if !serving.is_empty() => {
+                    if let Ok(Some(outcome)) = served {
+                        return outcome;
+                    }
+                }
             }
         }
     }
@@ -584,6 +598,34 @@ mod tests {
                 .starts_with("HTTP/1.1 200")
         );
         assert_eq!(waiting.await.unwrap(), Ok("c-9".to_string()));
+    }
+
+    /// Review 9's L9: connections that send nothing (a browser's
+    /// speculative ones) do not hold the real redirect back: it is
+    /// answered while they are still open, well within one connection's
+    /// bound.
+    #[tokio::test]
+    async fn silent_connections_do_not_hold_the_callback_back() {
+        let redirect = LoopbackRedirect {
+            host: LoopbackHost::V4,
+            port: 0,
+            path: "/cb".to_string(),
+        };
+        let listener = CallbackListener::bind(&redirect).await.unwrap();
+        let at = listener.addresses()[0];
+        let waiting = tokio::spawn(listener.wait("s-1"));
+        let mut silent = Vec::new();
+        for _ in 0..3 {
+            silent.push(TcpStream::connect(at).await.unwrap());
+        }
+        let started = std::time::Instant::now();
+        let reply = tokio::time::timeout(READ_BOUND / 2, get(at, "/cb?code=c-1&state=s-1"))
+            .await
+            .expect("the callback waited behind the silent connections");
+        assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+        assert_eq!(waiting.await.unwrap(), Ok("c-1".to_string()));
+        assert!(started.elapsed() < READ_BOUND / 2);
+        drop(silent);
     }
 
     /// A predefined port in use is a clear error naming the port and the

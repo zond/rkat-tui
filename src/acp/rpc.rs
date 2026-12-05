@@ -210,14 +210,51 @@ type Waiters = Arc<Mutex<Option<HashMap<u64, oneshot::Sender<Result<Value, RpcEr
 /// client transport's unbounded channel while a live turn goes on).
 pub const MAX_BACKLOG_BYTES: usize = 8 * 1024 * 1024;
 
+/// Tests (a `test-support` build only): the variable that sets a smaller
+/// bound than [`MAX_BACKLOG_BYTES`], in bytes; with it set, every wait for
+/// the editor is said on standard error ([`TEST_WAIT_LINE`]).
+#[cfg(any(test, feature = "test-support"))]
+pub const TEST_BACKLOG_ENV: &str = "RKAT_TUI_TEST_ACP_BACKLOG";
+
+/// Tests: the start of the line a wait for the editor writes on standard
+/// error, followed by the bytes queued then.
+#[cfg(any(test, feature = "test-support"))]
+pub const TEST_WAIT_LINE: &str = "rkat-tui-test: waiting for the editor with queued bytes";
+
 /// What is queued for the editor and not written yet.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Backlog {
     bytes: AtomicUsize,
     drained: tokio::sync::Notify,
     /// Nothing more is written: the writer ended (the editor's end is
     /// closed) or the editor's input ended.
     closed: std::sync::atomic::AtomicBool,
+    /// [`MAX_BACKLOG_BYTES`], or a test's ([`TEST_BACKLOG_ENV`]).
+    bound: usize,
+    /// Tests: whether each wait is said on standard error.
+    #[cfg(any(test, feature = "test-support"))]
+    told: bool,
+}
+
+impl Default for Backlog {
+    fn default() -> Self {
+        #[cfg(any(test, feature = "test-support"))]
+        let test_bound = std::env::var(TEST_BACKLOG_ENV)
+            .ok()
+            .and_then(|bytes| bytes.parse::<usize>().ok());
+        #[cfg(any(test, feature = "test-support"))]
+        let bound = test_bound.unwrap_or(MAX_BACKLOG_BYTES);
+        #[cfg(not(any(test, feature = "test-support")))]
+        let bound = MAX_BACKLOG_BYTES;
+        Self {
+            bytes: AtomicUsize::new(0),
+            drained: tokio::sync::Notify::new(),
+            closed: std::sync::atomic::AtomicBool::new(false),
+            bound,
+            #[cfg(any(test, feature = "test-support"))]
+            told: test_bound.is_some(),
+        }
+    }
 }
 
 /// How a wait for the backlog ended.
@@ -233,7 +270,7 @@ impl Backlog {
     /// `n` bytes were written.
     pub fn written(&self, n: usize) {
         let before = self.bytes.fetch_sub(n, Ordering::AcqRel);
-        if before.saturating_sub(n) < MAX_BACKLOG_BYTES {
+        if before.saturating_sub(n) < self.bound {
             self.drained.notify_waiters();
         }
     }
@@ -255,7 +292,7 @@ impl Backlog {
     /// nobody waits for a writer that is gone).
     #[must_use]
     pub fn over(&self) -> bool {
-        !self.is_closed() && self.bytes.load(Ordering::Acquire) >= MAX_BACKLOG_BYTES
+        !self.is_closed() && self.bytes.load(Ordering::Acquire) >= self.bound
     }
 
     /// Until the queue is under [`MAX_BACKLOG_BYTES`], or closed.
@@ -267,6 +304,10 @@ impl Backlog {
             }
             if !self.over() {
                 return Drained::Room;
+            }
+            #[cfg(any(test, feature = "test-support"))]
+            if self.told {
+                eprintln!("{TEST_WAIT_LINE} {}", self.bytes.load(Ordering::Acquire));
             }
             notified.await;
         }

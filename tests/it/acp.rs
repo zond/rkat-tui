@@ -60,12 +60,19 @@ struct Editor {
     next: u64,
     /// The task reading standard output.
     reader: tokio::task::JoinHandle<()>,
+    /// Whether the reader reads ([`Self::pause_reading`]).
+    reading: tokio::sync::watch::Sender<bool>,
 }
 
 impl Editor {
     /// `rkat-tui --acp` for the workspace `root` (its config directory the
     /// rig's), with `extra` arguments.
     fn spawn(root: &Path, extra: &[&str]) -> Self {
+        Self::spawn_with(root, extra, &[])
+    }
+
+    /// [`Self::spawn`] with `env` set for the subprocess.
+    fn spawn_with(root: &Path, extra: &[&str], env: &[(&str, &str)]) -> Self {
         let cfg = common::config_dir_for(root);
         let base = root.parent().unwrap();
         std::fs::create_dir_all(base.join("home")).unwrap();
@@ -85,6 +92,7 @@ impl Editor {
             .env("HOME", base.join("home"))
             .env_remove("XDG_RUNTIME_DIR")
             .env_remove("RUST_LOG")
+            .envs(env.iter().copied())
             .current_dir(root)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -97,9 +105,17 @@ impl Editor {
         let (tx, frames) = mpsc::unbounded_channel();
         let bad = Arc::new(Mutex::new(Vec::new()));
         let bad_lines = Arc::clone(&bad);
+        let (reading, mut read) = tokio::sync::watch::channel(true);
         let reader = tokio::spawn(async move {
             let mut lines = BufReader::new(stdout).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
+            loop {
+                // Paused ([`Editor::pause_reading`]): nothing more is read.
+                if read.wait_for(|on| *on).await.is_err() {
+                    break;
+                }
+                let Ok(Some(line)) = lines.next_line().await else {
+                    break;
+                };
                 match serde_json::from_str::<Value>(&line) {
                     Ok(frame) if frame["jsonrpc"] == "2.0" && frame.is_object() => {
                         let _ = tx.send(frame);
@@ -127,7 +143,24 @@ impl Editor {
             stderr,
             next: 0,
             reader,
+            reading,
         }
+    }
+
+    /// Read no more of the subprocess's standard output until
+    /// [`Self::resume_reading`] (an editor busy elsewhere): its writes
+    /// fill the pipe, then wait.
+    fn pause_reading(&self) {
+        self.reading.send_replace(false);
+    }
+
+    fn resume_reading(&self) {
+        self.reading.send_replace(true);
+    }
+
+    /// What the subprocess wrote on standard error so far.
+    fn said(&self) -> String {
+        self.stderr.lock().clone()
     }
 
     /// Stop reading the subprocess's standard output and close it (an
@@ -2002,21 +2035,28 @@ async fn a_btw_asks_no_question_of_another_run_and_cancels() {
     daemon.stop().await;
 }
 
-/// `/btw`, cancelled, then another `/btw` sent at once: the first's late
-/// end (its cancelled side call's error) answers nothing, and the second
-/// is answered with its own answer.
+/// `/btw`, cancelled, then another `/btw`: the first's late end (its
+/// cancelled side call's "cancelled", held in the daemon until the
+/// second's side call is open) answers nothing, and the second is answered
+/// with its own answer.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_cancelled_btws_late_end_does_not_answer_the_next() {
     let ws = Workspace::new();
-    let step = Step::Dynamic(Arc::new(|messages: &[meerkat_core::Message]| {
-        if format!("{messages:?}").contains("the first question") {
-            Step::Hang
-        } else {
-            Step::Text("the second answer")
+    let second_gate = Arc::new(Notify::new());
+    let step = Step::Dynamic(Arc::new({
+        let gate = Arc::clone(&second_gate);
+        move |messages: &[meerkat_core::Message]| {
+            if format!("{messages:?}").contains("the first question") {
+                Step::Hang
+            } else {
+                Step::Gated(Arc::clone(&gate), Box::new(Step::Text("the second answer")))
+            }
         }
     }));
     let llm = ScriptedLlmClient::new(vec![step; 4]);
     let daemon = daemon(&ws.root, &llm, &[]).await;
+    let local = daemon.local();
+    let hold = local.hold_cancelled_btws().await;
     let mut editor = Editor::spawn(&ws.root, &[]);
     editor.initialize().await;
     let session = editor.new_session(&ws.root).await;
@@ -2025,11 +2065,19 @@ async fn a_cancelled_btws_late_end_does_not_answer_the_next() {
     editor
         .notify("session/cancel", json!({"sessionId": session}))
         .await;
-    let second = editor.prompt(&session, "/btw the second question").await;
     assert_eq!(
         editor.answer(first).await["result"]["stopReason"],
         "cancelled"
     );
+    // The first's side call ended in the daemon; its answer is held.
+    let second = editor.prompt(&session, "/btw the second question").await;
+    llm.wait_call(1).await;
+    assert_eq!(local.cancelled_btws(), 0, "the first's end is held");
+    // The second's side call is open: the first's late end goes now, and
+    // only then the second's answer.
+    drop(hold);
+    common::until(|| local.cancelled_btws() == 1).await;
+    second_gate.notify_one();
     let second = editor.answer(second).await;
     assert_eq!(second["result"]["stopReason"], "end_turn", "{second}");
     assert_eq!(
@@ -2038,6 +2086,259 @@ async fn a_cancelled_btws_late_end_does_not_answer_the_next() {
     );
     let (status, _) = editor.close().await;
     assert!(status.success());
+    daemon.stop().await;
+}
+
+/// The model option value `value` of the options in `frame` (a
+/// `session/new` answer, a `set_config_option` answer or an update).
+fn model_value(options: &Value) -> Value {
+    options
+        .as_array()
+        .and_then(|options| options.iter().find(|o| o["id"] == "model"))
+        .map(|o| o["currentValue"].clone())
+        .unwrap_or(Value::Null)
+}
+
+/// The model option set from the editor to another allowed model: the
+/// conversation switches in place (a built-in endpoint's catalogued
+/// model: the agent is not seated again), the answer and a
+/// `config_option_update` carry the new value, and the next prompt runs
+/// on that model, on the same agent, and streams its answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_model_set_from_the_editor_runs_the_next_prompt_on_it() {
+    let ws = Workspace::new();
+    let llm = ScriptedLlmClient::new(vec![
+        Step::Text("on the first"),
+        Step::Text("on the second"),
+    ]);
+    let builtin = format!("endpoints.anthropic.models=[\"{MODEL}\", \"claude-opus-4-8\"]");
+    let daemon = daemon(&ws.root, &llm, &["--set", &builtin]).await;
+    let mut editor = Editor::spawn(&ws.root, &[]);
+    editor.initialize().await;
+    let opened = editor
+        .call("session/new", json!({"cwd": ws.root, "mcpServers": []}))
+        .await;
+    let session = opened["result"]["sessionId"].as_str().unwrap().to_string();
+    let options = &opened["result"]["configOptions"];
+    assert_eq!(
+        model_value(options),
+        format!("anthropic:{MODEL}"),
+        "{opened}"
+    );
+    let offered: Vec<&str> = options
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["id"] == "model")
+        .unwrap()["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["value"].as_str().unwrap())
+        .collect();
+    assert!(
+        offered.contains(&"anthropic:claude-opus-4-8"),
+        "{offered:?}"
+    );
+    let id = editor.prompt(&session, "first").await;
+    assert_eq!(editor.answer(id).await["result"]["stopReason"], "end_turn");
+    let name = agent(&daemon, &session).await;
+    for (value, answer) in [("anthropic:claude-opus-4-8", "on the second")] {
+        barrier(&mut editor).await;
+        editor.held.clear();
+        let set = editor
+            .call(
+                "session/set_config_option",
+                json!({"sessionId": session, "configId": "model", "value": value}),
+            )
+            .await;
+        assert_eq!(model_value(&set["result"]["configOptions"]), value, "{set}");
+        let told = editor
+            .take(move |f| {
+                f["params"]["update"]["sessionUpdate"] == "config_option_update"
+                    && model_value(&f["params"]["update"]["configOptions"]) == value
+            })
+            .await;
+        assert_eq!(told["params"]["sessionId"], session.as_str(), "{told}");
+        let id = editor.prompt(&session, "next").await;
+        assert_eq!(editor.answer(id).await["result"]["stopReason"], "end_turn");
+        assert_eq!(
+            chunks(&editor.updates_of(&session, "agent_message_chunk")),
+            answer
+        );
+        // The same agent, on the same conversation.
+        assert_eq!(agent(&daemon, &session).await, name);
+    }
+    let models: Vec<String> = llm.recorded().into_iter().map(|r| r.model).collect();
+    assert_eq!(models, [MODEL, "claude-opus-4-8"]);
+    let (status, _) = editor.close().await;
+    assert!(status.success());
+    daemon.stop().await;
+}
+
+/// The session's agent moved to another conversation (a TUI's `/new` on
+/// it): the editor is told that conversation's plan (none), its model
+/// (the option as the daemon reads it now) and, once it has one, its
+/// usage.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_plan_model_and_usage_follow_the_agent_to_another_conversation() {
+    let ws = Workspace::new();
+    let llm = ScriptedLlmClient::new(vec![
+        Step::Tool {
+            id: "t1",
+            name: "task_create",
+            args: json!({"subject": "read the parser", "description": ""}),
+        },
+        Step::TextUsage("planned", 1234),
+        Step::TextUsage("in the new one", 5678),
+    ]);
+    let allowed = format!("endpoints.anthropic.models=[\"{MODEL}\", \"claude-opus-4-8\"]");
+    let daemon = daemon(&ws.root, &llm, &["--set", &allowed]).await;
+    let mut editor = Editor::spawn(&ws.root, &[]);
+    editor.initialize().await;
+    let session = editor.new_session(&ws.root).await;
+    let id = editor.prompt(&session, "plan it").await;
+    assert_eq!(editor.answer(id).await["result"]["stopReason"], "end_turn");
+    // This conversation on another model, its plan and usage shown.
+    let set = editor
+        .call(
+            "session/set_config_option",
+            json!({"sessionId": session, "configId": "model", "value": "anthropic:claude-opus-4-8"}),
+        )
+        .await;
+    assert_eq!(
+        model_value(&set["result"]["configOptions"]),
+        "anthropic:claude-opus-4-8",
+        "{set}"
+    );
+    let planned = editor
+        .take(|f| {
+            f["params"]["update"]["sessionUpdate"] == "plan"
+                && f["params"]["update"]["entries"]
+                    .as_array()
+                    .is_some_and(|e| !e.is_empty())
+        })
+        .await;
+    assert_eq!(planned["params"]["sessionId"], session.as_str());
+    let before = editor
+        .take(|f| f["params"]["update"]["sessionUpdate"] == "usage_update")
+        .await["params"]["update"]["used"]
+        .as_u64()
+        .unwrap();
+    barrier(&mut editor).await;
+    editor.held.clear();
+
+    let name = agent(&daemon, &session).await;
+    let mut tui = tui_on(&ws.root, &name).await;
+    tui.send(Effect::NewSession);
+    let empty = editor
+        .take(|f| f["params"]["update"]["sessionUpdate"] == "plan")
+        .await;
+    assert_eq!(
+        empty["params"]["sessionId"],
+        session.as_str(),
+        "the editor's id stays"
+    );
+    assert_eq!(empty["params"]["update"]["entries"], json!([]), "{empty}");
+    let model = editor
+        .take(|f| f["params"]["update"]["sessionUpdate"] == "config_option_update")
+        .await;
+    // The model as the daemon reads the new conversation's.
+    let now = rkat_tui::client::remote::identity(
+        &daemon.connect_bound().await,
+        &daemon
+            .status()
+            .await
+            .agents
+            .iter()
+            .find(|row| row.name == name)
+            .and_then(|row| row.session_id.clone())
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        model_value(&model["params"]["update"]["configOptions"]),
+        format!("anthropic:{}", now.0),
+        "{model}"
+    );
+    // Its usage once it has one (a new conversation has none yet).
+    tui.send(Effect::StartTurn("go on".into()));
+    assert_eq!(tui.turn_finished().await.unwrap().text, "in the new one");
+    let after = editor
+        .take(|f| f["params"]["update"]["sessionUpdate"] == "usage_update")
+        .await;
+    assert_eq!(after["params"]["sessionId"], session.as_str());
+    let after = after["params"]["update"]["used"].as_u64().unwrap();
+    assert!(after >= 5678 && after != before, "{before} then {after}");
+    tui.quit().await;
+    let (status, _) = editor.close().await;
+    assert!(status.success());
+    daemon.stop().await;
+}
+
+/// A `session/load` of a history larger than the backlog's bound (made
+/// small here) while the editor does not read: the replay waits with the
+/// queue at most one message past the bound, and completes, every message
+/// replayed, once the editor reads.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_load_larger_than_the_backlog_waits_for_the_editor() {
+    const BOUND: usize = 16 * 1024;
+    const TURNS: usize = 24;
+    let ws = Workspace::new();
+    let answer: &'static str = Box::leak(format!("{}.", "a".repeat(4096)).into_boxed_str());
+    let llm = ScriptedLlmClient::new((0..TURNS).map(|_| Step::Text(answer)).collect());
+    let daemon = daemon(&ws.root, &llm, &[]).await;
+    let mut editor = Editor::spawn(&ws.root, &[]);
+    editor.initialize().await;
+    let session = editor.new_session(&ws.root).await;
+    let question = format!("{}?", "q".repeat(4096));
+    for _ in 0..TURNS {
+        let id = editor.prompt(&session, &question).await;
+        assert_eq!(editor.answer(id).await["result"]["stopReason"], "end_turn");
+    }
+    let (status, _) = editor.close().await;
+    assert!(status.success());
+
+    let bound = BOUND.to_string();
+    let mut again = Editor::spawn_with(
+        &ws.root,
+        &[],
+        &[(rkat_tui::acp::rpc::TEST_BACKLOG_ENV, bound.as_str())],
+    );
+    again.initialize().await;
+    again.pause_reading();
+    let load = again
+        .request(
+            "session/load",
+            json!({"sessionId": session, "cwd": ws.root, "mcpServers": []}),
+        )
+        .await;
+    // About 200 kB to replay: the pipe (64 kB) fills, then the queue up to
+    // the bound, and the replay waits.
+    let waiting = rkat_tui::acp::rpc::TEST_WAIT_LINE;
+    common::until(|| again.said().contains(waiting)).await;
+    again.resume_reading();
+    let loaded = again.answer(load).await;
+    assert!(loaded.get("result").is_some(), "{loaded}");
+    let users = again.updates_of(&session, "user_message_chunk").len();
+    let agents = again.updates_of(&session, "agent_message_chunk").len();
+    assert_eq!((users, agents), (TURNS, TURNS));
+    let (status, said) = again.close().await;
+    assert!(status.success());
+    let queued: Vec<usize> = said
+        .lines()
+        .filter_map(|line| line.strip_prefix(waiting))
+        .map(|n| n.trim().parse().unwrap())
+        .collect();
+    assert!(!queued.is_empty(), "{said}");
+    // At each wait: at the bound, past it by one message's update at most.
+    assert!(
+        queued
+            .iter()
+            .all(|&n| (BOUND..BOUND + 8 * 1024).contains(&n)),
+        "{queued:?}"
+    );
     daemon.stop().await;
 }
 

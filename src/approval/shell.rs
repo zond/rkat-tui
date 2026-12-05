@@ -1062,18 +1062,48 @@ pub fn allowlisted(command: &str, ctx: &PolicyContext<'_>) -> Result<(), NotAllo
     allowlisted_in(command, None, ctx)
 }
 
-/// Whether `command` runs git: a word of it is `git` or ends in `/git`
-/// (conservative: `echo git` counts too).
+/// The words of `command` as the shell reads them (quotes and escapes
+/// removed, redirect targets included); `None` when it does not lex.
+fn shell_words(command: &str) -> Option<Vec<String>> {
+    let tokens = lex(command).ok()?;
+    Some(
+        segments(tokens)
+            .into_iter()
+            .flat_map(|seg| {
+                seg.words
+                    .into_iter()
+                    .map(|word| word.text)
+                    .chain(seg.redirects.into_iter().map(|redirect| redirect.target))
+            })
+            .collect(),
+    )
+}
+
+/// The words of `command` split on blanks and the shell's punctuation,
+/// for a command the lexer does not take.
+fn text_words(command: &str) -> impl Iterator<Item = &str> {
+    command.split(|c: char| c.is_whitespace() || ";&|()`$<>\"'".contains(c))
+}
+
+/// Whether `command` runs git: a word of it, as the shell reads it
+/// (`g\it`, `gi''t` and `"git"` are `git`), is `git` or ends in `/git`.
+/// That covers every segment's command word past `command`, `builtin`
+/// and assignments, which is what the allowlist judges, and is
+/// conservative: `echo git` counts too. A command the lexer does not take
+/// is judged by its text.
 #[must_use]
 pub fn runs_git(command: &str) -> bool {
-    command
-        .split(|c: char| c.is_whitespace() || ";&|()`$<>\"'".contains(c))
-        .any(|word| word == "git" || word.ends_with("/git"))
+    let is_git = |word: &str| word == "git" || word.ends_with("/git");
+    match shell_words(command) {
+        Some(words) => words.iter().any(|word| is_git(word)),
+        None => text_words(command).any(is_git),
+    }
 }
 
 /// Whether `command` may change what git runs: `git config`, anything
-/// under `.git/`, a git config file, git's config environment, or the
-/// keys that name programs. Conservative: a read of them counts too.
+/// under `.git/` or in `.git` itself (`cd .git && … >> config`), a git
+/// config file, git's config environment, or the keys that name programs.
+/// Conservative: a read of them counts too.
 #[must_use]
 pub fn touches_git_config(command: &str) -> bool {
     const MARKS: [&str; 7] = [
@@ -1086,7 +1116,15 @@ pub fn touches_git_config(command: &str) -> bool {
         "diff.external",
     ];
     let lower = command.to_ascii_lowercase();
-    MARKS.iter().any(|mark| lower.contains(mark))
+    if MARKS.iter().any(|mark| lower.contains(mark)) {
+        return true;
+    }
+    let is_git_dir = |word: &str| {
+        let word = word.trim_end_matches('/').to_ascii_lowercase();
+        word == ".git" || word.ends_with("/.git")
+    };
+    let lexed = shell_words(command).is_some_and(|words| words.iter().any(|word| is_git_dir(word)));
+    lexed || text_words(command).any(is_git_dir)
 }
 
 /// Like [`allowlisted`], with an explicit working directory (the shell tool's
@@ -2157,7 +2195,7 @@ mod tests {
         ] {
             assert!(touches_git_config(touches), "{touches}");
         }
-        for not in ["git status", "cargo build", "ls -la src"] {
+        for not in ["git status", "cargo build", "ls -la src", "cat .gitignore"] {
             assert!(!touches_git_config(not), "{not}");
         }
         for runs in ["git status", "cd a && git log", "/usr/bin/git diff"] {
@@ -2165,6 +2203,46 @@ mod tests {
         }
         for not in ["ls", "cargo test", "gitk"] {
             assert!(!runs_git(not), "{not}");
+        }
+    }
+
+    /// Review 9's M6: the words the shell runs, not the text, decide
+    /// whether a command runs git; L7: `.git` itself as a word or path
+    /// component counts as touching git's configuration.
+    #[test]
+    fn git_runs_and_touches_are_judged_from_the_shell_s_words() {
+        for runs in [
+            "g\\it status",
+            "gi''t status",
+            "\"git\" log",
+            "command git status",
+            "LC_ALL=C builtin git diff",
+            "ls; 'git' status",
+            "/usr/bin/g\"it\" diff",
+        ] {
+            assert!(runs_git(runs), "{runs}");
+        }
+        // A command the lexer does not take is judged by its text.
+        assert!(runs_git("git status $(true)"));
+        for touches in [
+            "cd .git && printf '[core]\\nfsmonitor=x\\n' >> config",
+            "cd repo/.git/ && cat config",
+            "cd \".git\" && ls",
+            "cd .GIT",
+        ] {
+            assert!(touches_git_config(touches), "{touches}");
+        }
+    }
+
+    /// The allowlist and the latch agree: each spelling of `git status`
+    /// the allowlist takes as git is one `runs_git` sees.
+    #[test]
+    fn every_allowlisted_spelling_of_git_runs_git() {
+        let (_dir, root) = project();
+        let ctx = ctx(&root, false);
+        for spelled in ["g\\it status", "gi''t status", "\"git\" log"] {
+            assert!(allowlisted(spelled, &ctx).is_ok(), "{spelled}");
+            assert!(runs_git(spelled), "{spelled}");
         }
     }
 

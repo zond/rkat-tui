@@ -258,6 +258,9 @@ pub struct Wires {
     sockets: parking_lot::Mutex<HashMap<String, Result<Socket, String>>>,
     /// The ssh links of the wires to agents on other machines.
     ssh: Arc<SshLinks>,
+    /// Each ssh wire's turn at handing its remote daemon a new key, by
+    /// (agent, label): one at a time, in order.
+    handovers: parking_lot::Mutex<HashMap<(String, String), Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl std::fmt::Debug for Wires {
@@ -300,6 +303,7 @@ impl Wires {
             records: parking_lot::Mutex::new(records),
             sockets: parking_lot::Mutex::new(HashMap::new()),
             ssh: SshLinks::new(transport),
+            handovers: parking_lot::Mutex::new(HashMap::new()),
         });
         (wires, problem)
     }
@@ -572,9 +576,9 @@ impl Wires {
 
     /// Hold the links of `agent`'s ssh wires that are not held (a start,
     /// a switch), and hand the remote daemons this agent's new key where
-    /// it changed (a switch), off the call.
-    async fn restore_ssh(&self, agent: &str, cards: &[WireCard]) {
-        let current = self.card(agent).await.ok();
+    /// it changed (a switch) in a task of its own: a control call can take
+    /// up to its bound, and a switch does not wait for it.
+    fn restore_ssh(self: &Arc<Self>, agent: &str, cards: &[WireCard], current: Option<&WireCard>) {
         for card in cards {
             let Some(via) = &card.via else { continue };
             let label = card.label();
@@ -589,35 +593,77 @@ impl Wires {
                 self.ssh
                     .hold(agent, &label, spec.clone(), via.remote_limit, None);
             }
-            let Some(current) = &current else { continue };
+            let Some(current) = current else { continue };
             if current.pubkey == via.sent_key {
                 continue;
             }
-            let ours_there = WireCard {
-                address: format!("uds://{}", via.remote_forward.display()),
-                ssh_from: Some(this_machine()),
-                ..current.clone()
-            };
-            let request = Request::new(Op::Wire {
-                target: format!("{}/{}", card.workspace.display(), card.agent),
-                card: ours_there,
-            });
-            match self.ssh.transport().call(&spec.host, &spec.program, request).await {
-                Ok(reply) => match reply.into_result::<Wired>(&spec.host) {
-                    Ok(_) => {
-                        let mut updated = card.clone();
-                        if let Some(via) = &mut updated.via {
-                            via.sent_key.clone_from(&current.pubkey);
-                        }
-                        self.set_card(agent, &card.workspace, &card.agent, Some(updated));
-                        if let Err(err) = self.save() {
-                            tracing::warn!(%agent, peer = %label, error = %err, "the refreshed ssh wire's key is not recorded");
-                        }
+            let turn = Arc::clone(
+                self.handovers
+                    .lock()
+                    .entry((agent.to_string(), label))
+                    .or_default(),
+            );
+            tokio::spawn(Arc::clone(self).hand_over_key(
+                agent.to_string(),
+                card.clone(),
+                spec,
+                current.clone(),
+                turn,
+            ));
+        }
+    }
+
+    /// Hand the remote daemon of `agent`'s ssh wire `card` the agent's
+    /// card `current` (its new key), record it as sent, and tell the user
+    /// when it fails. One hand-over a wire at a time (`turn`), in order; one
+    /// whose key is no longer the agent's, or whose wire was removed, is
+    /// left to the next.
+    async fn hand_over_key(
+        self: Arc<Self>,
+        agent: String,
+        card: WireCard,
+        spec: LinkSpec,
+        current: WireCard,
+        turn: Arc<tokio::sync::Mutex<()>>,
+    ) {
+        let _turn = turn.lock().await;
+        let label = card.label();
+        let now = self.card(&agent).await.ok();
+        let stored = self.card_of(&agent, &card.workspace, &card.agent);
+        let Some(via) = stored.as_ref().and_then(|stored| stored.via.as_ref()) else {
+            return;
+        };
+        if now.is_none_or(|now| now.pubkey != current.pubkey) || via.sent_key == current.pubkey {
+            return;
+        }
+        let ours_there = WireCard {
+            address: format!("uds://{}", via.remote_forward.display()),
+            ssh_from: Some(this_machine()),
+            ..current.clone()
+        };
+        let request = Request::new(Op::Wire {
+            target: format!("{}/{}", card.workspace.display(), card.agent),
+            card: ours_there,
+        });
+        match self.ssh.transport().call(&spec.host, &spec.program, request).await {
+            Ok(reply) => match reply.into_result::<Wired>(&spec.host) {
+                Ok(_) => {
+                    // The record as it is now, its key marked as sent.
+                    let Some(mut updated) = self.card_of(&agent, &card.workspace, &card.agent)
+                    else {
+                        return;
+                    };
+                    if let Some(via) = &mut updated.via {
+                        via.sent_key.clone_from(&current.pubkey);
                     }
-                    Err(err) => self.ssh.tell(agent, format!("{label} does not know this agent's new conversation: {err}; /wire ssh://{}/{} again", spec.host, card.label())),
-                },
-                Err(err) => self.ssh.tell(agent, format!("{label} does not know this agent's new conversation: {err}; /wire ssh://{}/{} again once it can be reached", spec.host, card.label())),
-            }
+                    self.set_card(&agent, &card.workspace, &card.agent, Some(updated));
+                    if let Err(err) = self.save() {
+                        tracing::warn!(%agent, peer = %label, error = %err, "the refreshed ssh wire's key is not recorded");
+                    }
+                }
+                Err(err) => self.ssh.tell(&agent, format!("{label} does not know this agent's new conversation: {err}; /wire ssh://{}/{label} again", spec.host)),
+            },
+            Err(err) => self.ssh.tell(&agent, format!("{label} does not know this agent's new conversation: {err}; /wire ssh://{}/{label} again once it can be reached", spec.host)),
         }
     }
 
@@ -759,7 +805,7 @@ impl Wires {
     /// Make `agent`'s recorded edges again where the engine has none (its
     /// member was seated anew: a start, a switch). Best effort: a failure
     /// is logged.
-    pub async fn restore(&self, agent: &str) {
+    pub async fn restore(self: &Arc<Self>, agent: &str) {
         let cards = self
             .records
             .lock()
@@ -767,7 +813,10 @@ impl Wires {
             .get(agent)
             .cloned()
             .unwrap_or_default();
-        self.restore_ssh(agent, &cards).await;
+        if cards.iter().any(|card| card.via.is_some()) {
+            let current = self.card(agent).await.ok();
+            self.restore_ssh(agent, &cards, current.as_ref());
+        }
         for card in cards {
             let label = card.label();
             if self.has_edge(agent, &label).await {
