@@ -133,6 +133,34 @@ pub fn tokens(n: u64) -> String {
     tokens_with(n, false)
 }
 
+/// `text` safe to show: tabs expand to `tab_width` spaces, carriage
+/// returns are dropped, and every other control character (ESC included)
+/// and every bidirectional control ([`is_bidi_control`]) becomes `�`.
+/// Newlines are kept. The TUI draws with it; `rkat-tui --acp` cleans what
+/// an editor shows of an approval question with it.
+#[must_use]
+pub fn sanitize(text: &str, tab_width: usize) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '\n' => out.push('\n'),
+            '\t' => out.extend(std::iter::repeat_n(' ', tab_width)),
+            '\r' => {}
+            c if c.is_control() || is_bidi_control(c) => out.push('\u{fffd}'),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Bidirectional embedding, override and isolate controls (U+202A–U+202E,
+/// U+2066–U+2069): text the model or a tool wrote could reorder what is
+/// shown (a "Trojan Source" display), so they are replaced too.
+#[must_use]
+pub fn is_bidi_control(c: char) -> bool {
+    matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

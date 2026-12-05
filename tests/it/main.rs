@@ -14,6 +14,7 @@ mod fake;
 #[path = "common/rig.rs"]
 mod rig;
 
+mod acp;
 mod agents;
 mod approval_policy;
 mod approval_service;

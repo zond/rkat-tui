@@ -405,6 +405,39 @@ fn file_block(mention: &Mention, budget: &mut usize) -> String {
     out
 }
 
+/// A file's text as an editor holds it (unsaved changes included), attached
+/// as [`expand_mentions`] attaches a file read from disk: a `<file
+/// path="…" note="…">` block, at most [`MAX_FILE_BYTES`] of it within
+/// what is left of `budget` (a `[truncated]` line says so), or a one-line
+/// note when the budget is used up. `rkat-tui --acp` attaches an embedded
+/// resource of a prompt so.
+#[must_use]
+pub fn editor_block(path: &str, content: &str, budget: &mut usize) -> String {
+    let cap = MAX_FILE_BYTES.min(*budget);
+    if cap == 0 {
+        return note(
+            "file",
+            path,
+            "not attached: the 256 KiB attachment budget is used up",
+        );
+    }
+    let (kept, cut) = crate::text::head_bytes(content, cap);
+    *budget -= kept.len();
+    let mut out = format!(
+        "<file path=\"{}\" note=\"{}\">\n{kept}",
+        attr(path),
+        attr("the editor's text of it, unsaved changes included")
+    );
+    if !kept.is_empty() && !kept.ends_with('\n') {
+        out.push('\n');
+    }
+    if cut {
+        out.push_str("[truncated]\n");
+    }
+    out.push_str("</file>");
+    out
+}
+
 fn dir_block(mention: &Mention, root: &ProjectRoot, budget: &mut usize) -> String {
     let path = &mention.path;
     let mut entries: Vec<String> = crate::tools::mention_walker(root, &mention.abs)

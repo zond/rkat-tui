@@ -86,6 +86,12 @@ pub struct RecordedPrompt {
     /// next such call past plan mode's review).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub once_only: bool,
+    /// The tool call the dialog is about (the model's call id), so a client
+    /// that shows the calls by id can tie the question to its call
+    /// (`rkat-tui --acp`'s `session/request_permission`). `None` in a
+    /// rendering a build without it wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_use_id: Option<String>,
 }
 
 impl RecordedPrompt {

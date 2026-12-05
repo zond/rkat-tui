@@ -13,6 +13,11 @@
 //! session: a shell that hangs up every process group of the session
 //! when the terminal closes would stop it too (bash and zsh hang up only
 //! their own jobs).
+//!
+//! `rkat-tui --acp` without `--detach` starts it here too, as an ordinary
+//! child instead ([`Launch::Child`]: no `setsid`, the same process group),
+//! so an editor's process tree shows the agent under it; that client stops
+//! it when the editor's connection ends.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -248,6 +253,8 @@ pub const NOT_FORWARDED: &[&str] = &[
     "context_root",
     "list",
     "wire_remote",
+    "acp",
+    "detach",
     "rehome",
     "remove_state",
     "yes",
@@ -271,6 +278,18 @@ pub fn daemon_log(realm_root: &Path) -> PathBuf {
     realm_root.join("logs").join("rkat-tui-mob.stderr.log")
 }
 
+/// How a started daemon stands to the process that starts it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Launch {
+    /// Detached (the TUI's start on demand): a session of its own through
+    /// `setsid(1)`, else its own process group; it outlives its starter.
+    Detached,
+    /// An ordinary child (`rkat-tui --acp` without `--detach`): the same
+    /// session and process group, so the process tree shows it under the
+    /// editor that started this process; the starter stops it at its end.
+    Child,
+}
+
 /// Start `program` with `argv` in the background (its own process group,
 /// stdin closed, stdout and stderr appended to `log`) and reap it on a
 /// thread when it exits. `start_token` goes to the daemon in
@@ -287,6 +306,23 @@ pub fn spawn_daemon(
     argv: &[OsString],
     log: &Path,
     start_token: Option<&str>,
+) -> Result<(u32, tokio::sync::oneshot::Receiver<DaemonExit>), ClientError> {
+    spawn_daemon_as(program, argv, log, start_token, Launch::Detached)
+}
+
+/// [`spawn_daemon`], detached or as an ordinary child ([`Launch`]). Either
+/// way its standard input is closed and its output goes to `log`, never to
+/// this process's standard output (which `--acp` keeps for its protocol).
+///
+/// # Errors
+///
+/// As [`spawn_daemon`].
+pub fn spawn_daemon_as(
+    program: &Path,
+    argv: &[OsString],
+    log: &Path,
+    start_token: Option<&str>,
+    launch: Launch,
 ) -> Result<(u32, tokio::sync::oneshot::Receiver<DaemonExit>), ClientError> {
     let spawn_error = |source| ClientError::Spawn {
         program: program.to_path_buf(),
@@ -317,7 +353,11 @@ pub fn spawn_daemon(
             "no such program",
         )));
     }
-    let mut command = match setsid_program() {
+    let setsid = match launch {
+        Launch::Detached => setsid_program(),
+        Launch::Child => None,
+    };
+    let mut command = match setsid {
         // `setsid` runs the daemon in place (same pid) when it is not a
         // process group leader, which a child of the TUI is not.
         Some(setsid) => {
@@ -328,7 +368,7 @@ pub fn spawn_daemon(
         None => {
             let mut command = std::process::Command::new(program);
             #[cfg(unix)]
-            {
+            if launch == Launch::Detached {
                 use std::os::unix::process::CommandExt as _;
                 command.process_group(0);
             }
@@ -737,6 +777,47 @@ mod tests {
             nix::unistd::Pid::from_raw(i32::try_from(pid).unwrap()),
             nix::sys::signal::Signal::SIGTERM,
         );
+    }
+
+    /// A daemon started as a child stays in this process's session and
+    /// process group (an editor's tree shows it under `rkat-tui --acp`).
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_child_daemon_stays_in_the_starters_process_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = daemon_log(dir.path());
+        let (pid, mut exited) = spawn_daemon_as(
+            Path::new("/bin/sh"),
+            &["-c".into(), "exec sleep 5".into()],
+            &log,
+            None,
+            Launch::Child,
+        )
+        .unwrap();
+        let fields = |stat: &str| -> Vec<String> {
+            stat.rsplit_once(')')
+                .unwrap()
+                .1
+                .split_whitespace()
+                .map(str::to_string)
+                .collect()
+        };
+        let theirs = fields(&std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap());
+        let ours = fields(&std::fs::read_to_string("/proc/self/stat").unwrap());
+        // ppid, process group and session: this process's.
+        assert_eq!(theirs[1], std::process::id().to_string());
+        assert_eq!(theirs[2], ours[2], "the same process group");
+        assert_eq!(theirs[3], ours[3], "the same session");
+        assert!(exited.try_recv().is_err(), "still running");
+        let _ = nix::sys::signal::kill(
+            nix::unistd::Pid::from_raw(i32::try_from(pid).unwrap()),
+            nix::sys::signal::Signal::SIGTERM,
+        );
+        let exit = tokio::time::timeout(Duration::from_secs(10), exited)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(exit.status.contains("signal"), "{exit:?}");
     }
 
     /// The start token reaches the daemon in its environment, and a

@@ -521,6 +521,8 @@ impl fmt::Debug for ApprovalEngine {
 struct Facts<'a> {
     action: Action<'a>,
     subjects: Vec<String>,
+    /// The model's id of the call (its dialog names it).
+    call_id: &'a str,
 }
 
 /// What evaluating a call found: the verdict, and what the audit line and
@@ -1204,7 +1206,11 @@ impl ApprovalEngine {
         } = caller;
         let action = Action::parse(call.name, call.args, call.origin);
         let subjects = action.subjects(&self.root);
-        let facts = Facts { action, subjects };
+        let facts = Facts {
+            action,
+            subjects,
+            call_id: call.id,
+        };
         self.builds.snapshot(session_id);
         let evaluated = self.evaluate(caller, &facts).await;
         self.remember_block(session_id, agent, &facts, &evaluated);
@@ -2845,6 +2851,7 @@ fn escalation_prompt(
                 .filter(|_| !once_only)
                 .map(GrantTarget::describe),
             once_only,
+            tool_use_id: Some(facts.call_id.to_string()),
         },
     }
 }

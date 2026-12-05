@@ -250,6 +250,22 @@ pub struct Args {
     #[arg(long, hide = true)]
     pub wire_remote: bool,
 
+    /// Run as an editor's agent: speak the Agent Client Protocol (JSON-RPC)
+    /// on standard input and output instead of drawing the terminal UI. An
+    /// editor such as Zed starts `rkat-tui --acp` itself; each of its
+    /// sessions is a new agent of the session's workspace's daemon, which
+    /// is attached to when it runs and else started as a child of this
+    /// process and stopped when the editor disconnects. The engine flags
+    /// (`--model`, `--set`, …) apply to a daemon it starts.
+    #[arg(long, conflicts_with_all = ["prompt", "resume", "continue_last", "attach", "context_root", "list"])]
+    pub acp: bool,
+
+    /// With `--acp`: start the workspace's daemon detached, as the TUI
+    /// does, and leave it and the editor's agents running when the editor
+    /// disconnects (as `/detach`).
+    #[arg(long, requires = "acp")]
+    pub detach: bool,
+
     /// Re-home the state of a workspace that moved: the state REF names
     /// (its id, or the path the workspace had; `--list` shows both) serves
     /// this workspace from now on. State this workspace already has is

@@ -6595,3 +6595,218 @@ Tests: `ui::tests::images::*` (among them
 Kitty drawing and clearing on a real terminal, and the query's tty read
 itself, are covered by no test (`TestBackend` shows cells only; the
 parser is tested over bytes).
+
+## `rkat-tui --acp`: an editor's agent over the Agent Client Protocol, phase 1 (2026-12-05)
+
+What was built: a mode of the `rkat-tui` binary (`--acp`, `--detach`)
+that speaks ACP v1 on standard input and output and is one more client
+of the workspace's daemon (`src/acp/`). Each ACP session is a new agent
+(`AgentChoice::New`), its ACP id the agent's name; the session's `cwd` is
+the workspace, and one process serves one workspace (a second `cwd`
+resolving to another workspace is refused naming both), in as many
+sessions as the editor opens, each its own agent and its own daemon
+connection, so their updates never mix. It reuses the
+client's transport, launch, `remote`, `Push` decoding and `Approvals`; it
+does not go through `src/ui/` (one type, `ui::EscalationId`, comes along
+with `client::approvals`). The translation from the engine's events to
+`session/update`s is new and pure (`acp::translate`), as are the turn's
+end (`acp::turn`), the permission mapping (`acp::permission`) and the
+prompt's content (`acp::prompt`).
+
+Dead route, the official Rust SDK (`agent-client-protocol` =5.6.1, its
+schema crate =1.22.0): it was built on first and fit tokio well (`Send`
+handlers, `$/cancel_request` from a cancelled `SentRequest`, method-not-
+found and parse errors by itself), but both crates turn on `serde_json`'s
+`preserve_order` unconditionally, and Cargo unifies features across the
+build: every `serde_json::Value` of the binary, the engine's request
+bodies and tool schemas included, became an `IndexMap` keeping insertion
+order, which risks provider prompt-cache misses and hashes over JSON
+nobody can audit the engine for. It showed as one changed test
+(`bootstrap::mcp_import::tests::trust_shows_the_project_s_files_as_written_while_on`:
+servers in file order) and four error types past clippy's
+`result_large_err` bound (`Value` grew). The owner's decision: drop the
+SDK and write the subset here. Every change made for it was reverted; the
+lock file is HEAD's. `acp::schema::tests::json_objects_keep_sorted_keys`
+fails the day a dependency turns `preserve_order` on again.
+
+What replaces it: `acp::schema`, serde types for exactly the v1 messages
+answered or sent (names and spellings from the v1 documentation,
+cross-checked against the reference schema crate's source; unknown
+fields and `_meta` ignored on input; each type round-trips the
+documentation's examples), and `acp::rpc`, the JSON-RPC 2.0 loop:
+requests and notifications in order to `acp::Shared::dispatch`, which
+never waits (`session/new` runs in a task of its own; a prompt and a
+cancel go to the session's task); this side's requests under fresh
+numeric ids with their waiters, withdrawn by `$/cancel_request`; a line
+that is not JSON `-32700` with `id: null` (not echoed), a batch or a
+message without a method `-32600`, an unknown method `-32601`, bad
+params `-32602`, an unknown session `-32002` with `data.sessionId`, an
+answer to an id never sent dropped with a line on stderr; every frame
+through one ordered channel to stdout, so a turn's updates precede its
+answer. `acp::wire` reads standard input on a thread of its own (tokio's
+stdin reader would hold the runtime's shutdown open after a signal while
+the editor keeps the pipe), each line bounded at 8 MiB: a longer one is
+read to its end and stands as `[]`, answered with one short `-32600`.
+
+Design decisions:
+
+- **Process model.** `client::launch::spawn_daemon_as` with
+  `Launch::Child` (the one launch site, extended: no `setsid`, the same
+  process group, so an editor's process tree shows the daemon under
+  `rkat-tui --acp`); the TUI's `Launch::Detached` is unchanged. At the end
+  of input, or SIGTERM/SIGINT/SIGHUP, each session leaves as `/quit`
+  does (`rkat/quit`), the owner (the session that presented the start
+  token) last so that a daemon this process started and nobody else uses
+  terminates; a quit the daemon would ask the user about (`Ask`: it did
+  not start it, or an agent is detached) detaches instead, so a daemon
+  that ran before keeps running. A started child is waited for (its
+  reaper's exit status is said on stderr). `--detach` starts as the TUI
+  does and `rkat/detach`es every session.
+- **Standard output** carries only `acp::rpc`'s frames: tracing goes to
+  stderr (`warn` unless `RUST_LOG`), every message of this mode is an
+  `eprintln!`, the daemon's output is its log file as for the TUI, and
+  `launch::spawn_daemon_as` never inherits standard output.
+- **The turn's end** is the TUI's rule on positive evidence: the daemon's
+  `rkat/idle` naming a run this turn saw end, with no run of it open; an
+  idle notice from before a run start is dropped. The stop reason is the
+  last run's end: its last model response (`max_tokens`; `refusal` for a
+  refusal or a content filter), the engine's turn limit
+  (`max_turn_requests`), a cancellation; any other failed run is an
+  error answer with the engine's message.
+- **Cancel** is `rkat/interrupt` bound to the run seen open (else the
+  daemon's current one), with the prompt's input so an unread prompt is
+  taken back; a prompt taken back before any run, or no run left, answers
+  `cancelled` at once; otherwise the run's end and the idle notice do; 10
+  s without them sends the hard interrupt, 10 s more answers `cancelled`
+  anyway (said on stderr), so the editor never hangs.
+- **Approvals.** The dialog's rendering now names the call it asks
+  about: `RecordedPrompt::tool_use_id`, from the engine's `ToolCall::id`
+  through `Facts::call_id` (`#[serde(default)]`, so a rendering without it
+  still reads; the stored decisions keep their text and digest). The
+  editor's question is tied to that id when the stream showed the call,
+  else to the newest open call of the tool, else the call is introduced
+  under the id. Options: allow once, allow for this session (only with
+  the dialog's grant, named with its scope, as `allow_always`), reject;
+  not "allow and add a rule" (a lasting rule in the realm's files from an
+  editor click) nor Stop. An option not offered is a denial with a
+  comment. A `cancelled` outcome or an error decides nothing (the
+  interrupt, another client or the timeout ends the decision). Questions
+  are asked only while a prompt of the session runs and is not cancelled.
+- **Prompt content.** Text joined as sent; a `resource_link` inside the
+  workspace becomes an `@path` word, so `mentions::expand_mentions`
+  attaches it exactly as the TUI does (the classifier's user words stay
+  the typed ones); outside it, or a path with a space, stays plain text;
+  an embedded text resource is attached as the editor's text
+  (`mentions::editor_block`, same budget and cut); image, audio and blob
+  are refused (`promptCapabilities` offers none); at most 1 MiB in all.
+- **Not streamed:** runs nobody prompted from the session (peer messages,
+  schedules) are ignored while no prompt is open, approval questions
+  included (they stay with the other clients or time out).
+- The editor's MCP servers, system prompt and additional directories are
+  ignored and named on stderr; `authenticate` answers `-32602` (no
+  method; the keys are the daemon's).
+
+Dead routes: the TUI's runner (`client::runner`) is bound to the UI's
+`Effect`/`Msg` contract and was not reused; `ui::transcript::tool_line`
+gives better titles but is the UI's, so `acp::translate::title` is a
+small table of its own. A daemon killed mid-turn is covered by the same
+path as one stopped between prompts (the connection's notifications end:
+the open prompt is an error answer, later ones too), tested only for the
+latter: a rig daemon stopped with a model call held stalls its stop.
+
+Review fixes (same day, before any commit):
+
+- **After a cancel nothing is decided by the editor.** `session/cancel`
+  withdraws and drops every open question; an answer that still comes
+  (or one to a turn that is over) is ignored (`Session::answered`).
+- **The question is cleaned and shown whole.** `text::sanitize` (moved
+  from `ui::markdown`, which calls it) replaces control and bidirectional
+  characters in the title, the arguments and the options' names; the
+  arguments sit in a fence longer than any backtick run inside them; up
+  to 64 KiB they are whole, past it cut and said so, and then the session
+  grant is not offered. The grant's option id carries 12 hex digits of
+  the SHA-256 of its scope, so an editor's remembered "always" of another
+  scope is not offered and denies.
+- **A stop of an unused daemon needs proof.** `reach` takes an endpoint
+  whose pid is not its child for another start's (attached, never
+  stopped by this process; its own child is stopped); `stop_unused`
+  reads `rkat/status` with a probe and stops only the child it started,
+  with no client and no detached agent (`may_stop_unused`).
+- **A child that never comes up is stopped and reaped** (SIGTERM, 10 s,
+  SIGKILL; the reaper's exit awaited) (`daemon::stop_child`).
+- **A prompt cannot hang on a lost event.** The session takes the
+  agent's events from every stream of its connection, each once by its
+  `{epoch, seq}` (`client::catchup::Mark`), and reopens an ended stream
+  from that mark; a reload (`AGENT_RELOADED` on the send) reopens it and
+  sends the prompt again once. When the daemon says the agent is idle
+  with the prompt admitted and nothing held, the turn settles: by the
+  runs seen when their end was seen, else after a 2 s grace for a late
+  end event `end_turn` only if a run of it was seen end, `cancelled` if
+  cancelled, otherwise `-32603` saying the end was not seen
+  (`Runs::on_idle`, `after_grace`). The engine names a run in its
+  events from `runtime_started_run_id` (`AgentRunner::live_run_identity`),
+  which is unset only for an agent outside the runtime, never ours; a run
+  without an id is counted all the same. A run left open by a forced
+  `cancelled` is stale (`turn::Stale`): its late events and its end are
+  dropped, never taken for the next prompt.
+- **Cancelled is never said of a prompt that may still run.** The forced
+  `cancelled` after 20 s is answered only when the interrupt said the
+  prompt's input was taken back or read, or a run of it was seen;
+  otherwise the turn waits for the daemon's idle notice. The daemon's
+  send names no input only for a member not run by a local runtime
+  (`remote::send`), never one of its agents; without an input id the
+  interrupt cannot take the prompt back, so this wait is what holds.
+- **Setup and leave cannot cross**: `leave` sets `closing` under the
+  setup lock, and a `session/new` after it is refused before it reaches
+  a daemon.
+- **Helpers' questions**: matched by call id, by tool name only without
+  one; a helper's question gets a card of its own, closed when its
+  decision is answered or ends; a call its question introduced is
+  updated by its request, never reported twice.
+- **Prompts**: `file:` URIs lose `?query` and `#fragment` before
+  decoding, a decoded NUL is refused, another host is plain text, and
+  mentions and embedded texts share the one 256 KiB budget; the
+  mentions' file reads run in `spawn_blocking`.
+- **Signals and tasks**: a second signal while leaving ends the process
+  (exit 1), the started child sent SIGTERM and not waited for; a session
+  task that panics or ends answers its open prompt `-32603` and
+  withdraws its questions (`session::watch`).
+- **Memory**: the translator forgets every call at a turn's end; the
+  outgoing queue is counted (`rpc::Backlog`), and past 8 MiB unread the
+  sessions stop reading the daemon's notifications (they wait in the
+  client transport's channel) rather than dropping updates; standard
+  input is read through a channel of 4 lines.
+
+Tests: `acp::schema::tests::*` (`json_objects_keep_sorted_keys` and the
+documentation's examples round-tripped), `acp::rpc::tests::*`,
+`acp::translate::tests::*`, `acp::turn::tests::*`,
+`acp::permission::tests::*`, `acp::prompt::tests::*`,
+`acp::wire::tests::frames_are_lines_and_an_oversized_one_is_replaced`,
+`client::launch::tests::a_child_daemon_stays_in_the_starters_process_group`;
+`tests/it/acp.rs`: `an_editor_prompts_and_the_answer_streams_to_end_turn`,
+`a_call_the_gate_asks_about_runs_after_the_editor_allows_it`,
+`a_call_the_editor_rejects_is_denied`,
+`a_cancel_mid_turn_answers_cancelled`,
+`another_client_answering_first_withdraws_the_editors_question`,
+`the_editor_closing_mid_turn_ends_the_process_cleanly`,
+`oversized_and_unsupported_input_is_refused_with_protocol_errors`,
+`a_daemon_gone_fails_the_prompt_with_a_protocol_error`,
+`the_daemon_it_started_is_its_child_and_stops_at_the_end_of_input`,
+`sigterm_leaves_as_the_end_of_input_does`,
+`two_sessions_in_one_workspace_are_two_agents`,
+`with_detach_the_daemon_and_its_agent_keep_running`,
+`an_allow_after_session_cancel_is_not_applied`,
+`an_answer_after_the_turn_ended_is_ignored`,
+`a_question_of_a_run_the_editor_did_not_prompt_is_not_asked`,
+`allow_session_grants_exactly_the_named_scope`,
+`a_stream_reopen_mid_turn_still_ends_the_turn`; unit tests
+`acp::daemon::tests::{stop_unused_leaves_a_daemon_with_clients_running, our_child_that_lost_the_start_race_is_not_ours, a_child_daemon_that_never_comes_up_is_stopped_and_reaped}`,
+`acp::session::tests::{a_helpers_question_does_not_take_over_the_parents_call, a_session_task_that_ends_early_answers_its_open_prompt}`,
+`acp::tests::a_session_new_racing_end_of_input_starts_no_daemon`,
+`acp::turn::tests::{a_run_without_an_id_does_not_strand_the_turn, an_idle_agent_without_the_turns_end_seen_settles_honestly, a_stale_runs_late_events_after_a_forced_cancel_are_dropped}`,
+`acp::permission::tests::{a_bidi_control_in_a_permission_question_is_replaced, arguments_sit_in_a_fence_longer_than_any_inside, arguments_past_the_bound_are_cut_said_so_and_not_granted_for_the_session, a_session_id_of_another_scope_replayed_is_denied}`,
+`acp::prompt::tests::{file_uri_fragment_is_stripped, a_file_uri_decoding_to_nul_is_refused, a_file_uri_of_another_host_stays_plain_text, mentions_and_embedded_texts_share_one_budget}`,
+`acp::translate::tests::a_call_introduced_by_its_question_is_updated_not_repeated`.
+Each integration test drives the real
+binary over pipes and fails on any standard-output line that is not a
+JSON-RPC frame.

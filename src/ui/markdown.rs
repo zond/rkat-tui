@@ -1204,25 +1204,10 @@ fn wrap_tokens(toks: Vec<Tok>, avail: usize) -> Vec<(bool, Vec<Piece>)> {
 /// Tabs expand to spaces, carriage returns are dropped and every other control
 /// character (including ESC) becomes `�`. Newlines are preserved.
 pub fn sanitize(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for ch in text.chars() {
-        match ch {
-            '\n' => out.push('\n'),
-            '\t' => out.extend(std::iter::repeat_n(' ', TAB_WIDTH)),
-            '\r' => {}
-            c if c.is_control() || is_bidi_control(c) => out.push('\u{fffd}'),
-            c => out.push(c),
-        }
-    }
-    out
+    crate::text::sanitize(text, TAB_WIDTH)
 }
 
-/// Bidirectional embedding, override and isolate controls (U+202A–U+202E,
-/// U+2066–U+2069): text the model or a tool wrote could reorder what the
-/// terminal shows (a "Trojan Source" display), so they are replaced too.
-pub(crate) fn is_bidi_control(c: char) -> bool {
-    matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
-}
+pub(crate) use crate::text::is_bidi_control;
 
 /// `lines` with every bidirectional control in a span replaced by `�`: the
 /// one pass at each boundary where lines reach the screen (a block's lines,

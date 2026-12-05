@@ -2,6 +2,31 @@
 
 ## [Unreleased]
 
+### Added
+
+- `rkat-tui --acp`: rkat-tui as an editor's agent over the Agent Client
+  Protocol (v1, on standard input and output), for Zed and other ACP
+  editors. Each editor session is a new agent of the session's
+  workspace's daemon, one more client beside the TUI: prompts with text,
+  linked files (attached as `@` mentions) and embedded files (the
+  editor's text); the answer, the thinking and every tool call streamed
+  with its title, kind, location, status and result; the gate's
+  questions asked in the editor tied to their call (allow once, allow for
+  this session, reject; whichever client answers first wins), shown
+  cleaned and whole up to 64 KiB, a helper's on a card of its own;
+  cancel, which withdraws every open question. Several sessions in one
+  workspace, each its own agent. A reload of the agent under a prompt
+  reopens its stream from the last event and sends the prompt again; a
+  turn whose end was lost settles on the daemon's idle notice.
+  Without `--detach` a daemon it starts is its own child and stops when
+  the editor disconnects, and a daemon that ran already keeps running;
+  with `--detach` it is started detached and the agents keep running.
+  Not yet: loading a conversation, diffs, plans, modes, the model choice,
+  slash commands; the editor's MCP servers are ignored, and its file
+  system and terminal are not used (the manual's "Editors (ACP)").
+- The approval dialog's rendering names the tool call it asks about
+  (`tool_use_id`), so a client can tie the question to the call.
+
 ## [0.1.14] - 2026-12-05
 
 ### Added

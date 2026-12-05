@@ -93,6 +93,9 @@ pub enum TuiError {
     ClassifierCheck(String),
     #[error("the classifier model is outside the targets (the report above says how)")]
     ClassifierOutside,
+    /// `rkat-tui --acp`: the editor's connection failed.
+    #[error(transparent)]
+    Acp(#[from] crate::acp::AcpError),
     /// The terminal UI failed.
     #[error(transparent)]
     Ui(#[from] crate::ui::UiError),
@@ -210,6 +213,7 @@ impl TuiError {
             | Self::ToolGateway(_)
             | Self::Daemon(_)
             | Self::ClassifierCheck(_)
+            | Self::Acp(_)
             | Self::Ui(_) => 1,
             Self::ClassifierOutside => 3,
         }

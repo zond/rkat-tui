@@ -24,6 +24,7 @@ on rkat-tui itself.
 - [Several agents](#several-agents): [`/agents`](#agents), [`/quit` and `/detach`](#quit-and-detach), [Messages between agents](#messages-between-agents), [`contacts`](#contacts), [Connecting helpers](#connecting-helpers), [What is and is not kept apart](#what-is-and-is-not-kept-apart)
 - [Wiring agents across workspaces](#wiring-agents-across-workspaces): [Agents on another machine (over ssh)](#agents-on-another-machine-over-ssh)
 - [Timers and watches](#timers-and-watches): [Schedules](#schedules), [Tools an agent reveals](#tools-an-agent-reveals), [File watches](#file-watches)
+- [Editors (ACP)](#editors-acp): [What works](#what-works), [What does not (yet)](#what-does-not-yet), [The daemon's life](#the-daemons-life)
 
 ## Overview
 
@@ -3240,3 +3241,127 @@ A watch lives until the turn that made it ends; with `"once": true`,
 until its first event instead (even past the turn). Changes made by the
 agent's own `write_file` and `edit_file` are not reported back to it;
 changes its shell makes are.
+
+## Editors (ACP)
+
+`rkat-tui --acp` is the agent of an editor that speaks the [Agent Client
+Protocol](https://agentclientprotocol.com/) (version 1), such as Zed. The
+editor starts it as a subprocess and talks JSON-RPC on its standard input
+and output; it draws nothing. It is one more client of the workspace's
+daemon, beside any TUI: the agent, its tools, the confinement and the
+approval gate are the daemon's, exactly as for the TUI.
+
+Each editor session is a new agent of the workspace (`main-<id>`, also
+the session's id), as a fresh `rkat-tui` start gets one. The workspace is
+the session's working directory. One `rkat-tui --acp` serves one
+workspace: a second session in another directory is refused (start
+another agent server for it); several sessions in the same workspace
+work, each its own agent.
+
+A Zed configuration (`settings.json`; the path is where your binary
+lives):
+
+```json
+{
+  "agent_servers": {
+    "rkat-tui": {
+      "type": "custom",
+      "command": "/opt/tools/bin/rkat-tui",
+      "args": ["--acp"],
+      "env": {}
+    }
+  }
+}
+```
+
+The engine flags go in `args` as on a command line (`--model`, `--set`,
+`--no-auto`, …); they apply to a daemon this process starts, not to one
+that runs already (it says so on standard error). The model keys are
+the daemon's, from its environment and `tui.toml`: the editor offers no
+login (`authenticate` has no method).
+
+### What works
+
+- Prompts of text. A file or directory the editor links (an `@` mention
+  in Zed) is attached as a TUI `@` mention is, read from disk (a line in
+  the link, `#L10`, is dropped: the whole file is attached); a link
+  outside the workspace, or to another host, stays a plain path. A file
+  the editor embeds is attached as the editor holds it, unsaved changes
+  included. Linked and embedded files share the one 256 KiB attachment
+  budget; the prompt is at most 1 MiB in all. Images and audio are not
+  offered. A prompt sent while the session's previous one still runs is
+  refused (`-32600`): wait for its answer, or cancel it.
+- The answer streams as it is written, the model's thinking as thought,
+  and every tool call with its title, kind (read, edit, search, execute,
+  fetch, other), the file and line it works on, its status and its
+  result (cut to 8000 characters).
+- A call the gate asks about is asked in the editor, tied to its tool
+  call (a helper's call gets a card of its own): **Allow once**, **Allow
+  for this session: …** (when the TUI's dialog would offer that grant,
+  named with its scope) and **Reject**. The call's arguments are shown
+  whole, cleaned of control and bidirectional characters as in the TUI,
+  up to 64 KiB; past that they are cut, the question says so, and only
+  Allow once and Reject are offered. "Allow and add a rule" and Stop are
+  not offered. Whichever client answers first wins: a TUI attached to
+  the same agent can answer, and the editor's question is then
+  withdrawn. An answer the editor did not offer counts as a rejection,
+  and so does a remembered "always" of another scope (the option's id
+  names its scope). Only a prompt of the editor's own is asked about: a
+  question of a run the editor did not start stays with the TUIs.
+- Cancel (Zed's stop button) withdraws every open question (an answer
+  that still comes decides nothing) and interrupts the run as Esc does;
+  the prompt ends `cancelled` once the run stopped, forced after 10 s;
+  after 10 s more it is answered `cancelled` when the prompt can no
+  longer run unseen, else when the agent is idle.
+- A prompt ends `end_turn`, `max_tokens`, `max_turn_requests` (the
+  engine's turn limit), `refusal` or `cancelled`; a run that failed is
+  an error answer with the engine's reason.
+
+### What does not (yet)
+
+Not offered: loading or resuming an earlier conversation, diffs, the
+task checklist as a plan, permission modes, the model choice, slash
+commands, helpers as sub-agents. The editor's file system and terminal
+are never used: the agent reads and writes the workspace on disk, so it
+does not see a buffer you have not saved (except a file you embed in the
+prompt). **MCP servers the editor passes are ignored** (they would run
+unreviewed, outside the gate; standard error says which): configure MCP
+servers in `tui.toml` or `.mcp.json` as for the TUI. A run nobody
+prompted from the editor (another agent's message, a schedule) is not
+shown in it; a TUI attached to the agent shows it. Anything else the
+editor calls is answered method-not-found.
+
+### The daemon's life
+
+Without `--detach` the agent is visibly the editor's. If the workspace's
+daemon runs already, `rkat-tui --acp` attaches to it and leaves it
+running when the editor disconnects (its agent detached, so `rkat-tui
+-c` joins it, or retired when other clients are attached). Otherwise it
+starts `rkat-tui-mob` as its own child, in the same process group (the
+process tree shows it under the editor), and stops it when the editor
+closes the connection or ends `rkat-tui --acp` with SIGTERM, SIGINT or
+SIGHUP, as `/quit` stops a daemon its TUI started: a turn still running
+is interrupted, the agents retire, their conversations stay. A second
+signal during that ends the process at once (exit status 1): a daemon
+it started is sent SIGTERM (it stops and keeps its agents for the next
+start) and not waited for. A `kill -9` of `rkat-tui --acp` cannot do any
+of that: the daemon then keeps running (`rkat-tui --list` shows it). A
+daemon it started that never comes up is stopped (SIGTERM, then SIGKILL)
+and not left behind; one that lost the start to another daemon of the
+workspace is stopped, and that other daemon is attached to as one this
+process did not start.
+
+With `--acp --detach` the daemon is started on demand as the TUI starts
+it (detached), and at the end every agent of the editor is left running,
+detached, as `/detach` leaves it.
+
+When the editor stops reading what the agent sends (more than 8 MiB
+waiting), the session takes no more of the agent's events until it
+catches up: nothing is dropped; the events wait, unread, in its
+connection to the daemon.
+
+Standard output carries nothing but protocol messages. What the process
+has to say (the daemon it started, what it ignored, why it ended) goes
+to standard error, which editors keep in their logs; set `RUST_LOG` for
+more. The daemon's own output is in the realm's
+`logs/rkat-tui-mob.stderr.log`, as for the TUI.

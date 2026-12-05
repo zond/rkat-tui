@@ -27,6 +27,9 @@ and it works with any model you can reach.
   machines over ssh.
 - **Timers and file watches.** An agent can wake itself on a schedule or
   when files change.
+- **In your editor too.** `rkat-tui --acp` is the agent of an editor
+  that speaks the Agent Client Protocol, such as Zed, on the same daemon
+  and approval gate.
 - **Your project stays clean.** Conversations, approvals and logs live
   under `~/.rkat/tui/`, not in the repository.
 

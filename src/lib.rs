@@ -39,6 +39,7 @@
 //! - `ui` — ratatui application
 //! - `daemon` — the `rkat-tui-mob` daemon: the engine's JSON-RPC router over loopback TCP
 //! - `client` — the TUI against the workspace's daemon (attach, start on demand)
+//! - `acp` — `rkat-tui --acp`: an editor's agent over the Agent Client Protocol, a client of the daemon
 //! - `workbench` — what the client does on this side of the agent (`!`, `/remember`, `/export`, prices, models)
 
 /// This build: the crate version, plus the git commit when built from the
@@ -162,6 +163,13 @@ pub mod client;
 #[cfg(not(feature = "test-support"))]
 pub(crate) mod client;
 
+// `rkat-tui --acp`: an editor's agent over the Agent Client Protocol, one
+// more client of the daemon. Internal like the modules above.
+#[cfg(feature = "test-support")]
+pub mod acp;
+#[cfg(not(feature = "test-support"))]
+pub(crate) mod acp;
+
 #[cfg(test)]
 mod state_fixtures;
 
@@ -212,6 +220,12 @@ pub use ui::UiError;
 pub async fn run(args: Args) -> Result<(), TuiError> {
     if args.wire_remote {
         return client::wire_remote::serve_stdio().await;
+    }
+    if args.acp {
+        // As below: a `--mcp-server` that does not read is refused before a
+        // daemon is started with it.
+        bootstrap::mcp::command_line_servers(&args.mcp_server)?;
+        return acp::run(args).await;
     }
     if args.list {
         client::list::print(
