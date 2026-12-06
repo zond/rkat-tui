@@ -23,6 +23,7 @@
 //! quit is seated again under that agent's name ([`Agents::bind`]).
 
 mod checkpoint;
+mod direct;
 pub mod endings;
 mod names;
 mod notes;
@@ -132,6 +133,9 @@ pub struct Agents {
     interrupted: endings::Interrupted,
     /// The notes of helpers' endings held for them ([`endings`]).
     held: endings::HeldNotes,
+    /// The notes of the user's direct exchanges with helpers held for idle
+    /// agents ([`direct`]).
+    direct: direct::DirectNotes,
     table: parking_lot::Mutex<BTreeMap<String, Agent>>,
     /// One seat or retire at a time: two `new` binds seat two agents, a
     /// `recent` bind never sees half of one.
@@ -196,6 +200,7 @@ impl Agents {
             sent: sent::SentNotes::default(),
             interrupted: endings::Interrupted::default(),
             held,
+            direct: direct::DirectNotes::default(),
             table: parking_lot::Mutex::new(BTreeMap::new()),
             seating: tokio::sync::Mutex::new(()),
             clock: AtomicU64::new(0),

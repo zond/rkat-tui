@@ -854,6 +854,9 @@ impl Agents {
     /// steer that this run started with reached it after all, and goes.
     pub(crate) fn helpers_run_started(self: &Arc<Self>, name: &str, prompt: Option<&str>) {
         self.interrupted.0.lock().remove(name);
+        // The notes of the user's direct exchanges with its helpers that
+        // no message of the user's took go into this run (`super::direct`).
+        self.direct_run_started(name);
         if !self.held.holds(name) {
             return;
         }

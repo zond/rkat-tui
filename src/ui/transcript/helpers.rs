@@ -17,6 +17,14 @@ use crate::ui::render::{SPINNER, SPINNER_FRAME_MS};
 /// Maximum characters of a helper header's last-activity preview.
 pub const MAX_HELPER_PREVIEW: usize = 60;
 
+/// The label over a message the user wrote to a helper directly, in its
+/// view.
+pub const DIRECT_LABEL: &str = "you, directly";
+/// [`DIRECT_LABEL`] while the daemon has not answered the send.
+pub const DIRECT_SENDING: &str = "you, directly · sending…";
+/// [`DIRECT_LABEL`] of a send the daemon refused.
+pub const DIRECT_NOT_SENT: &str = "you, directly · not sent";
+
 /// How long a helper that ended stays on the helper panel, dim with its
 /// ending word, before it leaves it.
 pub const PANEL_LINGER: std::time::Duration = std::time::Duration::from_secs(10);
@@ -248,6 +256,11 @@ pub(super) struct Helpers {
     /// The clock of the last update ([`Transcript::settle_helpers`]): an
     /// ended helper leaves the panel [`PANEL_LINGER`] after it ended.
     panel_now: Option<Instant>,
+    /// The messages this client wrote to helpers directly and shows in
+    /// their views already, by the helper's label: the helper's own echo
+    /// of one (its run's input, the boundary that took it) is not shown
+    /// again.
+    echoes: Vec<(String, String)>,
     /// The spinner clock of running helper headers (set by the first
     /// header).
     clock: Option<Instant>,
@@ -823,16 +836,106 @@ impl Transcript {
         }
     }
 
+    /// The user wrote `text` to the helper `header` from its view: shown
+    /// there at once as the user's, pending (`DIRECT_SENDING`) until the
+    /// daemon answers ([`Self::helper_message_settled`]). Its block.
+    pub fn helper_message_sent(&mut self, header: BlockId, text: &str) -> BlockId {
+        if let Some(Block::Helper(fold)) = self.block(header) {
+            let label = fold.label.clone();
+            self.helpers.echoes.push((label, text.trim().to_string()));
+        }
+        self.push_scoped(
+            Some(header),
+            Block::Task {
+                label: DIRECT_SENDING.to_string(),
+                text: text.trim().to_string(),
+            },
+        )
+    }
+
+    /// The daemon answered the message whose block is `block`: delivered
+    /// (`Ok`), its label says so; refused, its label says it was not sent
+    /// and a notice in the helper's view says why.
+    pub fn helper_message_settled(&mut self, block: BlockId, result: &Result<(), String>) {
+        let header = self.owner_of(block);
+        let mut text = None;
+        if let Some(Block::Task { label, text: words }) = self.block_mut(block) {
+            *label = match result {
+                Ok(()) => DIRECT_LABEL.to_string(),
+                Err(_) => DIRECT_NOT_SENT.to_string(),
+            };
+            text = Some(words.clone());
+        }
+        let Err(why) = result else {
+            return;
+        };
+        if let (Some(header), Some(text)) = (header, text) {
+            if let Some(Block::Helper(fold)) = self.block(header) {
+                let label = fold.label.clone();
+                self.helpers
+                    .echoes
+                    .retain(|(helper, words)| !(*helper == label && *words == text));
+            }
+            self.push_scoped(
+                Some(header),
+                Block::Notice {
+                    level: super::NoticeLevel::Warn,
+                    text: format!("not sent: {why}"),
+                },
+            );
+        }
+    }
+
+    /// The user's message to the helper `helper` written directly
+    /// (`words`, the daemon's marker taken off) as its view shows it: the
+    /// user's own, unless this client showed it already when it sent it.
+    fn helper_direct(&mut self, helper: &HelperScope<'_>, words: &str) {
+        let label = match self.block(helper.header) {
+            Some(Block::Helper(fold)) => fold.label.clone(),
+            _ => return,
+        };
+        let echo = (label, words.to_string());
+        if let Some(at) = self.helpers.echoes.iter().position(|seen| *seen == echo) {
+            self.helpers.echoes.remove(at);
+            return;
+        }
+        self.push_scoped(
+            Some(helper.header),
+            Block::Task {
+                label: DIRECT_LABEL.to_string(),
+                text: words.to_string(),
+            },
+        );
+    }
+
+    /// Input written into a running helper's run at a boundary
+    /// (`content`): a message the user wrote to it directly is shown as
+    /// the user's ([`Self::helper_direct`]); the helper's other inputs show
+    /// when a run starts with them.
+    pub(super) fn helper_boundary(&mut self, helper: &HelperScope<'_>, content: &str) {
+        if let Some(words) = crate::daemon::composed::direct_words(content) {
+            let words = words.to_string();
+            self.helper_direct(helper, &words);
+        }
+    }
+
     /// A run of the helper `helper` started on `input` (`None`: a
     /// continuation without one): the input is shown in its view as the
     /// main transcript shows a prompt. Its first is its task, given by its
     /// parent (a fork's opens with the line that it carries its parent's
     /// conversation, which is not shown again); a peer message is shown
-    /// with its sender; any other later input as a message.
+    /// with its sender; a message the user wrote to it directly as the
+    /// user's; any other later input as a message.
     pub(super) fn helper_input(&mut self, helper: &HelperScope<'_>, input: Option<&str>) {
         let Some(input) = input.map(str::trim).filter(|text| !text.is_empty()) else {
             return;
         };
+        if let Some(words) = crate::daemon::composed::direct_words(input) {
+            let words = words.to_string();
+            self.helper_direct(helper, &words);
+            self.update_fold(helper.header, |f| f.inputs += 1);
+            return;
+        }
         let first = matches!(self.block(helper.header), Some(Block::Helper(f)) if f.inputs == 0);
         let parent = helper.parent.as_deref().unwrap_or("its parent");
         let mut blocks = Vec::new();

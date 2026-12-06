@@ -529,6 +529,36 @@ impl Runner {
         );
     }
 
+    /// Send `text` the user wrote in the helper `path`'s view to that
+    /// helper (`rkat/helper_send`): the answer goes to the view as
+    /// [`Msg::HelperSent`] `id`, a refusal in the daemon's own words.
+    pub(super) fn helper_send(&self, id: u64, path: Vec<String>, text: String) {
+        let say = self.say();
+        let Some(connection) = self.connection() else {
+            let _ = say.ui_tx.send(Msg::HelperSent {
+                id,
+                result: Err("rk is not connected to the daemon".to_string()),
+            });
+            return;
+        };
+        tokio::spawn(async move {
+            let params = protocol::HelperSendParams { path, text };
+            let sent = bounded(
+                CALL_TIMEOUT,
+                remote::call::<protocol::method::HelperSend>(&connection, &params),
+            )
+            .await;
+            let result = match sent {
+                Ok(_) => Ok(()),
+                Err(CallFailure::Failed(crate::client::ClientError::Rpc { message, .. })) => {
+                    Err(message)
+                }
+                Err(err) => Err(err.to_string()),
+            };
+            let _ = say.ui_tx.send(Msg::HelperSent { id, result });
+        });
+    }
+
     /// The picker's confirmed retire: `name` leaves the workspace through
     /// the daemon (`rkat/retire_agent`), which refuses an agent in use.
     /// The picker stays open: once the daemon confirms, it lists the agents

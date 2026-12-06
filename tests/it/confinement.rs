@@ -1099,8 +1099,10 @@ fn home_setup(home: &HomePaths, args: &[&str]) -> Setup {
 /// `sandbox.git_config`), and is unsigned although that file asks for
 /// signing (the shell's `GIT_CONFIG_*` turn it off: no signing agent is
 /// reachable); an `[include]` of a file outside the grants is skipped
-/// without a word. With the setting off the commit fails for want of an
-/// identity, as it did before. The command sets `HOME` to the fake home,
+/// without a word. With the setting off the fake home's identity is not
+/// seen (git's guessing from the host turned off, so the commit fails on
+/// any host). git's automatic maintenance runs in the foreground, never
+/// "setsid failed". The command sets `HOME` to the fake home,
 /// standing in for the daemon's own (the confined shell gets the daemon's
 /// `HOME`).
 #[cfg(target_os = "linux")]
@@ -1128,10 +1130,15 @@ async fn a_confined_git_commit_takes_the_user_s_git_identity_unsigned() {
     assert!(output.contains("ALIAS=[]"), "{output}");
     assert!(!output.contains("include"), "{output}");
 
+    // The setting off: the fake home's config is not seen. git may guess
+    // an identity from the host (a runner's passwd entry and qualified
+    // host name do), so guessing is turned off in this half
+    // (`user.useConfigOnly`): with nothing configured the commit fails
+    // whatever the host, and no commit carries the fake home's name.
     let ws = Workspace::new();
     let (home, paths) = fake_home(&ws);
     let command = leak(format!(
-        "export HOME='{}'; git init -q r && cd r && git commit --allow-empty -q -m probe && echo COMMITTED; echo END",
+        "export HOME='{}'; git init -q r && cd r && git -c user.useConfigOnly=true commit --allow-empty -q -m probe && echo COMMITTED; git log -1 --format='AUTHOR=[%an]' 2>/dev/null; echo END",
         home.display()
     ));
     let (output, _) = run_shell(
@@ -1142,7 +1149,29 @@ async fn a_confined_git_commit_takes_the_user_s_git_identity_unsigned() {
     .await;
     assert!(output.contains("END"), "{output}");
     assert!(!output.contains("COMMITTED"), "{output}");
-    assert!(output.contains("Author identity unknown"), "{output}");
+    assert!(!output.contains("Someone Example"), "{output}");
+    assert!(output.contains("auto-detection is disabled"), "{output}");
+
+    // git's automatic maintenance runs in the foreground there: detached
+    // it calls `setsid`, which the sandbox refuses ("fatal: setsid
+    // failed"). Two packs over a limit of one make `gc --auto` run.
+    let ws = Workspace::new();
+    let (home, paths) = fake_home(&ws);
+    let command = leak(format!(
+        "export HOME='{}'; git init -q r && cd r \
+         && git commit --allow-empty -q -m one && git repack -q -d \
+         && git commit --allow-empty -q -m two && git repack -q -d \
+         && echo \"PACKS=$(ls .git/objects/pack/*.pack | wc -l)\" \
+         && git -c gc.autoPackLimit=1 gc --auto; echo \"GC=$?\"; \
+         echo \"PACKS-AFTER=$(ls .git/objects/pack/*.pack | wc -l)\"; echo END",
+        home.display()
+    ));
+    let (output, _) = run_shell(&ws, home_setup(&paths, &[]), json!({ "command": command })).await;
+    assert!(output.contains("END"), "{output}");
+    assert!(output.contains("PACKS=2"), "{output}");
+    assert!(!output.contains("setsid failed"), "{output}");
+    assert!(output.contains("GC=0"), "{output}");
+    assert!(output.contains("PACKS-AFTER=1"), "{output}");
 }
 
 /// An `sshd` of the test's own, as the test user, on a loopback port:
@@ -1285,7 +1314,19 @@ async fn ssh_in_the_sandbox_reads_the_granted_keys_and_pushes_over_ssh() {
         return;
     };
     let port = sshd.port;
-    let user = std::env::var("USER").unwrap();
+    // The login sshd checks, from the passwd entry (a runner's `USER` may
+    // be unset).
+    #[allow(clippy::disallowed_methods)] // test-only: the test user's name
+    let user = String::from_utf8(
+        std::process::Command::new("id")
+            .arg("-un")
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap()
+    .trim()
+    .to_string();
     let host_public = std::fs::read_to_string(server.join("host_key.pub")).unwrap();
     let host_public: Vec<&str> = host_public.split_whitespace().take(2).collect();
     let known = format!("[127.0.0.1]:{port} {}\n", host_public.join(" "));
@@ -1396,5 +1437,49 @@ async fn ssh_in_the_sandbox_reads_the_granted_keys_and_pushes_over_ssh() {
     .await;
     assert!(output.contains("PUSHED"), "{output}");
     assert_eq!(pushed("alternative"), "alternative");
+
+    // The setting on and the user's own `core.sshCommand` naming a second
+    // key, with `~` and a quoted option, which the sshd alone accepts now:
+    // the push goes with that key (the user's command runs, its `-i`
+    // first), through our config and known hosts (its `gitbox` and the
+    // host's key are only there). The shell's `HOME` is the daemon's.
+    let other = home.join(".ssh/other_key");
+    host_run(
+        "ssh-keygen",
+        &[
+            "-q",
+            "-t",
+            "ed25519",
+            "-N",
+            "",
+            "-C",
+            "other",
+            "-f",
+            other.to_str().unwrap(),
+        ],
+    );
+    std::fs::write(&authorized, public(&other)).unwrap();
+    let fresh = Workspace::new();
+    let command = leak(format!(
+        "echo \"SANDBOX-HOME=[$HOME]\"; export HOME='{h}'; git init -q r && cd r \
+         && git config core.sshCommand 'ssh -i ~/.ssh/other_key -o \"IdentitiesOnly yes\"' \
+         && git commit --allow-empty -q -m own && git remote add origin gitbox:{remote} \
+         && git push -q origin HEAD:refs/heads/own && echo PUSHED; echo END",
+        h = home.display(),
+        remote = remote.display()
+    ));
+    let (output, _) = run_shell(
+        &fresh,
+        home_setup(&paths, &[]),
+        json!({ "command": command }),
+    )
+    .await;
+    let daemon_home = std::env::var("HOME").unwrap();
+    assert!(
+        output.contains(&format!("SANDBOX-HOME=[{daemon_home}]")),
+        "{output}"
+    );
+    assert!(output.contains("PUSHED"), "{output}");
+    assert_eq!(pushed("own"), "own");
     drop(sshd);
 }

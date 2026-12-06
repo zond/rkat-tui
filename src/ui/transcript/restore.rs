@@ -94,6 +94,16 @@ fn restored_user(text: String) -> Vec<Block> {
             text: line.to_string(),
         }];
     }
+    // The user's words and the notes of a direct exchange with a helper
+    // that waited for them: the words, then the notes' one dim line.
+    if let Some((words, _)) = crate::daemon::composed::split_direct_notes(&text) {
+        let mut blocks = restored_user(words.to_string());
+        blocks.push(Block::Notice {
+            level: super::NoticeLevel::Info,
+            text: crate::daemon::composed::DIRECT_LABEL.to_string(),
+        });
+        return blocks;
+    }
     // The user's words and the waited note behind them, one run's input.
     if let Some(words) = crate::daemon::composed::before_waited(&text) {
         let mut blocks = restored_user(words.to_string());

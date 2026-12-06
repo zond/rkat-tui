@@ -528,6 +528,70 @@ fn ctrl_c_on_the_focused_pane_s_helper_tab_asks_to_stop_its_helper() {
     assert_eq!(app.stop_confirmation(), None);
 }
 
+/// The pane's Helper tab has the helper's input at its bottom. It takes
+/// the keys only while the pane has the focus and shows that tab: typing
+/// writes to the helper (never to the main draft), Enter sends it, Esc
+/// clears it first and then gives the focus back, Left/Right change the
+/// tab only while it is empty. With the focus on the conversation the
+/// keys are the conversation's.
+#[test]
+fn the_helper_tab_has_an_input_that_takes_keys_while_focused() {
+    let (mut app, _, fork) = pane_helper_app();
+    let buffer = draw(&mut app, 120, 24);
+    let pane = column_rows(&buffer, PANE_X, 120);
+    let prompt = pane
+        .iter()
+        .position(|r| r.starts_with("› write to fork-1 directly"))
+        .unwrap_or_else(|| panic!("no input row: {pane:#?}"));
+    assert!(pane[prompt - 1].starts_with("───"), "{pane:#?}");
+    // Not focused: typing is the conversation's.
+    type_str(&mut app, "main");
+    assert_eq!(app.input.text(), "main");
+    assert!(app.helper_draft(fork).is_none_or(|draft| draft.is_empty()));
+    // Focused on the Helper tab: typing is the helper's.
+    app.update(alt('o'));
+    type_str(&mut app, "ab");
+    assert!(app.sidebar_focused());
+    assert_eq!(app.input.text(), "main");
+    assert_eq!(app.helper_draft(fork).unwrap().text(), "ab");
+    // Left moves in the text; the tab stays.
+    app.update(key(KeyCode::Left));
+    assert_eq!(app.sidebar_tab(), PaneTab::Helper);
+    type_str(&mut app, "x");
+    assert_eq!(app.helper_draft(fork).unwrap().text(), "axb");
+    let buffer = draw(&mut app, 120, 24);
+    let pane = column_rows(&buffer, PANE_X, 120);
+    assert!(pane.iter().any(|r| r == "› axb"), "{pane:#?}");
+    // Enter sends it.
+    assert_eq!(
+        app.update(key(KeyCode::Enter)),
+        vec![Effect::HelperSend {
+            id: 0,
+            path: vec!["fork-1".into()],
+            text: "axb".into(),
+        }]
+    );
+    assert!(app.sidebar_focused());
+    assert_eq!(app.input.text(), "main");
+    let buffer = draw(&mut app, 120, 24);
+    let pane = column_rows(&buffer, PANE_X, 120).join("\n");
+    assert!(pane.contains("you, directly · sending…"), "{pane}");
+    // Esc clears a draft, then gives the focus back.
+    type_str(&mut app, "zz");
+    app.update(key(KeyCode::Esc));
+    assert!(app.sidebar_focused());
+    assert!(app.helper_draft(fork).unwrap().is_empty());
+    app.update(key(KeyCode::Esc));
+    assert!(!app.sidebar_focused());
+    // Empty, Left/Right change the tab.
+    app.update(alt('o'));
+    app.update(key(KeyCode::Left));
+    assert_eq!(app.sidebar_tab(), PaneTab::Status);
+    // On another tab, typing is the conversation's again.
+    type_str(&mut app, "!");
+    assert_eq!(app.input.text(), "main!");
+}
+
 /// A drag of the divider whose release a dialog took ends with it: once
 /// the dialog is answered, a drag in the transcript selects text and the
 /// pane keeps its width.

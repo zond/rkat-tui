@@ -548,6 +548,12 @@ pub enum Msg {
         /// Who was told and when, when anyone was.
         told: Option<String>,
     },
+    /// The daemon answered the send `id` of a message to a helper
+    /// ([`Effect::HelperSend`]): delivered, or refused and why.
+    HelperSent {
+        id: u64,
+        result: Result<(), String>,
+    },
     /// `/compact now`: the engine took the request, so the session's next
     /// compaction check compacts (or why it did not). The
     /// `CompactionStarted`/`Completed` events confirm the compaction itself;
@@ -1025,6 +1031,16 @@ pub enum Effect {
     /// refusal answers with a notice, the ending with
     /// [`Msg::HelperEnded`]).
     StopHelper(Vec<String>),
+    /// Send `text` the user wrote in the view of the helper `path` (its
+    /// labels, outermost first) to that helper directly
+    /// (`rkat/helper_send`; answered with [`Msg::HelperSent`] naming
+    /// `id`).
+    HelperSend {
+        /// The client's number of this send (its block in the view).
+        id: u64,
+        path: Vec<String>,
+        text: String,
+    },
     /// `/audit [n]`: show the daemon's audit log's last lines for this
     /// client's agent (answered with a notice).
     Audit(Option<usize>),
@@ -1590,6 +1606,9 @@ pub struct App {
     sidebar: sidebar::Sidebar,
     /// Ctrl-C in a full view asked whether to stop its helper.
     stop_asked: Option<helpers::StopAsk>,
+    /// What the user writes to helpers from their views
+    /// ([`helpers::HelperInputs`]).
+    helper_inputs: helpers::HelperInputs,
     /// The view settings (`ui.sidebar`, `ui.checklist`) this client
     /// toggled whose writes the daemon has not all answered: the pushes of
     /// them meanwhile are this client's own, older than what it shows, and
@@ -1688,6 +1707,7 @@ impl App {
             helper_view: None,
             sidebar: sidebar::Sidebar::default(),
             stop_asked: None,
+            helper_inputs: helpers::HelperInputs::default(),
             recording: Vec::new(),
             bell: true,
             focused: true,
@@ -2306,6 +2326,7 @@ impl App {
                 self.transcript
                     .helper_ended(&path, ending, &how, told.as_deref());
             }
+            Msg::HelperSent { id, result } => self.helper_sent(id, result),
             Msg::ResetTranscript(blocks) => {
                 // A switch or a reattach: the plan's question was the
                 // transcript's (its Plan tab stays while the conversation
@@ -2315,6 +2336,9 @@ impl App {
                 self.panel_selected = None;
                 self.helper_view = None;
                 self.sidebar.helper = None;
+                // The helpers' drafts and unanswered sends were the old
+                // transcript's blocks'.
+                self.helper_inputs = helpers::HelperInputs::default();
                 // The notices' blocks go (their numbers start again).
                 self.sidebar.files.notice_targets.clear();
                 self.transcript.reset(blocks);

@@ -178,18 +178,20 @@ pub fn draw_at(frame: &mut Frame<'_>, app: &mut App, now: Instant) {
             body
         }
     };
-    // A helper's full view in place of the transcript has no input: one
-    // row says how to go back instead.
-    let in_view = app.helper_view().is_some();
+    // A helper's full view in place of the transcript has its own input
+    // (what the user writes to that helper), or, for a helper that takes
+    // no messages, a dim line saying why; the main input is not drawn.
+    let view = app.helper_view();
+    let in_view = view.is_some();
     // The input block has only a top border, so its inner width is the
     // area's; the prompt prefix takes two columns of each visual row.
-    app.input.set_wrap_width(
-        usize::from(main.width)
-            .saturating_sub(INPUT_PREFIX_W)
-            .max(1),
-    );
-    let input_rows = if in_view {
-        0
+    let wrap = usize::from(main.width)
+        .saturating_sub(INPUT_PREFIX_W)
+        .max(1);
+    app.input.set_wrap_width(wrap);
+    let input_rows = if let Some(header) = view {
+        app.set_helper_wrap(header, wrap);
+        helper_input_rows(app, header)
     } else if app.search().is_some() {
         1
     } else {
@@ -229,8 +231,8 @@ pub fn draw_at(frame: &mut Frame<'_>, app: &mut App, now: Instant) {
     if !question.is_empty() {
         frame.render_widget(Paragraph::new(question), question_area);
     }
-    if in_view {
-        draw_view_hint(frame, app, input_area);
+    if let Some(header) = view {
+        draw_view_input(frame, app, header, input_area);
     } else {
         draw_input(frame, app, input_area, now);
         if app.modal.is_none() {
@@ -466,18 +468,87 @@ pub(super) fn stop_question_lines(
     lines
 }
 
-/// The row in place of the input while a helper's full view replaces the
-/// transcript: the input's top border, its title naming the keys (and
-/// that a draft waits), the unread count on the right as the input's.
-fn draw_view_hint(frame: &mut Frame<'_>, app: &App, area: Rect) {
-    let t = app.theme();
-    let running = app
-        .helper_view()
-        .and_then(|header| match app.transcript.block(header) {
-            Some(Block::Helper(fold)) => Some(fold.state.is_running()),
-            _ => None,
+/// The rows of the input of the helper `header`'s view: its draft's
+/// visual rows (at most [`MAX_INPUT_LINES`], one when empty), or the one
+/// dim line of a helper that takes no messages.
+pub(super) fn helper_input_rows(app: &App, header: BlockId) -> u16 {
+    match app.helper_input_state(header) {
+        super::helpers::HelperInputState::Open => app.helper_draft(header).map_or(1, |draft| {
+            draft.layout().len().clamp(1, MAX_INPUT_LINES) as u16
+        }),
+        super::helpers::HelperInputState::Closed(_) => 1,
+    }
+}
+
+/// The input of the helper `header`'s view as lines at most `rows` high
+/// (its draft after the `› ` prompt, the rows around the cursor; empty, a
+/// dim line saying where Enter sends), and where its cursor is in them
+/// (column, row); a helper that takes no messages: its dim line, no
+/// cursor.
+pub(super) fn helper_input_lines(
+    app: &App,
+    header: BlockId,
+    rows: usize,
+    t: &Theme,
+) -> (Vec<Line<'static>>, Option<(usize, usize)>) {
+    let dim = Style::default().add_modifier(Modifier::DIM);
+    let label = match app.transcript.block(header) {
+        Some(Block::Helper(fold)) => fold.label.clone(),
+        _ => String::new(),
+    };
+    if let super::helpers::HelperInputState::Closed(why) = app.helper_input_state(header) {
+        return (vec![Line::styled(why, dim)], None);
+    }
+    let prompt = Span::styled("› ", prompt_style(t));
+    let Some(draft) = app.helper_draft(header).filter(|draft| !draft.is_empty()) else {
+        let hint = format!("write to {label} directly (Enter sends)");
+        return (
+            vec![Line::from(vec![prompt, Span::styled(sanitize(&hint), dim)])],
+            Some((INPUT_PREFIX_W, 0)),
+        );
+    };
+    let layout = draft.layout();
+    let (cursor_row, cursor_col) = draft.cursor_visual(&layout);
+    let rows = rows.max(1);
+    let first = cursor_row.saturating_sub(rows - 1);
+    let text = draft.lines();
+    let lines = layout
+        .rows()
+        .iter()
+        .skip(first)
+        .take(rows)
+        .map(|vr| {
+            let raw: String = text
+                .get(vr.line)
+                .map(|l| l.chars().skip(vr.start).take(vr.end - vr.start).collect())
+                .unwrap_or_default();
+            let lead = if vr.line == 0 && vr.start == 0 {
+                prompt.clone()
+            } else {
+                Span::raw("  ")
+            };
+            let mut spans = vec![lead];
+            spans.extend(input_spans(&raw, draft.chips(), t));
+            Line::from(spans)
         })
-        .unwrap_or(false);
+        .collect();
+    (
+        lines,
+        Some((INPUT_PREFIX_W + cursor_col, cursor_row - first)),
+    )
+}
+
+/// The input under a helper's full view in place of the transcript: the
+/// top border, its title naming the keys (and that the main draft waits),
+/// the unread count on the right as the input's; under it the helper's
+/// own input ([`helper_input_lines`]), the cursor in it.
+fn draw_view_input(frame: &mut Frame<'_>, app: &App, header: BlockId, area: Rect) {
+    let t = app.theme();
+    let (running, label) = match app.transcript.block(header) {
+        Some(Block::Helper(fold)) => (fold.state.is_running(), fold.label.clone()),
+        _ => (false, String::new()),
+    };
+    let open = app.helper_input_state(header) == super::helpers::HelperInputState::Open;
     // The most needed first: a narrow terminal clips the end.
     let stop = if running { " · Ctrl-C stops it" } else { "" };
     let draft = if app.input.is_empty() {
@@ -485,7 +556,13 @@ fn draw_view_hint(frame: &mut Frame<'_>, app: &App, area: Rect) {
     } else {
         " · your draft is kept"
     };
-    let title = format!(" Esc/Enter back{stop}{draft} · PgUp/PgDn scroll · Ctrl+↑/↓ next helper ");
+    let title = if open {
+        format!(
+            " Enter sends to {label} · Esc back{stop}{draft} · PgUp/PgDn scroll · Ctrl+↑/↓ next helper "
+        )
+    } else {
+        format!(" Esc/Enter back{stop}{draft} · PgUp/PgDn scroll · Ctrl+↑/↓ next helper ")
+    };
     let mut block = BorderBlock::default()
         .borders(Borders::TOP)
         .border_style(t.faint)
@@ -503,7 +580,21 @@ fn draw_view_hint(frame: &mut Frame<'_>, app: &App, area: Rect) {
             .right_aligned(),
         );
     }
+    let inner = block.inner(area);
     frame.render_widget(block, area);
+    let (lines, cursor) = helper_input_lines(app, header, usize::from(inner.height), t);
+    frame.render_widget(Paragraph::new(lines), inner);
+    if let Some((col, row)) = cursor
+        && app.modal.is_none()
+        && inner.height > 0
+    {
+        let x = u16::try_from(usize::from(inner.x) + col).unwrap_or(u16::MAX);
+        let y = inner.y + u16::try_from(row).unwrap_or(0);
+        frame.set_cursor_position(Position::new(
+            x.min(inner.right().saturating_sub(1)),
+            y.min(inner.bottom().saturating_sub(1)),
+        ));
+    }
 }
 
 /// The helper panel under the input: one line per helper, indented by

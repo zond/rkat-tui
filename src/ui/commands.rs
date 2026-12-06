@@ -754,7 +754,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         help: &[
             (
                 "/sidebar",
-                "show or hide the side pane right of the conversation (Alt+S):\nits Status tab lists the tasks, the live helpers, the model\nand the context; its Helper tab shows the helper Enter opened;\nonly on a terminal at least 100 columns wide",
+                "show or hide the side pane right of the conversation (Alt+S):\nits Status tab lists the tasks, the live helpers, the model\nand the context; its Helper tab shows the helper Enter opened, with an input to it;\nonly on a terminal at least 100 columns wide",
             ),
             (
                 "/sidebar on|off",
@@ -1057,7 +1057,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         help: &[
             (
                 "/helpers, /tasks",
-                "open a list of this conversation's live helpers (sub-agents:\nrunning, or seated and idle): label, model, kind, state, calls\nand tokens, nested ones indented; a shows the ended ones too\n(finished, retired, failed, stopped), dim, after the live ones;\nEnter opens one's full view, f folds or expands its block, s\nstops a running one after a y/n question (the helpers it\nstarted keep running; its parent is told)",
+                "open a list of this conversation's live helpers (sub-agents:\nrunning, or seated and idle): label, model, kind, state, calls\nand tokens, nested ones indented; a shows the ended ones too\n(finished, retired, failed, stopped), dim, after the live ones;\nEnter opens one's full view (write to a live one there), f folds or expands its block, s\nstops a running one after a y/n question (the helpers it\nstarted keep running; its parent is told)",
             ),
             (
                 "/helpers list [all]",
@@ -1293,13 +1293,18 @@ Keys:
                                  nothing shows while there are no tasks; saved as [ui] checklist)
   Ctrl+Up/Down                   select a helper in the panel under the input (newest first);
                                  Enter on an empty input opens its full view: in the side pane
-                                 when it shows, else in place of the transcript, without the
-                                 input (your draft waits, cursor and all). There Up/Down, PgUp/
-                                 PgDn, Home/End scroll; Ctrl+Up/Down show the next helper; Esc
-                                 or Enter go back at once; Ctrl-C asks whether to stop a running
+                                 when it shows, else in place of the transcript, with an input
+                                 of its own (your draft waits, cursor and all). There typing
+                                 writes to the helper and Enter sends it to the helper directly
+                                 (the agent is told what you wrote and what it answered; an
+                                 ended helper's view has no input, a dim line says so); Esc
+                                 clears what you typed, on an empty input it goes back (Enter
+                                 too, in a view with no input); Up/Down (outside several
+                                 lines), PgUp/PgDn, Home/End (empty input) scroll; Ctrl+Up/Down
+                                 show the next helper; Ctrl-C asks whether to stop a running
                                  helper: y stops it and the view stays, n, Esc or Ctrl-C keeps it
-                                 and stays; typing does nothing; quitting is from the transcript;
-                                 a click unfolds a header
+                                 and stays; quitting is from the transcript; a click unfolds a
+                                 header
   Alt+S                          show or hide the side pane right of the conversation (as
                                  /sidebar; saved as [ui] sidebar; needs 100 columns: below that
                                  it hides until the terminal is wider, and a full view open in
@@ -1368,7 +1373,10 @@ Side pane (focused: its border is heavy, its tab reversed):
   Ctrl-C                         on the Helper tab: ask whether to stop its helper (y stops it;
                                  n, Esc or Ctrl-C keep it); on the Status tab, and with the
                                  focus on the conversation, Ctrl-C is the conversation's
-  (typing, Enter, a paste)       goes to the input, and the focus with it
+  (typing, Enter, a paste)       on the Helper tab of a helper that takes messages: its own
+                                 input at the tab's bottom (Enter sends to the helper, Esc
+                                 clears it first, Left/Right move in it while it has text);
+                                 elsewhere it goes to the input, and the focus with it
 Agent picker (/agents):
   Up/Down, j/k, Enter            move; switch to the agent (the last row starts a new one)
   d, then y                      retire the agent: only one idle with no client (its

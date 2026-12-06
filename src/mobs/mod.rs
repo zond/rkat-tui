@@ -55,12 +55,15 @@
 //!   when it finishes, and it is retired; a kept member's parent is told
 //!   each time it goes idle; every ending is told to the parent once
 //!   ([`endings`]).
+//! - **The user's own words.** The user may write to a helper from its
+//!   view; its answer is followed and told to its caller ([`direct`]).
 
 pub mod registry;
 
 pub mod bindings;
 pub mod council;
 pub mod customizer;
+pub mod direct;
 pub mod endings;
 pub(crate) mod follow;
 pub mod profiles;

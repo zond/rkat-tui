@@ -192,9 +192,10 @@ impl App {
     }
 
     /// Paste `text` (the terminal's bracketed paste, or a middle-click):
-    /// into a dialog's or picker's text field when one is open, into the
-    /// history search while it runs, else into the input at its cursor
-    /// (lines kept, nothing sent).
+    /// into a dialog's or picker's text field when one is open, into a
+    /// helper's input while its view has the keys (in place, or the focused
+    /// pane's Helper tab), into the history search while it runs, else into
+    /// the input at its cursor (lines kept, nothing sent).
     pub(super) fn paste_text(&mut self, text: &str) {
         if let Some(Modal::Escalation { dialog, .. }) = &mut self.modal {
             dialog.type_text(text);
@@ -205,9 +206,23 @@ impl App {
             && picker.editing()
         {
             picker.type_text(text);
-        } else if self.helper_view().is_some() {
-            // A helper's full view in place of the transcript has no
-            // input: the paste goes nowhere (the draft waits as it is).
+        } else if let Some(header) = self.helper_view() {
+            // A helper's full view in place of the transcript: into its
+            // own input when it takes messages, else nowhere (the main
+            // draft waits as it is).
+            if self.modal.is_none()
+                && self.helper_input_state(header) == super::helpers::HelperInputState::Open
+            {
+                self.helper_draft_mut(header).paste(text);
+            }
+        } else if self.modal.is_none()
+            && self.sidebar_focused()
+            && self.sidebar.tab == super::sidebar::PaneTab::Helper
+            && let Some(header) = self.sidebar_helper()
+            && self.helper_input_state(header) == super::helpers::HelperInputState::Open
+        {
+            // The focused pane's Helper tab: into that helper's input.
+            self.helper_draft_mut(header).paste(text);
         } else if self.modal.is_none() {
             // Typed text takes the focus back from the side pane.
             self.sidebar.focused = false;

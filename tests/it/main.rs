@@ -49,6 +49,7 @@ mod helper_endings;
 mod helper_models;
 mod helper_names;
 mod helper_rows;
+mod helper_talk;
 mod helpers;
 mod hook_source_trust;
 mod instructions;

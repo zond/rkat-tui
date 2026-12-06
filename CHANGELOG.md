@@ -4,6 +4,23 @@
 
 ### Added
 
+- You can write to a helper directly from its view: the full view in
+  place of the transcript and the side pane's Helper tab (while the pane
+  has the focus) have an input of their own; Enter sends to that helper,
+  Esc clears what you typed first, and the main input's draft is never
+  touched. A running helper reads your message at its next step; a kept
+  helper that is idle starts a run with it; a single-use helper that
+  ended takes none (its view says so in a dim line, and a late send is
+  refused in plain words). The helper reads your words under a
+  `[the user, directly]` line, answers you in its reply (it shows in its
+  view), and follows you over its task when they conflict, saying so to
+  its caller. The agent that started it is told what you wrote and what
+  the helper answered, in two short notes that never start a run of it:
+  a working agent reads them at its next step, an idle one with your
+  next message to it, after your words. A kept helper's run you started
+  is not reported to the agent as "went idle". See "Writing to a helper"
+  in the manual.
+
 - The agents can commit as you and push over ssh from the sandbox. By
   default the confined shell reads your git configuration
   (`~/.gitconfig` and `$XDG_CONFIG_HOME/git/`, `sandbox.git_config`),
@@ -11,7 +28,11 @@
   with "Author identity unknown" before), and your `~/.ssh`
   (`sandbox.ssh_keys`), read-only, with a `GIT_SSH_COMMAND` that points
   ssh at your config, `known_hosts` and default keys (ssh in the sandbox
-  takes `/root` for its home). This exposes your private key files to
+  takes `/root` for its home). A `core.sshCommand` of yours still runs:
+  ours runs it (or `ssh` when there is none) with these options after
+  yours, so your `-F`, `-i` and `-o` win. git's automatic maintenance
+  (`gc --auto` after a commit, a fetch) runs in the foreground there:
+  detached, it failed with "fatal: setsid failed" and never ran. This exposes your private key files to
   the agents' commands; the classifier reviews every read of them and
   judges every connection by the host rules. No ssh or gpg agent is
   reachable there: a key with a passphrase or held only by an agent

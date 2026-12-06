@@ -154,12 +154,6 @@ impl HelperEndings {
         self.is_live(key)
     }
 
-    /// Tests: whether `key`'s ending was settled (told or not).
-    #[must_use]
-    pub fn settled(&self, key: &HelperKey) -> bool {
-        self.is_settled(key)
-    }
-
     /// Tests: how many fork outcomes on record were reported so far (each
     /// fork's own once: the follower's live event or its look at start).
     #[must_use]

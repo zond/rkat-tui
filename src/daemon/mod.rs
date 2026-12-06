@@ -679,6 +679,7 @@ impl Daemon {
         )?;
         let (endings_task, endings_stop) = deliver_endings(&agents, deliveries.endings);
         let checkpoints_task = deliver_checkpoints(&agents, deliveries.checkpoints);
+        deliver_replies(&agents, deliveries.replied);
         let first_agent = start_agents(
             &agents,
             &composed,
@@ -1370,6 +1371,31 @@ fn deliver_endings(
         )),
         stop,
     )
+}
+
+/// Tell each helper's caller what the helper answered a message the user
+/// wrote to it directly (`rx`, [`crate::mobs::direct`]): a note to the
+/// agent whose conversation the helper works for, through the path notes
+/// of direct exchanges take ([`agents::Agents::tell_direct`]). A helper
+/// whose conversation no agent runs now is told to nobody.
+fn deliver_replies(
+    agents: &Arc<agents::Agents>,
+    mut rx: tokio::sync::mpsc::UnboundedReceiver<crate::mobs::direct::Replied>,
+) {
+    let agents = Arc::downgrade(agents);
+    tokio::spawn(async move {
+        while let Some(replied) = rx.recv().await {
+            let Some(agents) = agents.upgrade() else {
+                return;
+            };
+            let Some(agent) = agents.agent_running_as(&replied.tag.owner) else {
+                tracing::info!(helper = %replied.key, "a helper answered the user; its caller's conversation is not running: nobody is told");
+                continue;
+            };
+            let note = composed::direct_answered_note(replied.tag.label(), &replied.reply);
+            agents.tell_direct(&agent, &replied.tag.owner, note).await;
+        }
+    });
 }
 
 /// Hand every helper's run that reaches its limit (`rx`) to its

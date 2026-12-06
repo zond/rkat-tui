@@ -317,6 +317,10 @@ struct Followed {
     phase: Phase,
     /// What the engine tells of it as a fork.
     fork: ForkNews,
+    /// Its current run started with a message the user wrote to it
+    /// directly ([`super::direct`]): its end is no idle ending for its
+    /// parent, which hears of the exchange from the notes alone.
+    user_run: bool,
 }
 
 /// Where a followed helper is between its runs.
@@ -404,6 +408,8 @@ struct IdleRun {
     told_by_engine: bool,
     /// Its outcome is on record for its parent.
     recorded: bool,
+    /// The run started with the user's own message to it.
+    user_run: bool,
 }
 
 impl Followed {
@@ -416,6 +422,7 @@ impl Followed {
                 messaged_parent: false,
             },
             fork: ForkNews::Nothing,
+            user_run: false,
         }
     }
 
@@ -428,6 +435,7 @@ impl Followed {
     /// checkpoint's.
     fn run_started(&mut self) {
         self.runs += 1;
+        self.user_run = false;
         match self.phase {
             Phase::Checkpoint { through } if self.runs <= through => {}
             _ => {
@@ -490,6 +498,7 @@ impl Followed {
             messaged_parent,
             told_by_engine: self.fork.first_run() && run <= 1,
             recorded: self.fork.recorded(),
+            user_run: self.user_run,
         })
     }
 
@@ -1049,6 +1058,22 @@ impl HelperEndings {
         }
     }
 
+    /// The run of the helper `key` that started now started with a message
+    /// the user wrote to it directly ([`super::direct`]): its end is quiet
+    /// for its parent.
+    pub fn user_started(&self, key: &HelperKey) {
+        if let Some(Ending::Followed(followed)) = self.helpers.lock().get_mut(key) {
+            followed.user_run = true;
+        }
+    }
+
+    /// Whether `key`'s ending was settled (done, stopped, retired, left):
+    /// it takes no more messages.
+    #[must_use]
+    pub fn settled(&self, key: &HelperKey) -> bool {
+        self.is_settled(key)
+    }
+
     /// The helper `key` called a tool; `to_parent`: a message to its
     /// parent.
     pub fn called(&self, key: &HelperKey, to_parent: bool) {
@@ -1225,6 +1250,7 @@ impl HelperEndings {
             messaged_parent,
             told_by_engine: first_told_elsewhere,
             recorded: outcome_recorded,
+            user_run,
         }) = decided
         else {
             return;
@@ -1262,6 +1288,10 @@ impl HelperEndings {
                 };
                 self.done(key, how);
             }
+            // A kept helper's run the user started by writing to it: its
+            // parent had no part in it and hears of it from the notes of
+            // the exchange alone (`super::direct`), never as a turn.
+            Started(_, Kept) if user_run => {}
             // A kept helper's run, and a single-use fork's later run whose
             // outcome is not recorded yet.
             Started(_, Kept) | Started(Fork, Single) => {

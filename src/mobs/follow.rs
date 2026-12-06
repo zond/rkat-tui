@@ -268,11 +268,17 @@ impl Follower<'_> {
         if let EventSourceIdentity::Session { session_id } = &envelope.source {
             registry.bind_session(key, tag, session_id);
         }
+        // The user's messages written to it directly: where each got, and
+        // its answer (`super::direct`).
+        let user_run = registry.direct().on_event(key, &envelope.payload);
         match &envelope.payload {
             AgentEvent::RunStarted { .. } => {
                 seen.steps = 0;
                 registry.ran(key, true);
                 registry.endings().run_started(key);
+                if user_run {
+                    registry.endings().user_started(key);
+                }
             }
             AgentEvent::TurnCompleted { .. } => seen.steps += 1,
             AgentEvent::ToolCallRequested { name, args, .. } => {

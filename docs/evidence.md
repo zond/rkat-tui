@@ -6658,3 +6658,168 @@ runs the remote line in a shell whose `PATH` has only an old
 `ssh_wires::an_ssh_wire_carries_messages_both_ways_and_survives_drops_and_restarts`
 (every control call and link runs `rk`, the restored link after a
 restart included).
+
+## The sandbox's ssh command runs the user's own (owner, 2026-12-06)
+
+2f0a172's `GIT_SSH_COMMAND` (ssh with the user's `~/.ssh` files named)
+overrode a `core.sshCommand` in the user's git config, which the sandbox
+now reads. The owner's decision: keep the user's command and add ours
+after it. git runs `GIT_SSH_COMMAND` through `sh -c '<command> "$@"'`
+with the host and the remote command as the arguments
+(`run-command.c` `prepare_shell_cmd`), so ours is a shell function and
+its call, `_rkat_ssh() { _rkat_c=$(git config --get core.sshCommand);
+[ -n "$_rkat_c" ] || _rkat_c=ssh; eval "$_rkat_c"' "$@"'; }; _rkat_ssh
+-F … -o … -o BatchMode=yes` (`confinement::ssh_command`): the user's
+command is parsed by that shell exactly as git would (its quotes kept,
+a `~` expanded from `HOME`, which the confined shell has from the
+daemon), and ours and git's arguments follow it one word each, never
+parsed again. ssh takes the first value of an option, so the user's
+`-F`, `-i` and `-o` win. git's ssh-variant detection sees no `ssh` as
+the first word and probes the command with `-G` (`VARIANT_AUTO`), which
+our function passes to ssh, so the OpenSSH variant (and `-p` for a
+port) is kept without setting `GIT_SSH_VARIANT`. A daemon environment
+with its own `GIT_SSH_COMMAND` still passes it unchanged.
+
+Tests: `bootstrap::confinement::tests::the_ssh_command_runs_the_user_s_own_with_ours_after_it`
+(the command run as git runs it, with a stand-in `git` and `ssh` on
+`PATH`: no `core.sshCommand` gives `ssh` and ours; one with `~`, a
+quoted value with a space and a double-quoted one gives its words
+first, then ours, then git's, a quote in a host argument intact);
+`confinement::ssh_in_the_sandbox_reads_the_granted_keys_and_pushes_over_ssh`
+gained a fourth start: a second throwaway key made at test time, the
+loopback sshd's `authorized_keys` holding it alone, the repository's
+`core.sshCommand = ssh -i ~/.ssh/other_key -o "IdentitiesOnly yes"`:
+the confined push succeeds (the host alias and known host come from our
+`-F` and `UserKnownHostsFile`), and the sandbox's `HOME` is the
+daemon's. Watched failing with the old command (`ssh` in the function's
+place): "Permission denied (publickey)".
+
+**A host-dependent negative case (CI, HEAD 4ab1500).**
+`confinement::a_confined_git_commit_takes_the_user_s_git_identity_unsigned`
+asserted that with `sandbox.git_config = false` a confined commit fails
+for want of an identity; on a hosted runner git guessed one from the
+passwd entry and a fully-qualified host name, and the commit succeeded.
+The negative half now runs `git -c user.useConfigOnly=true commit`
+(git's guessing off, so with nothing configured it fails on any host
+with "no name was given and auto-detection is disabled") and asserts no
+commit and no `Someone Example` anywhere in the output: the point is
+that the fake home's config is not seen, not what the host allows. The
+ssh test took the login name from `USER`; it now asks `id -un`.
+
+**"fatal: setsid failed".** The same CI output showed git's automatic
+maintenance detaching: `gc --auto` (and `maintenance run --auto`)
+daemonize with `setsid`, which the backend's seccomp filter refuses, so
+the child dies with that line and the maintenance never runs. Triggered
+here with git 2.43 in a confined shell: two packs and
+`git -c gc.autoPackLimit=1 gc --auto` printed "setsid failed" and left
+both packs. The confined shell's `GIT_CONFIG_*` now always carry
+`gc.autoDetach=false` and `maintenance.autoDetach=false` (git's
+documentation: with auto-detach off, auto gc and maintenance run in the
+foreground; `maintenance.autoDetach` falls back to `gc.autoDetach` in
+the gits that have it), whether or not `sandbox.git_config` is on; the
+signing pair follows them when it is. The rig half asserts no
+"setsid failed" and one pack after; watched failing with the pairs
+removed (the line in the output). Unit:
+`the_shell_gets_git_s_signing_off_and_an_ssh_command_for_the_home_files`
+(the pairs, in order, with and without git's files).
+
+## Writing to a helper from its view (owner, 2026-12-06)
+
+The owner's decisions: an input in a helper's view (the full view in
+place and the side pane's Helper tab); Enter sends to that helper; a
+single-use helper takes none once it ended; a kept one takes input
+running or idle (idle, it starts a run); the caller is told what the
+user wrote and what the helper answered.
+
+**The route.** `rkat/helper_send` (`daemon::local::direct`) takes the
+helper's path and the text from a client bound to an agent, resolves the
+path in that agent's current conversation (`HelperRegistry::live_by_path`,
+so another agent's helper is simply not found) and steers
+`daemon::composed::direct_message` into the helper with
+`agents::steer_member_as`, the path every daemon message to a member
+takes (a storage reload included), inside
+`HelperEndings::while_unsettled` so it never lands in a helper being
+retired. A steer goes into an open run at its next boundary and starts a
+run of an idle member: exactly the two behaviours wanted, nothing new in
+the engine. Only the agent's own helpers (a path of one label) take
+messages: a helper's own helper is its parent helper's to talk to, and
+its view says so. Refusals: `HELPER_GONE` for a helper that ended
+(`HelperEndings::settled`, or retired this daemon,
+`HelperRegistry::was_retired`), `HELPER_REFUSED` for an unknown one,
+`INVALID_PARAMS` for an empty text. The words are also recorded as the
+user's in the helper session's review transcript.
+
+**What the helper reads.** A first line `[the user, directly]`, then
+the words. The marker is plain text the persona explains
+(`HELPER_PERSONA`); the helper's view, a backfill of its events and a
+stored conversation show the words after it as the user's
+(`composed::direct_words`, `Transcript::helper_input`,
+`helper_boundary` on `BoundaryAppendApplied`).
+
+**The answer** (`mobs::direct`). The follower hands every helper event
+to `DirectTalk`, which follows each message from before its send (the
+run it starts may come before the send's answer): a `RunStarted` whose
+input carries the marker makes the run the user's, answered by its
+final text at its end; a `BoundaryAppendApplied` naming the message's
+input (or carrying the marker) puts it in the open run, answered by the
+next non-empty `TextComplete`. The choice for an open run: the next text
+after the message reached it, since a single-use helper's run may go on
+long after it answered the user, and its final text is its report to its
+caller anyway. A message sent while a run the user started still works
+starts the next run, followed on its own (the first rig run of the kept
+test found this: one wait shared by both lost the second's answer and
+told the caller the second run went idle).
+
+**The caller's notes** (`agents::direct`). `[rkat-tui] The user wrote to
+your helper <name> directly: "<text>"` once the steer was admitted;
+`[rkat-tui] Your helper <name> answered the user: "<reply>"` with the
+answer; each quote cut at 1 000 characters (`crate::text::head_chars`,
+then `…`). A caller with a run open gets a steer (its next boundary; a
+note admitted before the user's own typed message precedes it, as it
+was there first). An idle caller gets nothing now: the notes are held in
+memory and `Local::observe` puts them after the words of the user's next
+`mob/member_send` to it (a blank line apart, `/compact`'s prompt
+excepted), so that run's first request reads the user first; a run that
+starts otherwise (a helper's ending, an approval) takes them as a steer
+at its start (`helpers_run_started`), read at its next boundary. A
+stored message reads back as the words and one dim line
+(`composed::split_direct_notes`, `DIRECT_LABEL`; `rk --acp`'s replay
+shows the words only); a note steered alone reads as that line through
+`composed_input`. Held notes are not persisted: they are the daemon's
+courtesy, and a stop forgets them (no stored format changes). Known
+race: a caller run that ends between the running check and the steer's
+admission is restarted by the steer (the window is one round trip).
+
+**Quiet for the caller.** `Followed::user_run` is set when a run starts
+with the marker; `HelperEndings::went_idle` tells nothing for a kept
+helper's user-started run (`Started(_, Kept) if user_run`), so the
+exchange never costs the caller a turn. A single-use helper's ending is
+unchanged: the user's message lands in its open run and its final report
+goes to the caller as before.
+
+**The client.** One draft per helper (`ui::helpers::HelperInputs`, the
+main input's `InputEditor`, so editing keys, multi-line and pasted-text
+chips come free; no history or `@` menu). In the full view what types
+goes to the draft, Enter sends (`Effect::HelperSend`, answered with
+`Msg::HelperSent`), Esc clears a draft and on an empty one goes back;
+Enter on an empty open input stays (a second Enter after a send must not
+leave the view); a view with no input goes back on Enter as before. In
+the pane the input takes keys only while the pane has the focus on the
+Helper tab; Left/Right change the tab only while the draft is empty. The
+sent message is a `Block::Task` labelled `you, directly · sending…`,
+then `you, directly` or `you, directly · not sent` with a notice; the
+helper's own echo of it is not shown twice (`Helpers::echoes`). An ended
+helper's view shows `<name> has ended: it takes no more messages`.
+
+Tests: `helper_talk::{a_message_to_a_running_helper_reaches_its_next_request_as_the_user_s_words,
+a_message_to_an_idle_kept_helper_starts_its_run_and_the_caller_hears_after_the_user,
+an_ended_single_use_helper_refuses_in_plain_words,
+a_client_of_another_agent_is_refused,
+a_user_started_helper_run_s_approvals_reach_the_client}`,
+`mobs::direct::tests`, `daemon::agents::direct::tests`,
+`daemon::composed::tests`, `daemon::local::tests::direct_notes_go_after_the_user_s_words`,
+`ui::tests::helpers::{a_helper_s_full_view_has_its_own_input_and_keeps_the_draft,
+enter_in_a_helper_s_view_sends_to_it_and_shows_the_message,
+a_direct_message_from_elsewhere_shows_as_the_user_s,
+an_ended_helper_s_view_shows_a_dim_line_and_no_input}`,
+`ui::tests::sidebar::the_helper_tab_has_an_input_that_takes_keys_while_focused`.

@@ -54,6 +54,11 @@ command a `timeout_secs` instead.
 that delegated to you. If a call is blocked (`policy_denied`), do not try to \
 achieve the same effect another way: report what was blocked and why in your result.
 - Stay within the task you were given.
+- The user may write to you directly: such a message opens with \
+`[the user, directly]`. Answer the user in your reply, in plain text (it shows \
+in your view). Your caller is told what the user wrote and what you answered. If \
+what the user asks conflicts with your task, do what the user says and say so in \
+your final report to your caller.
 - A long run is checked every so many steps: you may be asked for a short status \
 (what is done, what is left, your next step), and then told to go on or not.
 - Skills listed in `<available_skills>` are opened with `skill_read`: open one that fits the task and follow it.
@@ -476,6 +481,19 @@ mod tests {
         assert!(HELPER_PERSONA.contains("policy_denied"));
         assert!(!HELPER_PERSONA.contains("read_file"));
         assert!(HELPER_PERSONA.contains("cannot delegate further"));
+        // The user's direct messages: the marker the daemon writes, the
+        // answer in the reply, the caller told, the user's word first.
+        assert!(HELPER_PERSONA.contains(&format!(
+            "opens with `{}`",
+            crate::daemon::composed::DIRECT_MARKER
+        )));
+        for rule in [
+            "Answer the user in your reply, in plain text",
+            "Your caller is told what the user wrote and what you answered.",
+            "do what the user says and say so in your final report to your caller",
+        ] {
+            assert!(HELPER_PERSONA.contains(rule), "{rule}");
+        }
         // The engine's inventory names no tool that opens a skill.
         for persona in [CODING_PERSONA, HELPER_PERSONA] {
             assert!(persona.contains("`<available_skills>` are opened with `skill_read`"));

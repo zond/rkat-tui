@@ -77,7 +77,8 @@
 //! file tool's read of a key there stays reviewed. A confined command runs
 //! as uid 0 of its user namespace (the backend maps the user's uid to 0),
 //! so ssh takes `/root` from the passwd file for its home and ignores
-//! `HOME`: the shell gets a `GIT_SSH_COMMAND` naming the user's ssh files
+//! `HOME`: the shell gets a `GIT_SSH_COMMAND` that runs the user's own
+//! `core.sshCommand` (else `ssh`) with the user's ssh files named after it
 //! ([`ssh_command`]), and, with git's files, `GIT_CONFIG_*` turning
 //! signing off ([`home_environment`]): no gpg or ssh agent is reachable,
 //! the backend's seccomp filter refuses every Unix socket. The agents and
@@ -1204,29 +1205,38 @@ const DEFAULT_IDENTITIES: &[&str] = &[
 /// The variables a confined shell gets for the user's home files
 /// ([`HomeGrants`]), over the daemon's own environment `vars`:
 ///
+/// - always: `GIT_CONFIG_*` setting `gc.autoDetach` and
+///   `maintenance.autoDetach` to `false`, so git's automatic maintenance
+///   runs in the foreground instead of detaching with `setsid`, which the
+///   backend's seccomp filter refuses ("fatal: setsid failed");
 /// - with git's files: `GIT_CONFIG_COUNT`/`KEY_n`/`VALUE_n` turning
 ///   `commit.gpgsign` and `tag.gpgsign` off (they beat every file; signing
 ///   needs a gpg or ssh agent, which no confined command reaches);
 /// - with `~/.ssh`: `GIT_SSH_COMMAND`, the daemon's own when it has one,
 ///   else [`ssh_command`]: inside the sandbox the command runs as uid 0,
 ///   so ssh takes `/root` from the passwd file for its home and ignores
-///   `HOME`, and is told the user's files by path.
+///   `HOME`, and is told the user's files by path, after the user's own
+///   `core.sshCommand` and its options.
 #[must_use]
 pub fn home_environment(
     home: &HomeGrants,
     vars: impl IntoIterator<Item = (OsString, OsString)>,
 ) -> HashMap<String, String> {
     let mut env = HashMap::new();
+    // Always: git's automatic maintenance (after a commit, a fetch, …)
+    // runs in the foreground; detached it calls `setsid`, which the
+    // sandbox's seccomp filter refuses ("fatal: setsid failed").
+    let mut config = vec![
+        ("gc.autoDetach", "false"),
+        ("maintenance.autoDetach", "false"),
+    ];
     if home.git_config {
-        for (name, value) in [
-            ("GIT_CONFIG_COUNT", "2"),
-            ("GIT_CONFIG_KEY_0", "commit.gpgsign"),
-            ("GIT_CONFIG_VALUE_0", "false"),
-            ("GIT_CONFIG_KEY_1", "tag.gpgsign"),
-            ("GIT_CONFIG_VALUE_1", "false"),
-        ] {
-            env.insert(name.to_string(), value.to_string());
-        }
+        config.extend([("commit.gpgsign", "false"), ("tag.gpgsign", "false")]);
+    }
+    env.insert("GIT_CONFIG_COUNT".to_string(), config.len().to_string());
+    for (n, (key, value)) in config.into_iter().enumerate() {
+        env.insert(format!("GIT_CONFIG_KEY_{n}"), key.to_string());
+        env.insert(format!("GIT_CONFIG_VALUE_{n}"), value.to_string());
     }
     if let Some(ssh) = &home.ssh {
         let own = vars
@@ -1242,19 +1252,42 @@ pub fn home_environment(
 }
 
 /// The ssh command line git runs in the sandbox for the user's `~/.ssh` at
-/// `dir`: its `config` (when there is one), its `known_hosts` (read-only:
+/// `dir`: the user's own `core.sshCommand` (looked up with `git config`
+/// at each use, as git itself would read it), else `ssh`, followed by
+/// ours: the `config` (when there is one), the `known_hosts` (read-only:
 /// a known host verifies, a new one is refused), each default identity
 /// file that exists now, and `BatchMode` (no prompt that cannot be
-/// answered; host keys are still checked).
+/// answered; host keys are still checked). ssh takes the first value of
+/// an option, so the user's `-F`, `-i` and `-o` win and ours fill in.
+///
+/// git runs it through `sh -c` with `"$@"` (its host and command) after
+/// it: the function [`SSH_FUNCTION`] takes ours and git's as its
+/// arguments and hands them, one word each, to the user's command, which
+/// that shell parses as git would (its quotes kept, a `~` expanded from
+/// `HOME`).
 #[must_use]
 pub fn ssh_command(dir: &Path) -> String {
+    let mut parts = vec![SSH_FUNCTION.to_string()];
+    parts.extend(ssh_options(dir));
+    parts.join(" ")
+}
+
+/// The start of [`ssh_command`]: a shell function that runs the user's
+/// `core.sshCommand` (or `ssh` when there is none) with its arguments
+/// after it, then its call. The user's command is `eval`ed as git would
+/// run it, with `"$@"` appended (so the arguments are never parsed again).
+const SSH_FUNCTION: &str = "_rkat_ssh() { _rkat_c=$(git config --get core.sshCommand); [ -n \"$_rkat_c\" ] || _rkat_c=ssh; eval \"$_rkat_c\"' \"$@\"'; }; _rkat_ssh";
+
+/// [`ssh_command`]'s options for the user's `~/.ssh` at `dir`, each one
+/// shell-quoted.
+fn ssh_options(dir: &Path) -> Vec<String> {
     let quote = |text: &str| format!("'{}'", text.replace('\'', "'\\''"));
     // An option's value in ssh's own quoting, so a path with spaces is one.
     let option = |name: &str, path: &Path| {
         let path = path.display().to_string();
         (!path.contains('"')).then(|| format!("-o {}", quote(&format!("{name}=\"{path}\""))))
     };
-    let mut parts = vec!["ssh".to_string()];
+    let mut parts = Vec::new();
     let config = dir.join("config");
     if config.is_file() {
         parts.push(format!("-F {}", quote(&config.display().to_string())));
@@ -1267,7 +1300,7 @@ pub fn ssh_command(dir: &Path) -> String {
         }
     }
     parts.push("-o BatchMode=yes".to_string());
-    parts.join(" ")
+    parts
 }
 
 /// How one of the user's home files fared ([`grant_home`]).
@@ -2771,14 +2804,26 @@ mod tests {
             },
             none_vars(),
         );
-        assert_eq!(git.get("GIT_CONFIG_COUNT").map(String::as_str), Some("2"));
+        let pairs = |env: &HashMap<String, String>| {
+            let count: usize = env["GIT_CONFIG_COUNT"].parse().unwrap();
+            (0..count)
+                .map(|n| {
+                    format!(
+                        "{}={}",
+                        env[&format!("GIT_CONFIG_KEY_{n}")],
+                        env[&format!("GIT_CONFIG_VALUE_{n}")]
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
         assert_eq!(
-            git.get("GIT_CONFIG_KEY_0").map(String::as_str),
-            Some("commit.gpgsign")
-        );
-        assert_eq!(
-            git.get("GIT_CONFIG_KEY_1").map(String::as_str),
-            Some("tag.gpgsign")
+            pairs(&git),
+            [
+                "gc.autoDetach=false",
+                "maintenance.autoDetach=false",
+                "commit.gpgsign=false",
+                "tag.gpgsign=false"
+            ]
         );
         assert!(!git.contains_key("GIT_SSH_COMMAND"));
         let ssh = HomeGrants {
@@ -2791,10 +2836,14 @@ mod tests {
         assert_eq!(
             command,
             &format!(
-                "ssh -F '{dir}/config' -o 'UserKnownHostsFile=\"{dir}/known_hosts\"' -o 'IdentityFile=\"{dir}/id_ed25519\"' -o BatchMode=yes"
+                "{SSH_FUNCTION} -F '{dir}/config' -o 'UserKnownHostsFile=\"{dir}/known_hosts\"' -o 'IdentityFile=\"{dir}/id_ed25519\"' -o BatchMode=yes"
             )
         );
-        assert!(!env.contains_key("GIT_CONFIG_COUNT"));
+        // Without git's files: maintenance in the foreground only.
+        assert_eq!(
+            pairs(&env),
+            ["gc.autoDetach=false", "maintenance.autoDetach=false"]
+        );
         let own = home_environment(
             &ssh,
             vec![(
@@ -2817,11 +2866,81 @@ mod tests {
         std::fs::write(odd.join("config"), "").unwrap();
         assert!(
             ssh_command(&odd).starts_with(&format!(
-                "ssh -F '{}/it'\\''s/config'",
+                "{SSH_FUNCTION} -F '{}/it'\\''s/config'",
                 f.ws.parent().unwrap().display()
             )),
             "{}",
             ssh_command(&odd)
+        );
+    }
+
+    /// The `GIT_SSH_COMMAND` run as git runs it (`sh -c '<command> "$@"'`
+    /// with the host arguments), a `git` and an `ssh` of the test's own on
+    /// `PATH` (the first prints a `core.sshCommand`, the second its
+    /// arguments one a line): without a `core.sshCommand` it is `ssh` with
+    /// ours; with one, the user's command first, its quotes kept and its
+    /// `~` expanded from `HOME`, then ours, then git's, each one word even
+    /// with spaces and quotes in it.
+    #[test]
+    fn the_ssh_command_runs_the_user_s_own_with_ours_after_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let f = fixture();
+        let root = f.ws.parent().unwrap().join("ssh command");
+        let bin = root.join("bin");
+        let ssh_dir = root.join("my .ssh");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&ssh_dir).unwrap();
+        std::fs::write(ssh_dir.join("config"), "").unwrap();
+        std::fs::write(ssh_dir.join("id_ed25519"), "").unwrap();
+        let script = |name: &str, body: &str| {
+            let path = bin.join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        script(
+            "ssh",
+            "echo \"ssh:$0\"; for a in \"$@\"; do echo \"[$a]\"; done",
+        );
+        let command = ssh_command(&ssh_dir);
+        let run = |user: Option<&str>| {
+            match user {
+                Some(user) => script("git", &format!("printf '%s\\n' '{user}'")),
+                None => script("git", "exit 1"),
+            }
+            #[allow(clippy::disallowed_methods)] // test-only: the shell git runs
+            let out = std::process::Command::new("sh")
+                .arg("-c")
+                .arg(format!("{command} \"$@\""))
+                .arg(&command)
+                .args(["git@host", "git-receive-pack 'it''s repo'"])
+                .env(
+                    "PATH",
+                    format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
+                )
+                .env("HOME", "/home/someone")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let dir = ssh_dir.display();
+        let ours = format!(
+            "[-F]\n[{dir}/config]\n[-o]\n[UserKnownHostsFile=\"{dir}/known_hosts\"]\n[-o]\n[IdentityFile=\"{dir}/id_ed25519\"]\n[-o]\n[BatchMode=yes]\n[git@host]\n[git-receive-pack 'it''s repo']\n"
+        );
+        let plain = run(None);
+        assert!(plain.starts_with("ssh:"), "{plain}");
+        assert!(plain.ends_with(&ours), "{plain}");
+        assert_eq!(plain.lines().count(), 11, "{plain}");
+        // The user's command: `~` expanded, a quoted value with a space one
+        // word, and a double-quoted one.
+        let user = run(Some(
+            "ssh -i ~/.ssh/other_key -o \"IdentitiesOnly yes\" -o \"ProxyCommand=none\"",
+        ));
+        assert!(
+            user.ends_with(&format!(
+                "[-i]\n[/home/someone/.ssh/other_key]\n[-o]\n[IdentitiesOnly yes]\n[-o]\n[ProxyCommand=none]\n{ours}"
+            )),
+            "{user}"
         );
     }
 

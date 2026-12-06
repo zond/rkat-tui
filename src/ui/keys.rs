@@ -465,35 +465,42 @@ impl App {
     }
 
     pub(super) fn edit(&mut self, edit: EditAction) {
-        let e = &mut self.input;
-        match edit {
-            EditAction::Insert(c) => e.insert_char(c),
-            EditAction::Backspace => e.backspace(),
-            EditAction::Delete => e.delete(),
-            EditAction::Left => e.left(),
-            EditAction::Right => e.right(),
-            EditAction::Home => e.home(),
-            EditAction::End => e.end(),
-            EditAction::WordLeft => e.word_left(),
-            EditAction::WordRight => e.word_right(),
-            EditAction::Up => e.up(),
-            EditAction::Down => e.down(),
-            EditAction::DeleteWordBack => e.delete_word_back(),
-            EditAction::KillToLineStart => e.kill_to_line_start(),
-            EditAction::KillToLineEnd => e.kill_to_line_end(),
-            EditAction::KillWordForward => e.kill_word_forward(),
-            EditAction::Yank => {
-                e.yank();
-            }
-            EditAction::YankPop => {
-                e.yank_pop();
-            }
-            EditAction::Undo => {
-                e.undo();
-            }
+        apply_edit(&mut self.input, edit);
+    }
+}
+
+/// One editing key on the editor `e`: the main input's, or a helper's
+/// draft in its view ([`super::helpers::HelperInputs`]).
+pub(super) fn apply_edit(e: &mut super::InputEditor, edit: EditAction) {
+    match edit {
+        EditAction::Insert(c) => e.insert_char(c),
+        EditAction::Backspace => e.backspace(),
+        EditAction::Delete => e.delete(),
+        EditAction::Left => e.left(),
+        EditAction::Right => e.right(),
+        EditAction::Home => e.home(),
+        EditAction::End => e.end(),
+        EditAction::WordLeft => e.word_left(),
+        EditAction::WordRight => e.word_right(),
+        EditAction::Up => e.up(),
+        EditAction::Down => e.down(),
+        EditAction::DeleteWordBack => e.delete_word_back(),
+        EditAction::KillToLineStart => e.kill_to_line_start(),
+        EditAction::KillToLineEnd => e.kill_to_line_end(),
+        EditAction::KillWordForward => e.kill_word_forward(),
+        EditAction::Yank => {
+            e.yank();
+        }
+        EditAction::YankPop => {
+            e.yank_pop();
+        }
+        EditAction::Undo => {
+            e.undo();
         }
     }
+}
 
+impl App {
     /// Whether a dialog the application opened by itself and has not
     /// armed yet ([`super::Arming`]) drops `key` at `now`: it does, unless
     /// the key only shows more of it (Ctrl+O, and PgUp/PgDn/Home/End over

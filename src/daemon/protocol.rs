@@ -756,6 +756,16 @@ methods! {
     /// told. Refused with [`HELPER_REFUSED`] for a helper that is not
     /// running, or that works for another agent.
     StopHelper = "rkat/stop_helper" (StopHelperParams) -> Empty;
+    /// Write to one helper of the caller's agent directly, from its view:
+    /// the text goes into the helper's open run at its next boundary, or
+    /// starts a run of a kept helper that is idle, as the user's message
+    /// ([`crate::daemon::composed::direct_message`]); the agent is told
+    /// what was written and, later, what the helper answered
+    /// (`crate::daemon::agents`). Refused with [`HELPER_GONE`] for a
+    /// helper that ended, [`HELPER_REFUSED`] for one this agent has not
+    /// (another agent's, or a helper's own helper), [`INVALID_PARAMS`]
+    /// for an empty text.
+    HelperSend = "rkat/helper_send" (HelperSendParams) -> Empty;
     /// The helpers seated now for a conversation (its whole tree): what a
     /// client lists live as it attaches; [`SEATED`] pushes each change.
     Seated = "rkat/seated_helpers" (SessionParams) -> SeatedList;
@@ -1230,6 +1240,11 @@ pub const BTW_REFUSED: i32 = -32018;
 /// registration, so the client opens it again ([`RELOADED`]) and then
 /// sends the input once more.
 pub const AGENT_RELOADED: i32 = -32019;
+
+/// A message the user wrote to a helper ([`method::HelperSend`]) refused:
+/// the helper ended and takes no more messages. The message says so, and
+/// what to do instead.
+pub const HELPER_GONE: i32 = -32021;
 
 /// The notification that an agent was reloaded after a storage failure
 /// ([`SwitchedNote`]: the agent and its conversation, the same one): its
@@ -2412,6 +2427,16 @@ pub fn machine(host: &str) -> &str {
 pub struct AgentParams {
     /// The agent's name (`main-<id>`).
     pub name: String,
+}
+
+/// [`method::HelperSend`]'s parameters.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HelperSendParams {
+    /// The helper's labels, outermost first (its own last), as its line
+    /// shows them.
+    pub path: Vec<String>,
+    /// What the user wrote.
+    pub text: String,
 }
 
 /// [`method::StopHelper`]'s parameters.

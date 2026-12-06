@@ -79,9 +79,14 @@ pub(in crate::ui) fn draw_pane(frame: &mut Frame<'_>, app: &mut App, divider: Re
     };
     let mut rows = Vec::new();
     let mut picture = None;
+    let mut cursor = None;
     let lines = match app.sidebar.tab {
         PaneTab::Status => status_tab(app, body),
-        PaneTab::Helper => helper_tab(app, body),
+        PaneTab::Helper => {
+            let (lines, at) = helper_tab(app, body);
+            cursor = at;
+            lines
+        }
         PaneTab::Files => {
             let (lines, hits) = files::files_tab(app, body, focused);
             rows = hits;
@@ -95,6 +100,19 @@ pub(in crate::ui) fn draw_pane(frame: &mut Frame<'_>, app: &mut App, divider: Re
         }
     };
     frame.render_widget(Paragraph::new(lines), body);
+    // The Helper tab's input has the cursor while the pane has the focus.
+    if let Some((col, row)) = cursor
+        && app.modal.is_none()
+        && let (Ok(col), Ok(row)) = (u16::try_from(col), u16::try_from(row))
+        && row < body.height
+    {
+        frame.set_cursor_position(ratatui::layout::Position::new(
+            body.x
+                .saturating_add(col)
+                .min(body.right().saturating_sub(1)),
+            body.y + row,
+        ));
+    }
     // The image in its cells (Kitty: placeholder cells, cleared by
     // ratatui's diff as soon as anything else is drawn there; half-blocks:
     // coloured cells). It is not drawn when it does not fit.
@@ -383,9 +401,10 @@ fn plan_tab(app: &mut App, body: Rect) -> Vec<Line<'static>> {
 
 /// The Helper tab: the full view of the helper opened in the pane, its
 /// header as the title line, its blocks under it scrolled by the tab's
-/// own scroll (following new output while at the bottom); read-only.
-/// With none open, how to open one.
-fn helper_tab(app: &mut App, body: Rect) -> Vec<Line<'static>> {
+/// own scroll (following new output while at the bottom), and its input
+/// at the bottom; where the cursor is (column, line), while the pane has
+/// the focus. With none open, how to open one.
+fn helper_tab(app: &mut App, body: Rect) -> (Vec<Line<'static>>, Option<(usize, usize)>) {
     let t = app.theme();
     let w = usize::from(body.width).max(4);
     let header = app.sidebar_helper();
@@ -395,20 +414,29 @@ fn helper_tab(app: &mut App, body: Rect) -> Vec<Line<'static>> {
     });
     let (Some(header), Some(fold)) = (header, fold) else {
         let dim = Style::default().add_modifier(Modifier::DIM);
-        return crate::ui::markdown::wrap_text(
+        let lines = crate::ui::markdown::wrap_text(
             "No helper open here. Ctrl+↓ selects one in the panel under the input and Enter opens it here; so does Enter in /helpers.",
             w.saturating_sub(1).max(1),
         )
         .into_iter()
         .map(|text| Line::styled(format!(" {text}"), dim))
         .collect();
+        return (lines, None);
     };
     let title = helper_line(&fold, &fold.view_status_text(), w, "", "", t);
     // Ctrl-C (the pane focused) asked whether to stop it: the question
     // at the bottom, as under the view in place.
     let question = stop_question_lines(app.stop_confirmation_at(StopAt::Pane), w, t);
     let height = usize::from(body.height);
-    let body_height = height.saturating_sub(1 + question.len());
+    // The helper's input at the bottom, under a rule: what the user
+    // writes to it (the keys reach it while the pane has the focus), or
+    // the dim line of a helper that takes no messages.
+    app.set_helper_wrap(header, w.saturating_sub(2).max(1));
+    let input_rows = usize::from(crate::ui::render::helper_input_rows(app, header))
+        .min(height.saturating_sub(3).max(1));
+    let (input, cursor) = crate::ui::render::helper_input_lines(app, header, input_rows, t);
+    let rule = Line::styled("─".repeat(w), t.faint);
+    let body_height = height.saturating_sub(1 + question.len() + 1 + input.len());
     let (rows, _) = app.transcript.helper_view_rows(header, body.width);
     let start = app.sidebar.helper_scroll.window(rows.len(), body_height);
     let mut lines = Vec::with_capacity(height);
@@ -420,5 +448,11 @@ fn helper_tab(app: &mut App, body: Rect) -> Vec<Line<'static>> {
         (1 + body_height).saturating_sub(shown),
     ));
     lines.extend(question);
-    lines
+    lines.push(rule);
+    let input_top = lines.len();
+    lines.extend(input);
+    let cursor = cursor
+        .filter(|_| app.sidebar_focused())
+        .map(|(col, row)| (col, input_top + row));
+    (lines, cursor)
 }

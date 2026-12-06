@@ -1,9 +1,12 @@
 //! The side pane right of the conversation (`[ui] sidebar`, `/sidebar`,
-//! Alt+S): read-only tabs beside the transcript and the input, which stay
-//! as they are. Alt+O (or a click) moves the focus into it; there the
-//! scroll keys scroll its tab, Left/Right change the tab, Esc (or a click
-//! in the conversation) gives the focus back; whatever types text gives
-//! the focus back too and lands in the input.
+//! Alt+S): tabs beside the transcript and the input, which stay as they
+//! are. Alt+O (or a click) moves the focus into it; there the scroll keys
+//! scroll its tab, Left/Right change the tab, Esc (or a click in the
+//! conversation) gives the focus back; whatever types text gives the focus
+//! back too and lands in the input. The one exception is the Helper tab of
+//! a helper that takes messages: what types goes to its own input there,
+//! Enter sends it to the helper, Esc clears it first
+//! ([`App::helper_input_key`]).
 //!
 //! A tab is a [`PaneTab`] variant and a draw function in [`draw`]; the
 //! pane, its tab bar, its divider (dragged to resize, the width kept for
@@ -448,6 +451,9 @@ impl App {
             self.close_file(id);
             return true;
         }
+        if let Some(taken) = self.pane_helper_input_key(key, fx) {
+            return taken;
+        }
         match keymap::map_key(key, true) {
             Action::Submit if self.sidebar.tab == PaneTab::Files && plain => {
                 let selected = self.sidebar.files.selected;
@@ -488,6 +494,49 @@ impl App {
             _ => return false,
         }
         true
+    }
+
+    /// A key for the input of the Helper tab's helper, while the pane has
+    /// the focus and shows that tab with a helper that takes messages: what
+    /// types goes to the helper's draft and Enter sends it
+    /// ([`App::helper_input_key`]); Esc clears a draft (on an empty one it
+    /// gives the focus back, below); ←/→ change the tab only while the
+    /// draft is empty. `None`: not the input's to decide (the pane's keys
+    /// below take it).
+    fn pane_helper_input_key(&mut self, key: &KeyEvent, fx: &mut Vec<Effect>) -> Option<bool> {
+        use super::helpers::HelperInputState;
+        if self.sidebar.tab != PaneTab::Helper {
+            return None;
+        }
+        let header = self.sidebar_helper()?;
+        if self.helper_input_state(header) != HelperInputState::Open {
+            return None;
+        }
+        let empty = self
+            .helper_draft(header)
+            .is_none_or(super::InputEditor::is_empty);
+        let action = keymap::map_key(key, empty);
+        let tab_key = matches!(action, Action::Edit(EditAction::Left | EditAction::Right))
+            && empty
+            && key.modifiers.is_empty();
+        if !tab_key && self.helper_input_key(header, action, fx) {
+            return Some(true);
+        }
+        match action {
+            Action::Escape if !empty => {
+                self.helper_draft_mut(header).clear();
+                Some(true)
+            }
+            // Enter on an empty draft sends nothing and keeps the focus.
+            Action::Submit => Some(true),
+            Action::Edit(EditAction::Insert('?')) => {
+                self.show_modal(super::Modal::Help(super::HelpDialog::new(
+                    super::HelpView::Keys,
+                )));
+                Some(true)
+            }
+            _ => None,
+        }
     }
 
     /// Move the view of the pane's tab.

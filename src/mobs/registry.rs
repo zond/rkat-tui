@@ -339,6 +339,9 @@ pub struct Outlets {
     /// Each helper's run at its limit, for its checkpoint; left out, such
     /// a run is a failure.
     pub checkpoints: Option<tokio::sync::mpsc::UnboundedSender<super::endings::LimitReached>>,
+    /// Each helper's answer to a message the user wrote to it directly,
+    /// for its caller ([`super::direct`]).
+    pub replied: Option<tokio::sync::mpsc::UnboundedSender<super::direct::Replied>>,
 }
 
 /// How long a helper whose `assign` call returned keeps its slot while its
@@ -481,6 +484,13 @@ pub struct HelperRegistry {
     /// How many helpers each parent (an owner session and the parent's
     /// path) had retire since the daemon started.
     ended: Mutex<HashMap<(SessionId, Vec<String>), usize>>,
+    /// The paths of the helpers retired since the daemon started, by the
+    /// owner session they worked for: a message the user writes to one is
+    /// refused as to a helper that ended, not an unknown one.
+    retired_paths: Mutex<std::collections::HashSet<(SessionId, Vec<String>)>>,
+    /// The user's messages to helpers that wait for an answer
+    /// ([`super::direct`]).
+    direct: std::sync::Arc<super::direct::DirectTalk>,
     /// Tests: their switches and counts ([`probe::RegistryProbe`]).
     #[cfg(any(test, feature = "test-support"))]
     probe: probe::RegistryProbe,
@@ -514,6 +524,8 @@ impl HelperRegistry {
             seated: None,
             activity: Mutex::new(HashMap::new()),
             ended: Mutex::new(HashMap::new()),
+            retired_paths: Mutex::default(),
+            direct: std::sync::Arc::default(),
             #[cfg(any(test, feature = "test-support"))]
             probe: probe::RegistryProbe::default(),
         }
@@ -528,6 +540,7 @@ impl HelperRegistry {
             seated,
             ended,
             checkpoints,
+            replied,
         } = outlets;
         self.gone = gone;
         self.seated = seated;
@@ -535,6 +548,7 @@ impl HelperRegistry {
             ended,
             checkpoints,
         ));
+        self.direct = std::sync::Arc::new(super::direct::DirectTalk::delivering(replied));
         self
     }
 
@@ -542,6 +556,22 @@ impl HelperRegistry {
     #[must_use]
     pub fn endings(&self) -> &std::sync::Arc<super::endings::HelperEndings> {
         &self.endings
+    }
+
+    /// The user's messages to helpers that wait for an answer
+    /// ([`super::direct`]).
+    #[must_use]
+    pub fn direct(&self) -> &std::sync::Arc<super::direct::DirectTalk> {
+        &self.direct
+    }
+
+    /// Whether a helper at `path` of `owner`'s tree was retired since the
+    /// daemon started.
+    #[must_use]
+    pub fn was_retired(&self, owner: &SessionId, path: &[String]) -> bool {
+        self.retired_paths
+            .lock()
+            .contains(&(owner.clone(), path.to_vec()))
     }
 
     /// How many helpers each agent and each helper may hold from `assign`
@@ -1083,7 +1113,11 @@ impl HelperRegistry {
                 .lock()
                 .entry((tag.owner.clone(), tag.parent_path().to_vec()))
                 .or_default() += 1;
+            self.retired_paths
+                .lock()
+                .insert((tag.owner.clone(), tag.path.clone()));
         }
+        self.direct.forget(key);
         let owner = tag.map(|tag| tag.owner);
         if let Err(err) = self.bindings.remove_member(key) {
             tracing::warn!(helper = %key, error = %err, "cannot drop the helper's binding");

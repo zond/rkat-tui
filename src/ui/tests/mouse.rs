@@ -916,12 +916,18 @@ fn a_drag_in_a_helper_s_view_copies_the_view_s_text() {
             .contains(ratatui::style::Modifier::REVERSED),
         "{cell:?}"
     );
-    // The view has no input: a middle-click pastes there only once it
-    // is closed.
+    // A middle-click in the view pastes into the helper's own input, never
+    // the main one.
+    let view = app.helper_view().unwrap();
     app.update(middle(2, 2));
     assert!(app.input.is_empty());
-    // (The first Esc only dismisses the selection.)
+    assert_eq!(app.helper_draft(view).unwrap().text(), copied);
+    // (The first Esc only dismisses the selection, the next clears the
+    // helper's input, the third goes back.)
     app.update(key(KeyCode::Esc));
+    app.update(key(KeyCode::Esc));
+    assert_eq!(app.helper_view(), Some(view));
+    assert!(app.helper_draft(view).unwrap().is_empty());
     app.update(key(KeyCode::Esc));
     assert_eq!(app.helper_view(), None);
     app.update(middle(2, 2));

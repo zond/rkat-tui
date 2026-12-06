@@ -46,6 +46,7 @@
 /// before it ([`Local::observe`]).
 const MODE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 mod btw;
+mod direct;
 mod inputs;
 mod interrupt;
 mod lifecycle;
@@ -415,6 +416,7 @@ impl Local {
             method::Quit, Empty {} => self.quit(&caller).await;
             method::RetireAgent, protocol::AgentParams { name } => self.retire_other(&caller, &name).await;
             method::StopHelper, protocol::StopHelperParams { path } => self.stop_helper(&caller, &path);
+            method::HelperSend, protocol::HelperSendParams { path, text } => self.helper_send(&caller, &path, &text).await;
             method::Seated, protocol::SessionParams { session_id } => Ok(self.seated(&session_id).await);
             method::Recall, protocol::RecallParams { input_ids } => self.recall(&caller, &input_ids).await;
             method::Inputs, protocol::RecallParams { input_ids, .. } => self.input_fates(&caller, &input_ids).await;
@@ -571,6 +573,19 @@ impl Local {
                         && let Some(content) = params.get_mut("content")
                     {
                         prepend_note(content, &held);
+                    }
+                    // The notes of the user's direct exchanges with the
+                    // agent's helpers held while it was idle go with this
+                    // message, after its words: the request reads the
+                    // user first (`super::agents`, direct). `/compact`'s
+                    // own prompt carries none (its reply is not shown).
+                    let compact = params.get("content").and_then(Value::as_str)
+                        == Some(super::composed::COMPACT_PROMPT);
+                    if !compact
+                        && let Some(notes) = self.agents.take_direct(&agent, &session)
+                        && let Some(content) = params.get_mut("content")
+                    {
+                        append_notes(content, &notes);
                     }
                 }
             }
@@ -781,6 +796,19 @@ fn prepend_note(content: &mut Value, note: &str) {
     }
 }
 
+/// Put `notes` (the daemon's, of the user's direct exchanges with the
+/// agent's helpers) after the user's words in the wire content input
+/// `content`, a blank line apart: a string gets them at its end, a block
+/// list a text block last ([`super::composed::split_direct_notes`] reads
+/// them back).
+fn append_notes(content: &mut Value, notes: &str) {
+    match content {
+        Value::String(text) => *text = format!("{}\n\n{notes}", text.trim_end()),
+        Value::Array(blocks) => blocks.push(serde_json::json!({"type": "text", "text": notes})),
+        _ => {}
+    }
+}
+
 /// What separates held notes from the user's message they travel with.
 pub(crate) const HELD_NOTE_SEPARATOR: &str =
     "(rkat-tui held the notes above until the user's next message, which follows)";
@@ -822,6 +850,27 @@ mod tests {
         assert_eq!(
             content_text(&blocks).as_deref(),
             Some(format!("note\n\n{HELD_NOTE_SEPARATOR}\nfix it").as_str())
+        );
+    }
+
+    /// The notes of a direct exchange go after the user's words, and read
+    /// back as the words and the notes.
+    #[test]
+    fn direct_notes_go_after_the_user_s_words() {
+        let note = crate::daemon::composed::direct_wrote_note("scout", "check the tests too");
+        let mut text = json!("fix it\n");
+        append_notes(&mut text, &note);
+        let joined = text.as_str().unwrap();
+        assert_eq!(joined, format!("fix it\n\n{note}"));
+        assert_eq!(
+            crate::daemon::composed::split_direct_notes(joined),
+            Some(("fix it", note.as_str()))
+        );
+        let mut blocks = json!([{"type": "text", "text": "fix it"}]);
+        append_notes(&mut blocks, &note);
+        assert_eq!(
+            content_text(&blocks).as_deref(),
+            Some(format!("fix it\n{note}").as_str())
         );
     }
 

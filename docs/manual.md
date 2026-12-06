@@ -931,9 +931,13 @@ environment. It gets `PWD` and only these, when set: `PATH`, `HOME`,
 variables (`http_proxy`, `https_proxy`, `no_proxy`, `all_proxy`, either
 case). Proxy URLs pass unchanged, credentials included. Every other
 variable, provider API keys included, stays out (`SSH_AUTH_SOCK` and
-`GIT_AUTHOR_*`/`GIT_COMMITTER_*` among them). With your git
-configuration readable, `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_0/1` and
-`GIT_CONFIG_VALUE_0/1` turn `commit.gpgsign` and `tag.gpgsign` off; with
+`GIT_AUTHOR_*`/`GIT_COMMITTER_*` among them). `GIT_CONFIG_COUNT`,
+`GIT_CONFIG_KEY_n` and `GIT_CONFIG_VALUE_n` always turn
+`gc.autoDetach` and `maintenance.autoDetach` off (git's automatic
+maintenance runs in the foreground: detached it needs `setsid`, which
+the sandbox refuses) and, with your git configuration readable, also
+`commit.gpgsign` and `tag.gpgsign` (they replace a `GIT_CONFIG_COUNT`
+of your own environment); with
 your `~/.ssh` readable, `GIT_SSH_COMMAND` points ssh at it (next
 section). With `off`, the whole environment is inherited.
 
@@ -984,11 +988,15 @@ user namespace, so ssh takes `/root` from the passwd file for its home
 and ignores `HOME`: it would not find `~/.ssh`, and its default remote
 user would be `root`. Git is pointed at your files: the shell gets
 `GIT_SSH_COMMAND` (unless rkat-tui's own environment has one, which then
-passes instead) running `ssh -F ~/.ssh/config` (when you have one) with
-your `known_hosts`, each of your default keys (`id_ed25519`, `id_rsa`, …)
-as found at the start, and `BatchMode=yes`. It overrides a
-`core.sshCommand` of yours. Inside your `~/.ssh/config`, `~` and `%d`
-still mean `/root` there: write an `IdentityFile` as an absolute path,
+passes instead) running your own `core.sshCommand` (looked up with `git
+config` each time, as git would; plain `ssh` when you have none) followed
+by `-F ~/.ssh/config` (when you have one), your `known_hosts`, each of
+your default keys (`id_ed25519`, `id_rsa`, …) as found at the start, and
+`BatchMode=yes`. ssh takes the first value given for an option, so the
+`-F`, `-i` and `-o` of your `core.sshCommand` win and ours only fill in.
+A `~` in your `core.sshCommand` is expanded by the shell from `HOME`,
+which there is your home as rkat-tui has it. Inside your
+`~/.ssh/config`, `~` and `%d` still mean `/root` there: write an `IdentityFile` as an absolute path,
 and name the `User` (or put it in the URL, as `git@host:` does). Plain
 `ssh`, `scp` and `rsync` need `-F ~/.ssh/config` and `user@host`; the
 agents are told so. No ssh agent is reachable (the sandbox refuses every
@@ -1452,17 +1460,64 @@ later messages, its prose (the last is its answer), tool calls and its
 own helpers. A fork's view starts at its own task; the inherited
 conversation is not repeated.
 
-In place of the transcript the view has no input: one row under it
-says the keys instead. Up/Down, PgUp/PgDn and Home/End scroll it,
-Ctrl+↑/↓ show the next helper, Esc or Enter go back, Ctrl-C asks
-whether to stop a running helper, and typed text and pastes go nowhere.
-A draft you had (one `/helpers` opened the view over, or messages an
-interrupt gave back meanwhile) waits as it was, cursor included, and
-the row says so. A `/btw` asked before stays pending: its answer shows
-in the transcript. Back there, the helper you opened from the panel is
-still selected, so the first Esc drops the selection and the next one
-cancels the `/btw`. Dialogs open over the view and are answered as
-anywhere.
+In place of the transcript the view has an input of its own, for
+[writing to the helper](#writing-to-a-helper); the row over it says the
+keys. Up/Down (outside a message of several lines), PgUp/PgDn and
+Home/End (on an empty input) scroll the view, Ctrl+↑/↓ show the next
+helper, Esc clears what you typed and on an empty input goes back,
+Ctrl-C asks whether to stop a running helper. A view with no input (an
+ended helper's) goes back on Enter too. A draft you had in the main
+input (one `/helpers` opened the view over, or messages an interrupt
+gave back meanwhile) waits as it was, cursor included, and the row says
+so; what you type to the helper never touches it. A `/btw` asked
+before stays pending: its answer shows in the transcript. Back there,
+the helper you opened from the panel is still selected, so the first
+Esc drops the selection and the next one cancels the `/btw`. Dialogs
+open over the view and are answered as anywhere.
+
+### Writing to a helper
+
+You can write to a helper of the agent directly, from its view: in the
+full view in place, or in the side pane's Helper tab while the pane has
+the focus (Alt+O), whose input sits at the tab's bottom. Type and press
+Enter (Shift+Enter or Ctrl-J for a new line; a paste goes in as in the
+main input). Your message shows in the view at once (`you, directly ·
+sending…`, then `you, directly` once the daemon took it), and the
+helper's answer streams in after it as its other output does.
+
+- **Who takes it.** A running helper reads it at its next step, as the
+  agent reads a message you type while it works. A kept helper that is
+  idle starts a run with it. A single-use helper takes messages only
+  while it runs: once it finished (or was stopped) its view shows a dim
+  line, "*name* has ended: it takes no more messages", and no input.
+  Only the agent's own helpers take messages; a helper's own helper's
+  view says to write to its parent.
+- **What the helper reads.** Your words, under a first line
+  `[the user, directly]`, so it knows you are talking, not its caller.
+  It answers you in its reply; if what you ask conflicts with its task
+  it does what you say, and says so in its report to its caller.
+- **What the agent is told.** The agent that started the helper is told
+  what you wrote and, when the helper answers, what it answered, in two
+  short notes (`[rkat-tui] The user wrote to your helper …` and
+  `[rkat-tui] Your helper … answered the user: …`, each quoted up to
+  1 000 characters). The answer is the helper's first text after your
+  message reached it, or, when your message started its run, that run's
+  last text. The notes never start a run of the agent: a working agent
+  reads them at its next step; an idle one gets them with your next
+  message to it, after your words (or with its next run, whatever
+  starts it). A kept helper's run that you started is not reported to
+  the agent as "went idle" either; a single-use helper's report when it
+  finishes is unchanged.
+- **Refusals** show in the view, the message marked `not sent`: a
+  helper that ended ("*name* has ended; it takes no more messages. Ask
+  *agent* or start a new helper"), a name the agent has no helper by,
+  an empty message.
+
+Its calls are judged as always, against your words to it too, and its
+approval prompts come to you as any of its prompts do. Notes held for
+an idle agent are kept in the daemon's memory only: a daemon stop
+forgets them (the helper's own conversation keeps your message and its
+answer). `rk --acp` has no helper views, so nothing of this there.
 
 The transcript keeps each helper's header where it started; a click
 unfolds its work in place. `[ui] helpers = "expanded"` starts every
@@ -2744,7 +2799,7 @@ messages. `!!` or `\!` at the start sends the text as a prompt.
 | `?` (empty input) | Open the help on the keys (Tab: the commands) |
 | Enter | Send; while the agent works, queue for its next step |
 | Shift+Enter, Alt+Enter, Ctrl+J, `\` Enter | Newline |
-| Esc | Interrupt the turn (a pending `/btw` takes the first Esc); in a helper's full view, go back; in the focused side pane, focus the conversation |
+| Esc | Interrupt the turn (a pending `/btw` takes the first Esc); in a helper's full view, clear what you typed to the helper, else go back; in the focused side pane, clear the Helper tab's input, else focus the conversation |
 | Esc Esc (idle, with text) | Clear the input into the prompt history |
 | Ctrl-C | Interrupt, else clear the input, else press twice to quit |
 | Ctrl-D | Quit on a second press (empty input); else delete forward |
@@ -2754,7 +2809,7 @@ messages. `!!` or `\!` at the start sends the text as a prompt.
 | Ctrl-R | Search the prompt history (workspace, then global) |
 | Ctrl-O | Show every tool call, reasoning block and outcome in full, or fold them back |
 | Ctrl-T | Show or hide the [task checklist](#task-checklist) |
-| Ctrl+Up/Down | Select a helper in the panel; Enter on an empty input opens its full view (in the side pane when it shows), where Ctrl-C asks whether to stop it |
+| Ctrl+Up/Down | Select a helper in the panel; Enter on an empty input opens its full view (in the side pane when it shows), where you [write to it](#writing-to-a-helper) (Enter sends) and Ctrl-C asks whether to stop it |
 | Alt+S | Show or hide the [side pane](#side-pane) |
 | Alt+O | Move the focus into the side pane and back |
 | Ctrl-G, Ctrl-X Ctrl-E | Edit the input in `$VISUAL`, `$EDITOR` or `vi` |
@@ -2879,7 +2934,11 @@ Its tabs are read-only:
   the status bar has them, every task of the [checklist](#task-checklist)
   (shown under the input or not), and the helpers the panel lists.
 - **Helper**: the full view of the helper Enter opened (from the panel
-  or `/helpers`), live. While the pane shows, a helper opens here and the
+  or `/helpers`), live, with an input at its bottom for
+  [writing to the helper](#writing-to-a-helper): while the pane has the
+  focus on this tab, what you type goes there and Enter sends it, Esc
+  clears it first, and Left/Right move in it while it has text (empty,
+  they change the tab). While the pane shows, a helper opens here and the
   transcript and the input stay as they are; Enter on the helper shown
   closes it, Ctrl+↑/↓ show the next one.
 - **Files**: the files this conversation's `read_file`, `write_file` and

@@ -1079,6 +1079,12 @@ impl Transcript {
             let words = words.to_string();
             return self.remote_input(words);
         }
+        // The user's words and the notes of a direct exchange with a
+        // helper that waited for them: the words, nothing for the notes.
+        if let Some((words, _)) = crate::daemon::composed::split_direct_notes(&text) {
+            let words = words.to_string();
+            return self.remote_input(words);
+        }
         if let Some(note) = self.folded_note(&text, true) {
             self.push(note);
             self.announce(text, Heard::Input);
@@ -1839,6 +1845,11 @@ impl Transcript {
                         f.state = HelperState::Done;
                     }
                 });
+            }
+            // Input written into a helper's running turn: a message the
+            // user wrote to it directly shows as the user's.
+            AgentEvent::BoundaryAppendApplied { content, .. } if let Some(h) = helper => {
+                self.helper_boundary(h, &content.text_content());
             }
             // A helper's other events are not shown.
             _ if helper.is_some() => {}

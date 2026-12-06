@@ -257,11 +257,14 @@ fn enter_with_an_empty_input_opens_the_full_view_without_submitting() {
     assert_eq!(app.helper_view(), Some(fork));
     // The inline header is not expanded by the view.
     assert!(!expanded(&app, fork));
-    // Another selection in the view switches it; Enter goes back.
+    // Another selection in the view switches it; Enter on its empty
+    // input stays (it sends nothing), Esc goes back.
     app.update(ctrl_key(KeyCode::Down));
     assert_eq!(app.panel_selection(), Some(scout));
     assert_eq!(app.helper_view(), Some(scout));
     assert!(app.update(key(KeyCode::Enter)).is_empty());
+    assert_eq!(app.helper_view(), Some(scout));
+    assert!(app.update(key(KeyCode::Esc)).is_empty());
     assert_eq!(app.helper_view(), None);
     assert_eq!(app.panel_selection(), Some(scout));
     // Enter on the selection opens it again.
@@ -302,13 +305,16 @@ fn rows_at(app: &mut App, width: u16, height: u16) -> Vec<String> {
         .collect()
 }
 
-/// A helper's full view in place of the transcript has no input: no
-/// prompt row is drawn, one row says the keys (and that a draft waits);
-/// typed keys, editing keys and a paste change nothing; Esc or Enter go
-/// back to the draft as it was, its cursor where it was. Opened from
-/// `/helpers` with a draft in the input, as the panel's Enter cannot.
+/// A helper's full view in place of the transcript has an input of its
+/// own: the main draft is not drawn, the input's title says the keys (and
+/// that the draft waits), its prompt row says where Enter sends. Typed
+/// keys, editing keys and a paste write to the helper's input, never the
+/// main draft; Esc clears what was typed first, then goes back to the
+/// draft as it was, its cursor where it was. Enter on an empty input sends
+/// nothing and stays. Opened from `/helpers` with a draft in the input, as
+/// the panel's Enter cannot.
 #[test]
-fn a_helper_s_full_view_has_no_input_and_keeps_the_draft() {
+fn a_helper_s_full_view_has_its_own_input_and_keeps_the_draft() {
     let (mut app, _, fork) = helper_app();
     type_str(&mut app, "hello world");
     for _ in 0..3 {
@@ -325,38 +331,35 @@ fn a_helper_s_full_view_has_no_input_and_keeps_the_draft() {
     open(&mut app);
     assert!(app.modal.is_none(), "{:?}", app.modal);
     assert_eq!(app.helper_view(), Some(fork));
-    let rows = rows_at(&mut app, 80, 16);
-    assert!(
-        rows.iter()
-            .all(|r| !r.contains("hello world") && !r.starts_with("› ")),
-        "{rows:#?}"
-    );
+    let rows = rows_at(&mut app, 100, 16);
+    assert!(rows.iter().all(|r| !r.contains("hello world")), "{rows:#?}");
     let hint = rows
         .iter()
-        .position(|r| r.contains("Esc/Enter back · Ctrl-C stops it · your draft is kept"))
+        .position(|r| {
+            r.contains("Enter sends to fork-1 · Esc back · Ctrl-C stops it · your draft is kept")
+        })
         .unwrap_or_else(|| panic!("no hint row: {rows:#?}"));
-    // The panel stays under the hint.
-    let below = rows[hint + 1..].join("\n");
+    assert_eq!(
+        rows[hint + 1],
+        "› write to fork-1 directly (Enter sends)",
+        "{rows:#?}"
+    );
+    // The panel stays under the input.
+    let below = rows[hint + 2..].join("\n");
     assert!(
         below.contains("[scout") && below.contains("[fork-1"),
         "{rows:#?}"
     );
-    // Nothing reaches the input.
+    // What types writes to the helper's input; the main draft stays.
     for msg in [
         key(KeyCode::Char('x')),
+        key(KeyCode::Char('y')),
         key(KeyCode::Backspace),
-        key(KeyCode::Delete),
         key(KeyCode::Left),
-        key(KeyCode::Home),
-        ctrl('u'),
-        ctrl('w'),
         ctrl('k'),
         ctrl('y'),
-        ctrl('s'),
-        ctrl('_'),
-        ctrl('j'),
-        Msg::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT)),
-        Msg::Paste("pasted".into()),
+        key(KeyCode::Char('z')),
+        Msg::Paste(" pasted".into()),
     ] {
         let what = format!("{msg:?}");
         let fx = app.update(msg);
@@ -365,25 +368,170 @@ fn a_helper_s_full_view_has_no_input_and_keeps_the_draft() {
         assert_eq!(app.input.cursor(), cursor, "{what}");
         assert_eq!(app.helper_view(), Some(fork), "{what}");
     }
+    assert_eq!(app.helper_draft(fork).unwrap().text(), "xz pasted");
+    let rows = rows_at(&mut app, 100, 16);
+    assert!(rows.iter().any(|r| r == "› xz pasted"), "{rows:#?}");
     assert!(!app.input.has_stash());
-    assert!(app.search().is_none());
-    // Esc goes back to the draft, cursor and all.
+    // Esc clears the helper's input first and stays.
+    assert!(app.update(key(KeyCode::Esc)).is_empty());
+    assert_eq!(app.helper_view(), Some(fork));
+    assert!(app.helper_draft(fork).unwrap().is_empty());
+    // Enter on an empty input sends nothing and stays.
+    assert!(app.update(key(KeyCode::Enter)).is_empty());
+    assert_eq!(app.helper_view(), Some(fork));
+    // Esc on an empty input goes back to the draft, cursor and all.
     app.update(key(KeyCode::Esc));
     assert_eq!(app.helper_view(), None);
     assert_eq!(app.input.text(), "hello world");
     assert_eq!(app.input.cursor(), cursor);
     let rows = rows_at(&mut app, 80, 16);
     assert!(rows.iter().any(|r| r == "› hello world"), "{rows:#?}");
-    // Enter goes back too, sending nothing.
-    open(&mut app);
-    assert_eq!(app.helper_view(), Some(fork));
-    assert!(app.update(key(KeyCode::Enter)).is_empty());
-    assert_eq!(app.helper_view(), None);
-    assert_eq!(app.input.text(), "hello world");
-    assert_eq!(app.input.cursor(), cursor);
     // Typing goes to the input again.
     type_str(&mut app, "!");
     assert_eq!(app.input.text(), "hello wo!rld");
+}
+
+/// Enter in a helper's view sends what was typed to that helper: the
+/// send's effect names its path; the message shows in the view at once as
+/// the user's, pending, then delivered when the daemon answers; a
+/// refusal shows in the view, its message marked not sent. The main
+/// draft is never touched.
+#[test]
+fn enter_in_a_helper_s_view_sends_to_it_and_shows_the_message() {
+    let (mut app, _, fork) = helper_app();
+    type_str(&mut app, "main draft");
+    app.helpers_command(HelpersCommand::Pick);
+    app.quiet_past_arming();
+    app.update(key(KeyCode::Down));
+    app.update(key(KeyCode::Enter));
+    assert_eq!(app.helper_view(), Some(fork));
+    type_str(&mut app, "check the tests too");
+    assert_eq!(
+        app.update(key(KeyCode::Enter)),
+        vec![Effect::HelperSend {
+            id: 0,
+            path: vec!["fork-1".into()],
+            text: "check the tests too".into(),
+        }]
+    );
+    assert_eq!(app.input.text(), "main draft");
+    assert!(app.helper_draft(fork).unwrap().is_empty());
+    let rows = screen(&mut app, 30).join("\n");
+    assert!(
+        rows.contains("you, directly · sending…\n› check the tests too"),
+        "{rows}"
+    );
+    app.update(Msg::HelperSent {
+        id: 0,
+        result: Ok(()),
+    });
+    let rows = screen(&mut app, 30).join("\n");
+    assert!(
+        rows.contains("you, directly\n› check the tests too") && !rows.contains("sending"),
+        "{rows}"
+    );
+    // The helper's own echo of it (the boundary that took it) is not
+    // shown again; its reply follows as its text.
+    app.update(helper_msg(
+        "fork-1",
+        serde_json::from_value(json!({
+            "type": "boundary_append_applied",
+            "run_id": meerkat_core::lifecycle::RunId::new(),
+            "input_id": meerkat_core::lifecycle::InputId::new(),
+            "content": crate::daemon::composed::direct_message("check the tests too"),
+            "append_count": 1,
+        }))
+        .unwrap(),
+    ));
+    app.update(helper_msg(
+        "fork-1",
+        AgentEvent::TextComplete {
+            content: "Will do: the tests next.".into(),
+            assistant_message_id: None,
+        },
+    ));
+    let rows = screen(&mut app, 30).join("\n");
+    assert_eq!(rows.matches("check the tests too").count(), 1, "{rows}");
+    assert!(rows.contains("Will do: the tests next."), "{rows}");
+    // A refusal: in the view, the message marked not sent.
+    type_str(&mut app, "and the docs");
+    let fx = app.update(key(KeyCode::Enter));
+    assert!(
+        matches!(&fx[..], [Effect::HelperSend { id: 1, .. }]),
+        "{fx:?}"
+    );
+    app.update(Msg::HelperSent {
+        id: 1,
+        result: Err(
+            "fork-1 has ended; it takes no more messages. Ask main-ab12 or start a new helper"
+                .into(),
+        ),
+    });
+    let rows = screen(&mut app, 30).join("\n");
+    assert!(
+        rows.contains("you, directly · not sent\n› and the docs"),
+        "{rows}"
+    );
+    assert!(
+        rows.contains("not sent: fork-1 has ended; it takes no more messages."),
+        "{rows}"
+    );
+    assert_eq!(app.input.text(), "main draft");
+}
+
+/// A message the user wrote to a helper from another client (or a stored
+/// one, replayed) shows in its view as the user's, from its run's input
+/// or the boundary that took it, never with the daemon's marker.
+#[test]
+fn a_direct_message_from_elsewhere_shows_as_the_user_s() {
+    let (mut app, scout, _) = helper_app();
+    app.open_helper(scout, false);
+    app.update(helper_msg(
+        "scout",
+        run_started(&crate::daemon::composed::direct_message(
+            "what did you find?",
+        )),
+    ));
+    let rows = screen(&mut app, 30).join("\n");
+    assert!(
+        rows.contains("you, directly\n› what did you find?"),
+        "{rows}"
+    );
+    assert!(!rows.contains("[the user, directly]"), "{rows}");
+}
+
+/// An ended helper's view has no input: a dim line says it ended, typing
+/// writes nothing, and Enter or Esc go back as before.
+#[test]
+fn an_ended_helper_s_view_shows_a_dim_line_and_no_input() {
+    let (mut app, _, fork) = helper_app();
+    app.update(ctrl_key(KeyCode::Down));
+    app.update(key(KeyCode::Enter));
+    assert_eq!(app.helper_view(), Some(fork));
+    app.update(Msg::HelperEnded {
+        path: vec!["fork-1".into()],
+        ending: crate::daemon::protocol::HelperEnding::Finished,
+        how: "finished".into(),
+        told: None,
+    });
+    let rows = rows_at(&mut app, 100, 16);
+    let hint = rows
+        .iter()
+        .position(|r| r.contains("Esc/Enter back · PgUp/PgDn scroll"))
+        .unwrap_or_else(|| panic!("no hint row: {rows:#?}"));
+    assert_eq!(
+        rows[hint + 1],
+        "fork-1 has ended: it takes no more messages",
+        "{rows:#?}"
+    );
+    assert!(rows.iter().all(|r| !r.starts_with("› ")), "{rows:#?}");
+    for c in "hey".chars() {
+        assert!(app.update(key(KeyCode::Char(c))).is_empty());
+    }
+    assert!(app.helper_draft(fork).is_none_or(|draft| draft.is_empty()));
+    assert!(app.update(key(KeyCode::Enter)).is_empty());
+    assert_eq!(app.helper_view(), None);
+    assert!(app.input.is_empty());
 }
 
 /// In a helper's full view the scroll keys, plain Up/Down among them,
@@ -835,26 +983,27 @@ fn the_helper_view_follows_new_output_while_at_the_bottom() {
     for i in 0..10 {
         app.update(fork_call(&format!("f{i}")));
     }
-    // 12 rows: the view gets 8 (title + 7), then the keys' row in place
-    // of the input, the panel (two helpers) and the status bar.
+    // 12 rows: the view gets 7 (title + 6), then the keys' row over the
+    // helper's input, its one row, the panel (two helpers) and the status
+    // bar.
     let rows = screen(&mut app, 12);
     assert!(rows[0].starts_with("◂ [fork-1 · m]"), "{rows:?}");
-    assert!(rows[6].contains("read f9"), "{rows:?}");
+    assert!(rows[5].contains("read f9"), "{rows:?}");
     app.update(fork_call("f10"));
     let rows = screen(&mut app, 12);
-    assert!(rows[6].contains("read f10"), "{rows:?}");
+    assert!(rows[5].contains("read f10"), "{rows:?}");
     // Scrolled back, new output does not move the view.
     app.update(key(KeyCode::PageUp));
     let before = screen(&mut app, 12);
     app.update(fork_call("f11"));
     let after = screen(&mut app, 12);
-    assert_eq!(before[1..7], after[1..7]);
+    assert_eq!(before[1..6], after[1..6]);
     // The transcript's own scroll is untouched.
     assert!(app.scroll.follow);
     // Back at the bottom it follows again.
     app.update(Msg::Key(KeyEvent::new(KeyCode::End, KeyModifiers::CONTROL)));
     let rows = screen(&mut app, 12);
-    assert!(rows[6].contains("read f11"), "{rows:?}");
+    assert!(rows[5].contains("read f11"), "{rows:?}");
 }
 
 #[test]

@@ -216,6 +216,8 @@ pub struct Deliveries {
     pub endings: mpsc::UnboundedReceiver<crate::mobs::endings::Ended>,
     /// Each helper's run at its limit, for its checkpoint.
     pub checkpoints: mpsc::UnboundedReceiver<crate::mobs::endings::LimitReached>,
+    /// Each helper's answer to the user's direct message, for its caller.
+    pub replied: mpsc::UnboundedReceiver<crate::mobs::direct::Replied>,
 }
 
 /// How `/btw` builds the model client of a session's model identity: the
@@ -386,6 +388,7 @@ pub fn compose(
     let (seated_tx, seated_rx) = mpsc::unbounded_channel::<meerkat_core::SessionId>();
     let (ended_tx, ended_rx) = mpsc::unbounded_channel();
     let (checkpoints_tx, checkpoints_rx) = mpsc::unbounded_channel();
+    let (replied_tx, replied_rx) = mpsc::unbounded_channel();
     let registry = Arc::new(HelperRegistry::persistent(&realm_root).with_outlets(
         crate::mobs::Outlets {
             gone: Some(gone_tx),
@@ -396,6 +399,7 @@ pub fn compose(
             ))),
             ended: Some(ended_tx),
             checkpoints: Some(checkpoints_tx),
+            replied: Some(replied_tx),
         },
     ));
     let (diff_tx, diff_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -720,6 +724,7 @@ pub fn compose(
         Deliveries {
             endings: ended_rx,
             checkpoints: checkpoints_rx,
+            replied: replied_rx,
         },
     ))
 }

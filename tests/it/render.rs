@@ -1246,12 +1246,17 @@ fn a_helper_full_view_renders_title_prose_reasoning_and_tools() {
     assert_eq!(rows[5], "  ○ [scout · opus] find *.rs ▸");
     // The transcript's own blocks are not drawn.
     assert!(rows.iter().all(|r| !r.contains("find it")), "{rows:?}");
-    // No input under the view: one row names the keys in its place.
+    // Under the view, the helper's own input: its title names the keys,
+    // its prompt says where Enter sends.
     assert!(
-        rows[9].starts_with(" Esc/Enter back · Ctrl-C stops it · PgUp/PgDn scroll"),
+        rows[8]
+            .starts_with(" Enter sends to scout · Esc back · Ctrl-C stops it · PgUp/PgDn scroll"),
         "{rows:?}"
     );
-    assert!(rows.iter().all(|r| !r.starts_with("› ")), "{rows:?}");
+    assert_eq!(
+        rows[9], "› write to scout directly (Enter sends)",
+        "{rows:?}"
+    );
 }
 
 #[test]
