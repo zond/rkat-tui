@@ -11,7 +11,7 @@ on rkat-tui itself.
 - [First run](#first-run)
 - [Sessions](#sessions): [Reading the transcript](#reading-the-transcript), [Themes](#themes), [Checkpoints of long runs](#checkpoints-of-long-runs)
 - [How approval works](#how-approval-works): [What the classifier sees and blocks](#what-the-classifier-sees-and-blocks), [The approval dialog](#the-approval-dialog), [The classifier's model](#the-classifiers-model), [Checking your classifier model](#checking-your-classifier-model), [The permissions dialog](#the-permissions-dialog), [The project's hosts and the hosts you trust](#the-projects-hosts-and-the-hosts-you-trust), [Permission modes](#permission-modes), [What runs as the host](#what-runs-as-the-host)
-- [Confinement](#confinement): [The scratch directory](#the-scratch-directory), [More directories](#more-directories), [Security decisions](#security-decisions), [Security model and its limits](#security-model-and-its-limits), [The file tools' limits](#the-file-tools-limits)
+- [Confinement](#confinement): [The scratch directory](#the-scratch-directory), [More directories](#more-directories), [Security decisions](#security-decisions), [Security model and its limits](#security-model-and-its-limits), [The file tools' limits](#the-file-tools-limits), [Memory and CPU limits](#memory-and-cpu-limits)
 - [Helpers](#helpers): [Tools](#tools), [How the parent hears of it](#how-the-parent-hears-of-it), [Interrupting and stopping](#interrupting-and-stopping), [Watching helpers](#watching-helpers), [Limits](#limits), [Helper models](#helper-models)
 - [Settings](#settings)
 - [Rules](#rules): [Configuration reference (`tui.toml`)](#configuration-reference-tuitoml)
@@ -1153,6 +1153,55 @@ went, and how to narrow it. A more specific pattern searches less:
 walks the whole tree. A cancelled call (Esc, Ctrl-C, timeout) stops at
 once, and a write it had not made yet is not made.
 
+### Memory and CPU limits
+
+The sandbox keeps the agent's shell out of your files; it does not keep a
+build from taking all of the machine's memory or CPU. Two things do,
+each set in your own `tui.toml` under `[limits]` (a project's
+`.rkat/tui.toml` may set none of them) and each read when the daemon
+starts next (`/daemon stop`, then start `rkat-tui` again):
+
+- **The out-of-memory order** (`limits.oom_score_adj`, default `500`).
+  At its start the daemon raises its own out-of-memory score
+  (`/proc/self/oom_score_adj`), and everything it starts inherits it:
+  the agents' commands, its MCP servers. When the machine runs out of
+  memory the kernel kills those before your editor, browser or desktop.
+  The score is only ever raised (one set higher already stays); `off` or
+  `0` leaves it alone. Linux only.
+- **A capped scope** (`limits.scope`, default on). Where a systemd user
+  manager is reachable, `rkat-tui` starts the daemon in a transient user
+  scope (`systemd-run --user --scope`, a unit named
+  `rkat-tui-<workspace>-<random>`; `systemctl --user list-units
+  'rkat-tui-*'` lists them), and the daemon and everything it starts
+  share its limits:
+
+  | Setting | Default | In the scope |
+  |---|---|---|
+  | `limits.memory` | `50%` of the machine's memory; or a size (`"8G"`) | `MemoryMax`; `MemoryHigh` at 90% of it, where the kernel slows the scope down and reclaims; `MemorySwapMax=0`, so a scope at its limit is stopped rather than pushing the machine into swap |
+  | `limits.cpu_weight` | `20` (normal is 100) | `CPUWeight`: a share while your other programs want the CPUs too, not a cap |
+  | `limits.cpu_quota` | `off` | `CPUQuota` in percent of one CPU (`"400%"`): a cap, also on an idle machine |
+  | `limits.tasks` | `4096` | `TasksMax`: processes and threads together |
+
+  Each takes `off`; `limits.scope = false` never uses `systemd-run`.
+
+A command that goes past `limits.memory` is killed by the kernel, the
+largest process in the scope first. That is usually the build, but it
+may be the daemon itself: its conversations, tasks and settings are
+stored, and the next `rkat-tui` starts it again (`-c` continues where
+you were). Lower the parallelism of the build (`-j2`,
+`--test-threads`) or raise `limits.memory`.
+
+Without a systemd user manager (many containers and outer sandboxes,
+where `$XDG_RUNTIME_DIR/systemd/private` is missing), without cgroup v2
+or without `systemd-run` on `PATH`, the daemon starts without the scope
+and one warning says why; so it does when `systemd-run` fails to make
+the scope. The out-of-memory order still applies. After a start in a
+scope the daemon reads its own cgroup (`memory.max`, `cpu.weight`,
+`cpu.max`, `pids.max`), logs what is in effect, and a limit you asked
+for that is not (a distribution whose user manager does not delegate the
+`cpu` controller, so `CPUWeight` does nothing) is a start-up warning
+that names it. macOS has neither the score nor the scope.
+
 ## Helpers
 
 The agent can hand work to helper agents. A helper never blocks the
@@ -1516,6 +1565,12 @@ says when a change made while the daemon runs applies.
 | `mcp.shared`: Read every `*.json` file in the config directory other tools share, `$XDG_CONFIG_HOME/mcp/` (else `~/.config/mcp/`), in file-name order, each as an entry of `mcp.files` is read, after `mcp.files`; a missing directory is not mentioned. `false` turns this default off. | `true` or `false` | true | may not set it | at the next start | — |
 | `mcp.project_files`: Read the project's `.mcp.json`, `.cursor/mcp.json` and `.vscode/mcp.json` (in that order, after `mcp.files`) for MCP servers, only while you trust each as it is (`/trust` shows what they would run; `--trust-project` for one run); a file changed since does not start until you trust it again. | `true` or `false` | false | may not set it | at the next start | — |
 | `mcp.oauth_servers`: The servers of `mcp.files`, `mcp.shared` and `mcp.project_files` (HTTP or SSE) to log into with `/mcp login`, as an `mcp.toml` entry marked `oauth_account_selection = "unverified"` is (`["docs"]`); `/mcp login` on such a server adds it for you (your tui.toml for a file of yours, the workspace's for a project's). A server not listed connects without a login. | a list of names (`["docs"]`; `/set` also takes `a, b`); the user's, the workspace's and the command line's lists add up | none | may not set it | at the next start | `/mcp login <server>` |
+| `limits.oom_score_adj`: The daemon's out-of-memory score (`/proc/self/oom_score_adj`), set at its start and inherited by everything it starts, the agents' commands among them: under memory pressure the kernel kills those before your other programs. Only ever raised (a higher score already there stays); `off` or 0 leaves it alone. Linux only. | a whole number from 0 to 1000 (0 leaves the score alone), or `off` | 500 | may not set it | at the next start | — |
+| `limits.memory`: The memory the daemon and everything it starts may use together: the scope's `MemoryMax` (`MemoryHigh` at 90% of it, no swap). Past it the kernel kills the largest process in the scope, which may be the daemon itself (its state is stored; the next client starts it again). | a share of the machine's memory (`"50%"`), a size (`"8G"`, `"512M"`; K, M, G, T are powers of 1024; at least 256 MiB), or `off` | 50% | may not set it | at the next start | — |
+| `limits.cpu_weight`: The scope's `CPUWeight`: its share of the CPUs while your other programs want them too (normal is 100). A share, not a cap: on an idle machine the agents' commands use every CPU. | a whole number from 1 to 10000 (a share under contention; normal is 100), or `off` | 20 | may not set it | at the next start | — |
+| `limits.cpu_quota`: The scope's `CPUQuota`: a cap on the CPU time of the daemon and its commands, in percent of one CPU (`"400%"` is four CPUs' worth), also on an idle machine. | a percentage of one CPU (`"200%"` is two CPUs' time), or `off` | off | may not set it | at the next start | — |
+| `limits.tasks`: The scope's `TasksMax`: the most processes and threads the daemon and its commands may have together. | a whole number from 64, or `off` | 4096 | may not set it | at the next start | — |
+| `limits.scope`: Start the daemon in a transient systemd user scope (`systemd-run --user --scope`) that holds `limits.memory`, `cpu_weight`, `cpu_quota` and `tasks`, where a systemd user manager is reachable; `off` never uses `systemd-run`. Where none is (many containers) the daemon starts without them, with a warning. Linux only. | `true` (`on`) or `false` (`off`) | true | may not set it | at the next start | — |
 | `[[allow]] / [[deny]]`: Rules: `tool`, then `arg` (a glob) or `literal`. | a section | none | may only add deny rules | at once from your own and the workspace's file (a project file's at the next start) | `--allow` / `--deny <tool>[=<glob>]`; /permissions (In force: r adds, e edits, d removes; Blocked: a, A) |
 | `auto.allow`: Statements: kinds of action you allow, which the classifier reads. | a section | none | may not set it | at once | —; /permissions (In force: n adds, d removes; Blocked: e) |
 | `auto.trusted_hosts`: Hosts you trust with the project's data (`host` or `*.domain`), which the classifier reads beside the hosts of the project's git remotes; other rules still apply there. | a section | none | may not set it | at once | `--set 'auto.trusted_hosts=["<host>"]'`; /permissions (Hosts: n adds, d removes; Blocked: t, T) |

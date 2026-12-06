@@ -115,21 +115,27 @@ pub async fn check(
     let (endpoint, started) = match (launch::decide(launch::probe_any(files).await, mode), spawn) {
         (Decision::Attach(endpoint), _) => (endpoint, false),
         (Decision::Start, Some(plan)) => {
-            let (pid, mut exited) = launch::spawn_daemon(
-                &plan.program,
-                &launch::argv_for(&plan.argv, files),
-                &plan.log,
-                None,
-            )
-            .map_err(|err| failed(&err))?;
+            let mut warn = |text: String| eprintln!("rkat-tui: {text}");
+            let detached = launch::Launch::Detached;
+            let mut started = launch::start(plan, files, None, detached, &mut warn)
+                .map_err(|err| failed(&err))?;
             eprintln!(
-                "rkat-tui: started rkat-tui-mob (pid {pid}; output in {})",
+                "rkat-tui: started rkat-tui-mob (pid {}{}; output in {})",
+                started.pid,
+                started.scope_words(),
                 plan.log.display()
             );
-            let endpoint =
-                launch::wait_for_endpoint(files, launch::START_TIMEOUT, &mut exited, &plan.log)
-                    .await
-                    .map_err(|err| failed(&err))?;
+            let endpoint = launch::wait(
+                &mut started,
+                plan,
+                files,
+                None,
+                detached,
+                launch::START_TIMEOUT,
+                &mut warn,
+            )
+            .await
+            .map_err(|err| failed(&err))?;
             (endpoint, true)
         }
         (Decision::Start | Decision::Refuse, _) => {

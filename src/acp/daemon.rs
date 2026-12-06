@@ -189,15 +189,13 @@ impl Daemon {
                 let token = crate::daemon::endpoint::new_token()
                     .map_err(|err| ClientError::Protocol(err.to_string()))?;
                 let plan = &place.spawn;
-                let (pid, mut exited) = launch::spawn_daemon_as(
-                    &plan.program,
-                    &launch::argv_for(&plan.argv, &place.files),
-                    &plan.log,
-                    Some(&token),
-                    place.launch,
-                )?;
+                let mut warn = |text: String| eprintln!("rkat-tui: {text}");
+                let mut started =
+                    launch::start(plan, &place.files, Some(&token), place.launch, &mut warn)?;
                 eprintln!(
-                    "rkat-tui: started rkat-tui-mob (pid {pid}, {}; output in {})",
+                    "rkat-tui: started rkat-tui-mob (pid {}{}, {}; output in {})",
+                    started.pid,
+                    started.scope_words(),
                     match place.launch {
                         Launch::Child =>
                             "a child of this process, stopped when the editor disconnects",
@@ -206,13 +204,17 @@ impl Daemon {
                     },
                     plan.log.display()
                 );
-                let waited = launch::wait_for_endpoint(
+                let waited = launch::wait(
+                    &mut started,
+                    plan,
                     &place.files,
+                    Some(&token),
+                    place.launch,
                     place.start_timeout,
-                    &mut exited,
-                    &plan.log,
+                    &mut warn,
                 )
                 .await;
+                let launch::Started { pid, exited, .. } = started;
                 let child = place.launch == Launch::Child;
                 match waited {
                     Ok(endpoint) if is_ours(&endpoint, pid) => Ok(Self {
@@ -583,6 +585,7 @@ mod tests {
                     format!("echo $$ > {}; exec sleep 60", pidfile.display()).into(),
                 ],
                 log: launch::daemon_log(dir.path()),
+                scope: crate::client::scope::ScopePlan::None,
             },
             launch: Launch::Child,
             start_timeout: Duration::from_secs(2),

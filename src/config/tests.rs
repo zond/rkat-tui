@@ -130,6 +130,14 @@ fn rules_file_round_trip() {
             sidebar: Some(true),
             images: Some(super::settings::ImagesMode::Halfblocks),
         }),
+        limits: Some(super::limits::LimitsSection {
+            oom_score_adj: Some(toml::Value::Integer(700)),
+            memory: Some(toml::Value::String("8G".into())),
+            cpu_weight: Some(toml::Value::String("off".into())),
+            cpu_quota: Some(toml::Value::String("200%".into())),
+            tasks: Some(toml::Value::Integer(1024)),
+            scope: Some(toml::Value::Boolean(false)),
+        }),
     };
     let text = toml::to_string_pretty(&file).unwrap();
     let back: RulesFile = toml::from_str(&text).unwrap();

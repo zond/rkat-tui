@@ -18,12 +18,21 @@
 //! child instead ([`Launch::Child`]: no `setsid`, the same process group),
 //! so an editor's process tree shows the agent under it; that client stops
 //! it when the editor's connection ends.
+//!
+//! Every start goes through [`start`] and [`wait`]: where a systemd user
+//! manager is reachable the daemon's command line runs behind
+//! `systemd-run --user --scope` ([`scope`]), which makes the capped scope
+//! and then runs the daemon in place (the same pid, so a stop of a child
+//! daemon still reaches it and ends the scope). Where the scope cannot be
+//! used, or `systemd-run` fails, the daemon starts without it and the user
+//! is told once.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use super::ClientError;
+use super::runner::SpawnPlan;
+use super::{ClientError, scope};
 use crate::cli::{Args, AttachMode};
 use crate::daemon::endpoint::Endpoint;
 use crate::daemon::lifecycle::START_TOKEN_ENV;
@@ -304,6 +313,7 @@ pub enum Launch {
 ///
 /// [`ClientError::Spawn`] when the log cannot be opened or the program
 /// cannot be started.
+#[cfg(any(test, feature = "test-support"))]
 pub fn spawn_daemon(
     program: &Path,
     argv: &[OsString],
@@ -320,12 +330,39 @@ pub fn spawn_daemon(
 /// # Errors
 ///
 /// As [`spawn_daemon`].
+#[cfg(any(test, feature = "test-support"))]
 pub fn spawn_daemon_as(
     program: &Path,
     argv: &[OsString],
     log: &Path,
     start_token: Option<&str>,
     launch: Launch,
+) -> Result<(u32, tokio::sync::oneshot::Receiver<DaemonExit>), ClientError> {
+    spawn_wrapped(program, argv, log, start_token, launch, &Wrap::default())
+}
+
+/// What a start puts in front of the daemon's command line and in its
+/// environment.
+#[derive(Debug, Default)]
+struct Wrap {
+    /// `systemd-run` and its arguments up to and including `--`
+    /// ([`scope::systemd_run_args`]), for a start in a scope.
+    systemd_run: Option<(PathBuf, String, Vec<String>)>,
+    /// Why the daemon starts without the scope the settings ask for
+    /// ([`scope::FALLBACK_ENV`]).
+    fallback: Option<String>,
+}
+
+/// [`spawn_daemon_as`], in a scope or with a fallback's reason as `wrap`
+/// says. The pid is the daemon's either way: `setsid` and `systemd-run
+/// --scope` each run what follows in place.
+fn spawn_wrapped(
+    program: &Path,
+    argv: &[OsString],
+    log: &Path,
+    start_token: Option<&str>,
+    launch: Launch,
+    wrap: &Wrap,
 ) -> Result<(u32, tokio::sync::oneshot::Receiver<DaemonExit>), ClientError> {
     let spawn_error = |source| ClientError::Spawn {
         program: program.to_path_buf(),
@@ -360,16 +397,24 @@ pub fn spawn_daemon_as(
         Launch::Detached => setsid_program(),
         Launch::Child => None,
     };
+    // In a scope, `systemd-run` runs first and then the daemon in place.
+    let (first, args): (&Path, Vec<OsString>) = match &wrap.systemd_run {
+        Some((systemd_run, unit, properties)) => (
+            systemd_run,
+            scope::systemd_run_args(unit, properties, program, argv),
+        ),
+        None => (program, argv.to_vec()),
+    };
     let mut command = match setsid {
         // `setsid` runs the daemon in place (same pid) when it is not a
         // process group leader, which a child of the TUI is not.
         Some(setsid) => {
             let mut command = std::process::Command::new(setsid);
-            command.arg(program);
+            command.arg(first);
             command
         }
         None => {
-            let mut command = std::process::Command::new(program);
+            let mut command = std::process::Command::new(first);
             #[cfg(unix)]
             if launch == Launch::Detached {
                 use std::os::unix::process::CommandExt as _;
@@ -382,8 +427,16 @@ pub fn spawn_daemon_as(
         Some(token) => command.env(START_TOKEN_ENV, token),
         None => command.env_remove(START_TOKEN_ENV),
     };
+    match &wrap.systemd_run {
+        Some((_, unit, _)) => command.env(scope::SCOPE_ENV, unit),
+        None => command.env_remove(scope::SCOPE_ENV),
+    };
+    match &wrap.fallback {
+        Some(why) => command.env(scope::FALLBACK_ENV, why),
+        None => command.env_remove(scope::FALLBACK_ENV),
+    };
     command
-        .args(argv)
+        .args(args)
         .stdin(std::process::Stdio::null())
         .stdout(out)
         .stderr(err);
@@ -399,6 +452,162 @@ pub fn spawn_daemon_as(
         let _ = exited_tx.send(DaemonExit { status, said });
     });
     Ok((pid, exited_rx))
+}
+
+/// A daemon this client started from a [`SpawnPlan`].
+#[derive(Debug)]
+pub struct Started {
+    /// Its pid (the daemon's, also in a scope).
+    pub pid: u32,
+    /// How it exited, once it does.
+    pub exited: tokio::sync::oneshot::Receiver<DaemonExit>,
+    /// The systemd scope it was started in (`None`: none).
+    pub unit: Option<String>,
+}
+
+impl Started {
+    /// `, in the systemd scope <unit>` when it has one, else nothing (for
+    /// the line that says it started).
+    #[must_use]
+    pub fn scope_words(&self) -> String {
+        self.unit
+            .as_ref()
+            .map_or_else(String::new, |unit| format!(", in the systemd scope {unit}"))
+    }
+}
+
+/// Start the daemon `plan` describes, waiting at `files` (`launch`: detached
+/// or a child): in a capped systemd scope when the plan has one
+/// ([`scope::ScopePlan`]), else plainly. A scope the settings ask for that
+/// cannot be used is said once through `warn`, and the daemon starts
+/// without it.
+///
+/// # Errors
+///
+/// [`ClientError::Spawn`] when the daemon cannot be started at all.
+pub fn start(
+    plan: &SpawnPlan,
+    files: &[PathBuf],
+    start_token: Option<&str>,
+    launch: Launch,
+    warn: &mut (dyn FnMut(String) + Send),
+) -> Result<Started, ClientError> {
+    let argv = argv_for(&plan.argv, files);
+    let plain = |fallback: Option<String>| {
+        let (pid, exited) = spawn_wrapped(
+            &plan.program,
+            &argv,
+            &plan.log,
+            start_token,
+            launch,
+            &Wrap {
+                systemd_run: None,
+                fallback,
+            },
+        )?;
+        Ok(Started {
+            pid,
+            exited,
+            unit: None,
+        })
+    };
+    match &plan.scope {
+        scope::ScopePlan::None => plain(None),
+        scope::ScopePlan::Unavailable(why) => {
+            let text = scope::without_limits(why);
+            tracing::warn!("{text}");
+            warn(text);
+            plain(Some(why.clone()))
+        }
+        scope::ScopePlan::Scoped {
+            systemd_run,
+            properties,
+            unit_prefix,
+        } => {
+            let random =
+                crate::hex::random::<4>().unwrap_or_else(|_| format!("{:08x}", std::process::id()));
+            let unit = scope::unit_name(unit_prefix, &random);
+            let wrap = Wrap {
+                systemd_run: Some((systemd_run.clone(), unit.clone(), properties.clone())),
+                fallback: None,
+            };
+            match spawn_wrapped(&plan.program, &argv, &plan.log, start_token, launch, &wrap) {
+                Ok((pid, exited)) => Ok(Started {
+                    pid,
+                    exited,
+                    unit: Some(unit),
+                }),
+                Err(err) => {
+                    let why = format!("systemd-run could not be run ({err})");
+                    let text = scope::without_limits(&why);
+                    tracing::warn!("{text}");
+                    warn(text);
+                    plain(Some(why))
+                }
+            }
+        }
+    }
+}
+
+/// Wait (up to `timeout`) for the endpoint of the daemon `started` at
+/// `files`. A start in a scope that ended before the daemon said anything
+/// of its own is `systemd-run` failing to make the scope: the daemon is
+/// started again without it (`started` then is that start), said once
+/// through `warn`.
+///
+/// # Errors
+///
+/// As [`wait_for_endpoint`], and [`ClientError::Spawn`] when the start
+/// without the scope fails.
+pub async fn wait(
+    started: &mut Started,
+    plan: &SpawnPlan,
+    files: &[PathBuf],
+    start_token: Option<&str>,
+    launch: Launch,
+    timeout: Duration,
+    warn: &mut (dyn FnMut(String) + Send),
+) -> Result<Endpoint, ClientError> {
+    let waited = wait_for_endpoint(files, timeout, &mut started.exited, &plan.log).await;
+    let Err(ClientError::DaemonExited { status, said, .. }) = &waited else {
+        return waited;
+    };
+    if started.unit.is_none() || said_by_daemon(said.as_deref()) {
+        return waited;
+    }
+    let what = said.as_deref().map_or_else(
+        || status.clone(),
+        |said| said.lines().collect::<Vec<_>>().join("; "),
+    );
+    let why = format!("systemd-run did not start it in a scope ({what})");
+    let text = scope::without_limits(&why);
+    tracing::warn!("{text}");
+    warn(text);
+    let (pid, exited) = spawn_wrapped(
+        &plan.program,
+        &argv_for(&plan.argv, files),
+        &plan.log,
+        start_token,
+        launch,
+        &Wrap {
+            systemd_run: None,
+            fallback: Some(why),
+        },
+    )?;
+    *started = Started {
+        pid,
+        exited,
+        unit: None,
+    };
+    wait_for_endpoint(files, timeout, &mut started.exited, &plan.log).await
+}
+
+/// Whether a start's last words (`said`, [`last_words`]) are the daemon's
+/// own (`rkat-tui-mob: …`): it ran, and failed by itself.
+#[must_use]
+pub fn said_by_daemon(said: Option<&str>) -> bool {
+    let prefix = format!("{DAEMON_BINARY}: ");
+    said.is_some_and(|said| said.lines().any(|line| line.starts_with(&prefix)))
 }
 
 /// How a started daemon exited.
@@ -960,5 +1169,211 @@ mod tests {
             "{said}"
         );
         assert_eq!(last_words(&quiet, 10_000), None);
+    }
+
+    /// A `systemd-run` stand-in that writes its arguments to `args` and
+    /// runs what follows `--` in place, as `systemd-run --scope` does
+    /// once it made the scope (`fail`: says what a refused scope says and
+    /// exits 1 instead).
+    #[cfg(unix)]
+    fn fake_systemd_run(dir: &Path, fail: bool) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt as _;
+        let program = dir.join("systemd-run");
+        let body = if fail {
+            "echo 'Failed to start transient scope unit: Access denied' >&2\nexit 1\n".to_string()
+        } else {
+            format!(
+                "echo \"$@\" > '{}'\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"\n",
+                dir.join("args").display()
+            )
+        };
+        std::fs::write(&program, format!("#!/bin/sh\n{body}")).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        program
+    }
+
+    /// A plan whose "daemon" is `script` under `/bin/sh`, started with
+    /// `scope`.
+    fn sh_plan(dir: &Path, script: &str, scope: scope::ScopePlan) -> SpawnPlan {
+        SpawnPlan {
+            program: PathBuf::from("/bin/sh"),
+            argv: vec!["-c".into(), script.into()],
+            log: daemon_log(dir),
+            scope,
+        }
+    }
+
+    fn scoped(systemd_run: PathBuf) -> scope::ScopePlan {
+        scope::ScopePlan::Scoped {
+            systemd_run,
+            properties: vec!["MemoryMax=1073741824".into(), "CPUWeight=20".into()],
+            unit_prefix: "rkat-tui-test".into(),
+        }
+    }
+
+    /// In a scope the daemon's command line runs behind `systemd-run`,
+    /// which runs it in place: the pid this client holds is the daemon's,
+    /// it is told its unit, and stopping a child daemon (`--acp`) stops it
+    /// and is seen as its exit, so the scope ends with it.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_scoped_start_runs_the_daemon_in_place_and_a_stop_reaches_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("daemon");
+        let script = format!(
+            "echo \"$$ $RKAT_TUI_SCOPE\" > '{}'; exec sleep 30",
+            marker.display()
+        );
+        let plan = sh_plan(
+            dir.path(),
+            &script,
+            scoped(fake_systemd_run(dir.path(), false)),
+        );
+        let mut warned = Vec::new();
+        let started = start(&plan, &[], None, Launch::Child, &mut |text| {
+            warned.push(text);
+        })
+        .unwrap();
+        assert!(warned.is_empty(), "{warned:?}");
+        let unit = started.unit.clone().unwrap();
+        assert!(unit.starts_with("rkat-tui-test-"), "{unit}");
+        assert!(started.scope_words().contains(&unit));
+        for _ in 0..500 {
+            if std::fs::read_to_string(&marker).is_ok_and(|text| text.ends_with('\n')) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let said = std::fs::read_to_string(&marker).unwrap();
+        assert_eq!(said.trim(), format!("{} {unit}", started.pid));
+        let args = std::fs::read_to_string(dir.path().join("args")).unwrap();
+        assert!(
+            args.starts_with(&format!(
+                "--user --scope --collect --quiet --unit={unit} -p MemoryMax=1073741824 -p CPUWeight=20 -- /bin/sh -c"
+            )),
+            "{args}"
+        );
+        crate::acp::daemon::signal(started.pid, false);
+        let exit = tokio::time::timeout(Duration::from_secs(10), started.exited)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(exit.status.contains("signal"), "{exit:?}");
+    }
+
+    /// `systemd-run` refusing the scope: the daemon starts again without
+    /// it, told why, and the user is warned once. A scope the host cannot
+    /// give: warned once, started plainly. A daemon that fails by itself in
+    /// its scope is not started again.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn without_a_scope_the_daemon_still_starts_and_the_user_is_told() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("mob.endpoint");
+        let marker = dir.path().join("daemon");
+        // The "daemon" says it runs; this test then writes its endpoint.
+        let script = format!(
+            "echo \"fallback=$RKAT_TUI_SCOPE_FALLBACK scope=${{RKAT_TUI_SCOPE:-none}}\" > '{}'; exec sleep 30",
+            marker.display()
+        );
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let live = endpoint(listener.local_addr().unwrap());
+        for plan in [
+            sh_plan(
+                dir.path(),
+                &script,
+                scoped(fake_systemd_run(dir.path(), true)),
+            ),
+            sh_plan(
+                dir.path(),
+                &script,
+                scope::ScopePlan::Unavailable("systemd-run is not on PATH".into()),
+            ),
+        ] {
+            let _ = std::fs::remove_file(&marker);
+            let _ = std::fs::remove_file(&file);
+            let writer = {
+                let (marker, file, live) = (marker.clone(), file.clone(), live.clone());
+                tokio::spawn(async move {
+                    while !std::fs::read_to_string(&marker).is_ok_and(|text| text.ends_with('\n')) {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                    live.write(&file).unwrap();
+                })
+            };
+            let mut warned = Vec::new();
+            let mut warn = |text: String| warned.push(text);
+            let files = [file.clone()];
+            let mut started = start(&plan, &files, None, Launch::Child, &mut warn).unwrap();
+            let found = wait(
+                &mut started,
+                &plan,
+                &files,
+                None,
+                Launch::Child,
+                Duration::from_secs(20),
+                &mut warn,
+            )
+            .await
+            .unwrap();
+            writer.await.unwrap();
+            assert_eq!(found, live);
+            assert_eq!(started.unit, None);
+            assert_eq!(warned.len(), 1, "{warned:?}");
+            let said = std::fs::read_to_string(&marker).unwrap();
+            if matches!(plan.scope, scope::ScopePlan::Scoped { .. }) {
+                assert!(
+                    warned[0].contains("systemd-run did not start it in a scope (Failed to start transient scope unit: Access denied)"),
+                    "{warned:?}"
+                );
+                assert!(
+                    said.starts_with("fallback=systemd-run did not start it"),
+                    "{said}"
+                );
+            } else {
+                assert!(
+                    warned[0].contains("systemd-run is not on PATH"),
+                    "{warned:?}"
+                );
+                assert!(
+                    said.starts_with("fallback=systemd-run is not on PATH"),
+                    "{said}"
+                );
+            }
+            assert!(said.trim_end().ends_with("scope=none"), "{said}");
+            crate::acp::daemon::signal(started.pid, false);
+            let _ = tokio::time::timeout(Duration::from_secs(10), started.exited).await;
+        }
+        // The daemon's own failure in its scope is reported, not retried.
+        let failing = sh_plan(
+            dir.path(),
+            "echo 'rkat-tui-mob: the realm is locked' >&2; exit 1",
+            scoped(fake_systemd_run(dir.path(), false)),
+        );
+        let mut warned = Vec::new();
+        let mut warn = |text: String| warned.push(text);
+        let files = [dir.path().join("never.endpoint")];
+        let mut started = start(&failing, &files, None, Launch::Child, &mut warn).unwrap();
+        let waited = wait(
+            &mut started,
+            &failing,
+            &files,
+            None,
+            Launch::Child,
+            Duration::from_secs(20),
+            &mut warn,
+        )
+        .await;
+        assert!(
+            matches!(&waited, Err(ClientError::DaemonExited { said: Some(said), .. }) if said.contains("the realm is locked")),
+            "{waited:?}"
+        );
+        assert!(warned.is_empty(), "{warned:?}");
+        assert!(started.unit.is_some());
+        assert!(said_by_daemon(Some("rkat-tui-mob: x")));
+        assert!(!said_by_daemon(Some(
+            "Failed to start transient scope unit"
+        )));
+        assert!(!said_by_daemon(None));
     }
 }

@@ -140,6 +140,9 @@ pub struct SpawnPlan {
     pub argv: Vec<std::ffi::OsString>,
     /// Where its output goes.
     pub log: PathBuf,
+    /// Whether it starts in a capped systemd scope
+    /// ([`crate::client::scope`]).
+    pub scope: crate::client::scope::ScopePlan,
 }
 
 /// What an attach runner needs.

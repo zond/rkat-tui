@@ -258,6 +258,8 @@ impl Shared {
                 format!("the workspace of {} cannot be used: {err}", cwd.display()),
             )
         })?;
+        let scope_plan =
+            crate::client::scope::plan_for(&layers.layered.layers, &layers.scope.realm_id);
         let scope = layers.scope;
         {
             let files = {
@@ -277,6 +279,7 @@ impl Shared {
                     program: launch::daemon_program(),
                     argv: launch::daemon_argv(&args, &scope.context_root),
                     log: launch::daemon_log(&scope.realm_root()),
+                    scope: scope_plan,
                 },
                 launch: if self.detach {
                     Launch::Detached

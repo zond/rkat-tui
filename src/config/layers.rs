@@ -107,6 +107,13 @@ pub enum Notice {
         /// The rules file.
         path: PathBuf,
     },
+    /// A project rules file's `[limits]` section (only the user's own
+    /// files limit the agents' commands: a cloned repository must not lift
+    /// them).
+    ProjectLimitsIgnored {
+        /// The rules file.
+        path: PathBuf,
+    },
     /// A `[pricing."<model>"]` entry has a negative or non-finite price.
     PricingInvalid {
         model: String,
@@ -235,6 +242,11 @@ impl fmt::Display for Notice {
             Self::McpIgnored { path } => write!(
                 f,
                 "ignored [mcp] in {}: only your own tui.toml files (or --set) say where an MCP login's redirect goes, which MCP files of other tools are read and which of their servers log in",
+                path.display()
+            ),
+            Self::ProjectLimitsIgnored { path } => write!(
+                f,
+                "ignored [limits] in {}: only your own tui.toml files (or --set) set the limits on the agents' commands",
                 path.display()
             ),
             Self::PricingInvalid { model, field } => write!(
@@ -755,6 +767,11 @@ impl Layered {
         }
         if project.mcp.is_some() {
             self.notices.push(Notice::McpIgnored {
+                path: project_path.clone(),
+            });
+        }
+        if project.limits.is_some() {
+            self.notices.push(Notice::ProjectLimitsIgnored {
                 path: project_path.clone(),
             });
         }

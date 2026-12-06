@@ -677,6 +677,7 @@ async fn a_daemon_that_exits_at_start_is_retried_reported_and_started_by_hand() 
         program,
         argv: Vec::new(),
         log: log.clone(),
+        scope: rkat_tui::client::scope::ScopePlan::None,
     });
     config.lister = common::no_lists();
     let mut client = Client {

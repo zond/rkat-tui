@@ -1068,6 +1068,8 @@ async fn a_reconnect_restarts_a_daemon_that_died() {
     config.endpoint_files = vec![endpoint_file_for(&ws.root)];
     if let Some(plan) = &mut config.spawn {
         plan.program = std::path::PathBuf::from(env!("CARGO_BIN_EXE_rkat-tui-mob"));
+        // No systemd scope per test (`limits::` tests the scoped start).
+        plan.scope = rkat_tui::client::scope::ScopePlan::None;
     }
     let endpoint_file = config.endpoint_files[0].clone();
     let mut client = Client {

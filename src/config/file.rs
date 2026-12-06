@@ -674,6 +674,9 @@ pub struct RulesFile {
     /// MCP server logins (user layers only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp: Option<McpSection>,
+    /// The limits on the agents' commands (user layers only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits: Option<super::limits::LimitsSection>,
 }
 
 /// `[mcp]` section of a rules file: how `/mcp login` receives the

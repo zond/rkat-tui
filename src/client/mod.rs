@@ -49,6 +49,7 @@ pub mod rehome;
 pub mod remote;
 pub mod runner;
 pub mod runs;
+pub mod scope;
 pub mod sessions;
 pub mod transport;
 pub mod wire_remote;
@@ -308,6 +309,7 @@ pub async fn configure_with(
             program: launch::daemon_program(),
             argv: launch::daemon_argv(args, &scope.context_root),
             log: launch::daemon_log(&scope.realm_root()),
+            scope: self::scope::plan_for(&layered.layers, &scope.realm_id),
         }),
         AttachMode::Existing => None,
     };

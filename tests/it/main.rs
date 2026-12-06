@@ -54,6 +54,7 @@ mod hook_source_trust;
 mod instructions;
 mod layout;
 mod lifecycle;
+mod limits;
 mod litellm;
 mod mcp_import;
 mod mcp_oauth;

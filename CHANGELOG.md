@@ -2,6 +2,25 @@
 
 ## [Unreleased]
 
+### Added
+
+- The agents' commands no longer take the whole machine. The daemon
+  raises its own out-of-memory score at start (`limits.oom_score_adj`,
+  default 500) and everything it starts inherits it, so under memory
+  pressure the kernel kills an agent's build before your editor or
+  desktop. Where a systemd user manager is reachable, `rkat-tui` starts
+  the daemon in a transient user scope (`systemd-run --user --scope`)
+  with `limits.memory` (default half the machine's memory, `MemoryHigh`
+  at 90% of it, no swap), `limits.cpu_weight` (default 20, normal is
+  100), `limits.cpu_quota` (default off) and `limits.tasks` (default
+  4096); `limits.scope = false` never uses `systemd-run`. Each takes
+  `off`, only your own `tui.toml` (or `--set`) sets them, and they apply
+  at the daemon's next start. Without a user manager, cgroup v2 or
+  `systemd-run`, or when `systemd-run` fails, the daemon starts without
+  the scope and one warning says why; a limit asked for that the scope
+  does not hold (no `cpu` controller delegated, say) is a start-up
+  warning. Linux only.
+
 ### Changed
 
 - The daemon starts faster. A start on a model of an `openai`-dialect

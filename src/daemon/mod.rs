@@ -51,6 +51,7 @@ pub mod engine;
 pub mod handshake;
 pub mod instructions;
 pub mod lifecycle;
+pub mod limits;
 pub mod links;
 pub mod local;
 pub mod mcp_auth;
@@ -1560,8 +1561,12 @@ const READ_AHEAD_CHUNK: usize = 4 * 1024 * 1024;
 /// Run the daemon in the foreground until SIGTERM or an interrupt.
 pub async fn run(cli: DaemonCli) -> Result<(), DaemonError> {
     cli.check()?;
-    let (layers, config) = bootstrap::prepare(&cli.tui).await?;
+    let (mut layers, config) = bootstrap::prepare(&cli.tui).await?;
     init_logging(&layers.scope.realm_root());
+    // Its out-of-memory score and its scope's limits, before it starts
+    // anything ([`limits`]).
+    let limit_notices = limits::at_start(&layers.layered.layers);
+    layers.notices.extend(limit_notices);
     let daemon = Daemon::start_with(
         layers,
         config,

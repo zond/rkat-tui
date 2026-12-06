@@ -7203,3 +7203,38 @@ ancestor directory up to `/` on every open
 (`FileApprovalStore::establish_parent_chain`, about 7 syncs, 20 to 30 ms
 a start); the syncs of seating an agent (about 15, 90 ms) and of making
 a realm (about 130); restore cost linear in history.
+
+## The agents' commands kept from taking the machine (owner, 2026-12-06)
+
+Probed here: meerkat-sandbox 0.9.19 sets no resource limits; its
+launch's init is not dumpable, so a host cannot write a launched
+command's `oom_score_adj`, and the confined `/proc` is read-only
+(lukacf/meerkat#3108). So the daemon raises its own score at start
+(`daemon::limits::at_start`, binary entry only, never the rig's
+in-process daemons) and everything it starts inherits it.
+`systemd-run --user --scope` (systemd 255) registers the scope and
+execs the command in place: the daemon keeps the client's pid, so a
+stop of an `--acp` child ends it and `--collect` the scope.
+`OOMScoreAdjust=` is refused for scopes. This host delegates `cpu
+memory pids`; another may lack `cpu`, which the daemon's cgroup read
+reports as a start-up warning. `MemorySwapMax=0`: a scope at its limit
+is killed rather than pushing the machine into swap.
+
+Part 3 (a killed command's result saying why) is not built: the shell
+is composed inside the engine's builtin dispatcher; a host wraps only
+MCP adapters (`with_mcp_adapter_composer`) and mob tools, and an
+admission's `record_dispatch_outcome` may not rewrite a result.
+Rewriting the request on the LLM wire would be a hack. Needs: a host
+composer for the builtin/shell dispatcher, or a post-tool hook that may
+append to a result.
+
+Tests: `config::limits::tests::*`, `client::scope::tests::*`,
+`daemon::limits::tests::*`,
+`client::launch::tests::{a_scoped_start_runs_the_daemon_in_place_and_a_stop_reaches_it,
+without_a_scope_the_daemon_still_starts_and_the_user_is_told}`,
+`limits::{the_daemon_raises_its_out_of_memory_score_and_off_leaves_it,
+a_command_the_agent_runs_inherits_the_daemons_score,
+without_systemd_run_the_daemon_still_starts_and_says_why,
+a_daemon_started_in_a_scope_runs_under_its_memory_limit}` (the last
+skips without a user manager). Each of the six behaviour tests failed
+with its feature disabled.

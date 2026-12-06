@@ -6,6 +6,7 @@ use super::commands::others_notice;
 use super::switch::{AgentSwitch, replay_to_end};
 use super::*;
 use crate::client::catchup::Cursor;
+use crate::client::launch::Launch;
 
 /// Where the events shown stand: the mark of the last one shown, and the
 /// daemon they came from (the cursor names it, see
@@ -868,20 +869,27 @@ pub(super) async fn first_endpoint(
         }
         (Decision::Start, Some(plan)) => {
             let _ = ui_tx.send(Msg::Status(StatusUpdate::Connection(LinkState::Starting)));
-            let (pid, mut exited) = launch::spawn_daemon(
-                &plan.program,
-                &launch::argv_for(&plan.argv, files),
-                &plan.log,
-                start_token,
-            )?;
+            let mut warn = warn_notice(ui_tx);
+            let mut started = launch::start(plan, files, start_token, Launch::Detached, &mut warn)?;
             let _ = ui_tx.send(Msg::Notice {
                 level: NoticeLevel::Info,
                 text: format!(
-                    "started rkat-tui-mob (pid {pid}; output in {})",
+                    "started rkat-tui-mob (pid {}{}; output in {})",
+                    started.pid,
+                    started.scope_words(),
                     plan.log.display()
                 ),
             });
-            launch::wait_for_endpoint(files, launch::START_TIMEOUT, &mut exited, &plan.log).await
+            launch::wait(
+                &mut started,
+                plan,
+                files,
+                start_token,
+                Launch::Detached,
+                launch::START_TIMEOUT,
+                &mut warn,
+            )
+            .await
         }
         (Decision::Start | Decision::Refuse, _) => Err(ClientError::NoDaemon {
             file: files.first().cloned().unwrap_or_default(),
@@ -899,20 +907,37 @@ pub(super) async fn restart(
     let _ = ui_tx.send(Msg::Status(StatusUpdate::Connection(LinkState::Starting)));
     // No start token: a daemon that died lost what it knew about its
     // clients, so the restarted one has no owner and `/quit` asks.
-    let (pid, mut exited) = launch::spawn_daemon(
-        &plan.program,
-        &launch::argv_for(&plan.argv, files),
-        &plan.log,
-        None,
-    )?;
+    let mut warn = warn_notice(ui_tx);
+    let mut started = launch::start(plan, files, None, Launch::Detached, &mut warn)?;
     let _ = ui_tx.send(Msg::Notice {
         level: NoticeLevel::Warn,
         text: format!(
-            "the daemon died (its endpoint file is stale); restarted rkat-tui-mob (pid {pid}; output in {})",
+            "the daemon died (its endpoint file is stale); restarted rkat-tui-mob (pid {}{}; output in {})",
+            started.pid,
+            started.scope_words(),
             plan.log.display()
         ),
     });
-    launch::wait_for_endpoint(files, launch::START_TIMEOUT, &mut exited, &plan.log).await
+    launch::wait(
+        &mut started,
+        plan,
+        files,
+        None,
+        Launch::Detached,
+        launch::START_TIMEOUT,
+        &mut warn,
+    )
+    .await
+}
+
+/// What a start has to warn of, as a warning in the transcript.
+fn warn_notice(ui_tx: &mpsc::UnboundedSender<Msg>) -> impl FnMut(String) + Send + '_ {
+    move |text| {
+        let _ = ui_tx.send(Msg::Notice {
+            level: NoticeLevel::Warn,
+            text,
+        });
+    }
 }
 
 /// How a connect attaches: the agent it asks for, where the agent's

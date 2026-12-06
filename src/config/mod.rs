@@ -33,6 +33,7 @@ pub mod file;
 pub mod helper_models;
 pub mod lasting;
 pub mod layers;
+pub mod limits;
 pub mod persist;
 pub mod registry;
 pub mod settings;

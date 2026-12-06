@@ -28,6 +28,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use toml::{Table, Value};
 
+use super::limits::LimitOf;
 use super::settings::{DEFAULT_AUTO_PERCENT, DEFAULT_PREPARE_AT, DEFAULT_WARN_PERCENT, PrepareAt};
 use crate::cli::Args;
 
@@ -202,6 +203,9 @@ pub enum Kind {
     /// [`NAME_MAX`] characters); the lists of the user's file, the
     /// workspace's and the command line add up, as [`Self::Paths`] do.
     Names,
+    /// One of the limits on the agents' commands, each also `off`
+    /// ([`super::limits::LimitOf`]).
+    Limit(super::limits::LimitOf),
 }
 
 /// The most characters one name of a [`Kind::Names`] list has.
@@ -243,6 +247,7 @@ impl Kind {
             Self::Names => {
                 "a list of names (`[\"docs\"]`; `/set` also takes `a, b`); the user's, the workspace's and the command line's lists add up".to_string()
             }
+            Self::Limit(of) => of.describe(),
         }
     }
 }
@@ -844,6 +849,9 @@ impl Setting {
                 }
                 Ok(value.clone())
             }
+            (Kind::Limit(of), value) => {
+                of.check(value).map_err(|why| format!("{} {why}", self.key))
+            }
             _ => Err(bad()),
         }
     }
@@ -876,6 +884,7 @@ impl Setting {
                 Value::String(unquote(text).to_string())
             }
             Kind::Patterns | Kind::Paths(_) | Kind::Names => super::helper_models::list_value(text),
+            Kind::Limit(of) => of.typed(text),
         };
         self.check(&value)
     }
@@ -1549,6 +1558,72 @@ pub static SETTINGS: &[Setting] = &[
     MCP_SHARED,
     MCP_PROJECT_FILES,
     MCP_OAUTH_SERVERS,
+    Setting {
+        key: "limits.oom_score_adj",
+        kind: Kind::Limit(LimitOf::OomScore),
+        default: Fallback::Int(500),
+        project: ProjectRule::Never,
+        applies: Applies::NextStart,
+        about: "The daemon's out-of-memory score (`/proc/self/oom_score_adj`), set at its start and inherited by everything it starts, the agents' commands among them: under memory pressure the kernel kills those before your other programs. Only ever raised (a higher score already there stays); `off` or 0 leaves it alone. Linux only.",
+        flags: &[],
+        command: None,
+        hook: Hook::None,
+    },
+    Setting {
+        key: "limits.memory",
+        kind: Kind::Limit(LimitOf::Memory),
+        default: Fallback::Text("50%"),
+        project: ProjectRule::Never,
+        applies: Applies::NextStart,
+        about: "The memory the daemon and everything it starts may use together: the scope's `MemoryMax` (`MemoryHigh` at 90% of it, no swap). Past it the kernel kills the largest process in the scope, which may be the daemon itself (its state is stored; the next client starts it again).",
+        flags: &[],
+        command: None,
+        hook: Hook::None,
+    },
+    Setting {
+        key: "limits.cpu_weight",
+        kind: Kind::Limit(LimitOf::CpuWeight),
+        default: Fallback::Int(20),
+        project: ProjectRule::Never,
+        applies: Applies::NextStart,
+        about: "The scope's `CPUWeight`: its share of the CPUs while your other programs want them too (normal is 100). A share, not a cap: on an idle machine the agents' commands use every CPU.",
+        flags: &[],
+        command: None,
+        hook: Hook::None,
+    },
+    Setting {
+        key: "limits.cpu_quota",
+        kind: Kind::Limit(LimitOf::CpuQuota),
+        default: Fallback::Text("off"),
+        project: ProjectRule::Never,
+        applies: Applies::NextStart,
+        about: "The scope's `CPUQuota`: a cap on the CPU time of the daemon and its commands, in percent of one CPU (`\"400%\"` is four CPUs' worth), also on an idle machine.",
+        flags: &[],
+        command: None,
+        hook: Hook::None,
+    },
+    Setting {
+        key: "limits.tasks",
+        kind: Kind::Limit(LimitOf::Tasks),
+        default: Fallback::Int(4096),
+        project: ProjectRule::Never,
+        applies: Applies::NextStart,
+        about: "The scope's `TasksMax`: the most processes and threads the daemon and its commands may have together.",
+        flags: &[],
+        command: None,
+        hook: Hook::None,
+    },
+    Setting {
+        key: "limits.scope",
+        kind: Kind::Limit(LimitOf::Switch),
+        default: Fallback::Bool(true),
+        project: ProjectRule::Never,
+        applies: Applies::NextStart,
+        about: "Start the daemon in a transient systemd user scope (`systemd-run --user --scope`) that holds `limits.memory`, `cpu_weight`, `cpu_quota` and `tasks`, where a systemd user manager is reachable; `off` never uses `systemd-run`. Where none is (many containers) the daemon starts without them, with a warning. Linux only.",
+        flags: &[],
+        command: None,
+        hook: Hook::None,
+    },
 ];
 
 /// `mcp.shared`: read the shared config directory's `mcp/*.json`

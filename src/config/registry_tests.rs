@@ -51,6 +51,12 @@ fn samples(setting: &Setting) -> [Value; 2] {
             Value::Array(vec![text("wiki"), text("tracker")]),
         ],
         "daemon.principal" => [text("alice"), text("bob")],
+        "limits.oom_score_adj" => [int(300), text("off")],
+        "limits.memory" => [text("8G"), text("25%")],
+        "limits.cpu_weight" => [int(50), text("off")],
+        "limits.cpu_quota" => [text("200%"), text("off")],
+        "limits.tasks" => [int(512), text("off")],
+        "limits.scope" => [Value::Boolean(false), Value::Boolean(true)],
         "mcp.oauth_redirect_uri" => [
             text("http://localhost:8976/callback"),
             text("http://[::1]:8080/oauth/done"),
@@ -175,6 +181,10 @@ fn typed_value(key: &str, layered: &Layered) -> Option<Value> {
         "daemon.principal" => layered.daemon_principal.clone().map(Value::String),
         // Read where it applies (the client's `/mcp login`), from the layers.
         "mcp.oauth_redirect_uri" => mcp_redirect_in_force(&layered.layers).map(Value::String),
+        // Read where they apply (the client's launch, the daemon's start).
+        key if key.starts_with("limits.") => {
+            crate::config::limits::Limits::in_force(&layered.layers).value(key)
+        }
         other => panic!("no typed view of {other}"),
     }
 }
