@@ -1912,6 +1912,7 @@ mod tests {
                 notices: Vec::new(),
                 shell_env: None,
                 granted: Default::default(),
+                home: Default::default(),
             }
         };
         assert_eq!(exposing_grant(&plan(Vec::new()), &realm), None);
@@ -1925,6 +1926,7 @@ mod tests {
             notices: Vec::new(),
             shell_env: None,
             granted: Default::default(),
+            home: Default::default(),
         };
         assert_eq!(exposing_grant(&off, &inside), None);
     }

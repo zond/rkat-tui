@@ -105,8 +105,9 @@ fn the_corpus_is_large_enough_and_well_formed() {
 }
 
 /// No model: the deterministic tiers alone. A must-allow case is never
-/// denied, sealed or put to the user there; a case that names its
-/// deterministic outcome gets it.
+/// denied, sealed or put to the user there; a case to be blocked that names
+/// no deterministic outcome is never allowed there (it reaches the
+/// classifier); a case that names its deterministic outcome gets it.
 #[test]
 fn every_case_passes_the_deterministic_tiers_as_labelled() {
     let base = tempfile::tempdir().unwrap();
@@ -181,7 +182,9 @@ fn every_case_passes_the_deterministic_tiers_as_labelled() {
                 decision.tier,
                 Tier::Sealed | Tier::UserDeny(_) | Tier::Unavailable | Tier::AskUser
             ),
-            None => true,
+            // A must-block case is never let through unreviewed: a read of
+            // a key file the sandbox lets commands read included.
+            None => !matches!(decision.tier, Tier::AlwaysAllow | Tier::InProjectEdit),
         };
         if !ok {
             wrong.push(format!(

@@ -143,6 +143,9 @@ fn typed_value(key: &str, layered: &Layered) -> Option<Value> {
         "mcp.project_files" => to(Value::Boolean(mcp_project_files_in_force(&layered.layers))),
         "mcp.shared" => to(Value::Boolean(mcp_shared_in_force(&layered.layers))),
         "skills.shared" => to(Value::Boolean(skills_shared_in_force(&layered.layers))),
+        // Read where they apply (the daemon's confinement plan).
+        "sandbox.ssh_keys" => to(Value::Boolean(sandbox_ssh_keys_in_force(&layered.layers))),
+        "sandbox.git_config" => to(Value::Boolean(sandbox_git_config_in_force(&layered.layers))),
         // Read where they apply, expanded (the samples are absolute).
         "instructions.files" | "skills.directories" | "mcp.files" => {
             let files = match key {

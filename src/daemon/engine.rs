@@ -451,7 +451,10 @@ pub fn compose(
     let assign_tools = Arc::new(crate::tools::AssignToolDispatcher::new(
         Arc::clone(&assigner) as Arc<dyn crate::tools::AssignHost>,
     ));
+    // What the agents and helpers are told of ssh and git in their sandbox.
+    let sandbox_note = confinement.home.instruction();
     let host = Arc::new(AgentHost {
+        sandbox_note: sandbox_note.clone(),
         assign: Arc::clone(&assign_tools),
         scope: scope.clone(),
         notes: Arc::clone(&notes),
@@ -534,6 +537,7 @@ pub fn compose(
     .with_web_search(web_search.clone())
     .with_profiles(Arc::clone(&profiles))
     .with_mcp_marks(Arc::clone(&mcp_marks))
+    .with_sandbox_note(sandbox_note)
     .with_realm_config(realm_config.path().to_path_buf())
     .with_helper_persona(
         super::instructions::helper_sections(memory)
@@ -1294,6 +1298,9 @@ struct AgentHost {
     show_file: super::preview::ShowFileSwitch,
     /// Where the agents' `show_file` goes.
     show_files: Arc<super::preview::ShowFiles>,
+    /// The line on ssh and git in the sandbox
+    /// ([`crate::bootstrap::confinement::HomeGrants::instruction`]).
+    sandbox_note: Option<String>,
 }
 
 impl crate::mobs::customizer::RootHost for AgentHost {
@@ -1366,6 +1373,7 @@ impl crate::mobs::customizer::RootHost for AgentHost {
         // One line; a change of the settings later reaches a live agent as
         // a note.
         sections.push(self.helper_models.read().instruction());
+        sections.extend(self.sandbox_note.clone());
         sections.extend(
             self.instructions
                 .clone()

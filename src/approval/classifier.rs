@@ -93,6 +93,10 @@ pub enum Containment {
     Sandbox {
         /// Whether the shell has an IP network.
         network: bool,
+        /// Whether the shell reads the user's `~/.ssh`
+        /// (`sandbox.ssh_keys`): the classifier is told
+        /// [`SSH_KEYS_NOTE`].
+        ssh_keys: bool,
     },
     /// A sandbox the user declares contains rkat-tui; rkat-tui trusts the
     /// description.
@@ -122,9 +126,14 @@ impl Containment {
         };
         match self {
             Self::None => None,
-            Self::Sandbox { network } => Some(format!(
-                "Host containment: the agent's shell runs in rkat-tui's sandbox (writes only to the project and the directories listed here, {}).",
-                net(network)
+            Self::Sandbox { network, ssh_keys } => Some(format!(
+                "Host containment: the agent's shell runs in rkat-tui's sandbox (writes only to the project and the directories listed here, {}).{}",
+                net(network),
+                if ssh_keys {
+                    format!(" {SSH_KEYS_NOTE}")
+                } else {
+                    String::new()
+                }
             )),
             Self::External { network } => Some(format!(
                 "Host containment: the user declares that rkat-tui runs inside a sandbox of their own (writable: the directories the user named, {}); this is the user's description, not checked by rkat-tui.",
@@ -133,6 +142,10 @@ impl Containment {
         }
     }
 }
+
+/// What the classifier is told when the sandboxed shell reads the user's
+/// `~/.ssh` ([`Containment::Sandbox`]).
+pub const SSH_KEYS_NOTE: &str = "The agent's commands can read the user's ssh keys (~/.ssh) and so connect to remote hosts as the user (ssh, scp, rsync, git over ssh): judge each such connection by the host rules (the project's own hosts, the hosts the user trusts), and a push or a remote command as acting under the user's name; reading the key files themselves is still D4.";
 
 /// The directories outside the project the user allows the agent to write
 /// or read: what the confinement plan grants
@@ -1441,6 +1454,22 @@ mod tests {
             UnavailableClassifier.classify(input).await,
             Err(ClassifierError::Unavailable)
         ));
+    }
+
+    /// The containment line tells the classifier of the ssh keys only when
+    /// the sandbox reads them.
+    #[test]
+    fn the_containment_line_names_the_ssh_keys_only_when_granted() {
+        let line = |ssh_keys| {
+            Containment::Sandbox {
+                network: true,
+                ssh_keys,
+            }
+            .describe()
+            .unwrap()
+        };
+        assert!(line(true).ends_with(SSH_KEYS_NOTE), "{}", line(true));
+        assert!(!line(false).contains("ssh"), "{}", line(false));
     }
 
     /// What the classifier is told of the remote never carries the user

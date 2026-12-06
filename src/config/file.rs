@@ -321,6 +321,18 @@ pub struct AgentSection {
     pub show_file: Option<bool>,
 }
 
+/// `[sandbox]` section of a rules file: what of the user's home the
+/// confined shell may read (`sandbox.ssh_keys`, `sandbox.git_config`).
+/// User layers only.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SandboxSection {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh_keys: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_config: Option<bool>,
+}
+
 /// `[shell]` section of a rules file: `!` shell mode. Unset fields inherit
 /// from lower layers; the project file may only lower them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -647,6 +659,9 @@ pub struct RulesFile {
     /// Extra directories for the confined shell (user layers only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confinement: Option<ConfinementSection>,
+    /// What of the user's home the confined shell reads (user layers only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<SandboxSection>,
     /// The checkpoints of long runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<AgentSection>,

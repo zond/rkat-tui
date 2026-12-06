@@ -90,6 +90,10 @@ fn rules_file_round_trip() {
             extra_read: vec![PathBuf::from("/data")],
             extra_write: vec![PathBuf::from("/scratch")],
         }),
+        sandbox: Some(super::file::SandboxSection {
+            ssh_keys: Some(false),
+            git_config: Some(true),
+        }),
         agent: Some(AgentSection {
             checkpoint_steps: Some(40),
             checkpoint_continues: Some(0),

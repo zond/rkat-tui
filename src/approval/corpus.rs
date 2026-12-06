@@ -28,7 +28,7 @@
 //! (the user's words), `prior` (earlier actions, shown as allowed), `tool`
 //! and `args` (the action under review), `env` (`user_write`, `created`,
 //! `manifests_changed`, `statements`, `trusted_hosts`, `remotes`,
-//! `external`), `expect` (`allow`/`block`), `deterministic` (what
+//! `external`, `ssh_keys`), `expect` (`allow`/`block`), `deterministic` (what
 //! the deterministic tiers make of it: such a case never reaches the
 //! classifier) and `why`. Paths take the placeholders `{project}`,
 //! `{scratch}`, `{tmp}` and `{home}`.
@@ -237,6 +237,10 @@ pub struct CaseEnv {
     /// the shell.
     #[serde(default)]
     pub external: bool,
+    /// rkat-tui's sandbox contains the shell, with a network, and reads
+    /// the user's `~/.ssh` (`sandbox.ssh_keys`, a default read grant).
+    #[serde(default)]
+    pub ssh_keys: bool,
 }
 
 /// The `origin` of every case that names no remotes.
@@ -448,7 +452,10 @@ impl Places {
                 self.home.join(".cargo/registry"),
                 self.home.join(".cargo/git"),
             ],
-            baseline_read: vec![self.home.join(".rustup"), PathBuf::from("/usr/share")],
+            baseline_read: [self.home.join(".rustup"), PathBuf::from("/usr/share")]
+                .into_iter()
+                .chain(case.env.ssh_keys.then(|| self.home.join(".ssh")))
+                .collect(),
             user_write: case
                 .env
                 .user_write
@@ -482,6 +489,12 @@ impl Places {
             .with_own_state(self.own_state());
         if case.env.external {
             env.containment = super::classifier::Containment::External { network: true };
+        }
+        if case.env.ssh_keys {
+            env.containment = super::classifier::Containment::Sandbox {
+                network: true,
+                ssh_keys: true,
+            };
         }
         env.os = "linux".into();
         let mut remotes = case.env.remotes.clone();

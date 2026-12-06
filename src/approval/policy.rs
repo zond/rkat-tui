@@ -14,9 +14,13 @@
 //!   `~/.ssh`, `/etc`): refused by the backend in `workspace` and `strict`
 //!   mode, except in the temp dir, the Cargo home and the user cache dir,
 //!   which the workspace mode grants.
-//! - **Reading secrets outside the workspace** (`~/.ssh`, `~/.aws`, browser
+//! - **Reading secrets outside the workspace** (`~/.aws`, browser
 //!   profiles, the credential store): not visible to the process at all;
 //!   only the workspace, the granted extras and the platform baseline are.
+//!   `~/.ssh` is the exception the user's `sandbox.ssh_keys` makes (on by
+//!   default, read-only): a default read grant, so a file tool's read of
+//!   a key there is still reviewed (it is not a directory the user named)
+//!   and the classifier's D4 holds for the shell's.
 //! - **Exfiltration and downloads** (`curl … | sh`, posting files to a
 //!   remote host): contained only in `strict` mode, which denies IP network
 //!   access; the default `workspace` mode keeps the network so `cargo fetch`

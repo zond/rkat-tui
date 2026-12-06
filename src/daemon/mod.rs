@@ -1937,6 +1937,7 @@ mod tests {
             notices: Vec::new(),
             shell_env: None,
             granted: Default::default(),
+            home: Default::default(),
         };
         assert_eq!(endpoint::exposing_grant(&plan, &resolved), None);
         // The old place, and any place in the workspace, is refused (the
@@ -1952,6 +1953,7 @@ mod tests {
             notices: Vec::new(),
             shell_env: None,
             granted: Default::default(),
+            home: Default::default(),
         };
         check_endpoint_private(&off, &old).unwrap();
         // A refused place falls back to the next; with none safe, the

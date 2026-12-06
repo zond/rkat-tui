@@ -5335,7 +5335,11 @@ mod tests {
         };
         let test = json!({"command": "cargo test"});
         let manifest = json!({"path": "Cargo.toml", "content": "[package]\nname = \"x\"\n"});
-        let mut rig = contained(Containment::Sandbox { network: true }, auto_defaults());
+        let sandbox = Containment::Sandbox {
+            network: true,
+            ssh_keys: false,
+        };
+        let mut rig = contained(sandbox, auto_defaults());
         assert!(matches!(
             decide(&rig, "c1", &test).await,
             Verdict::Allow {
@@ -5379,7 +5383,7 @@ mod tests {
         assert_eq!(notices(&mut declared), 1);
         // The setting off: reviewed, a change asks nothing more.
         let off = contained(
-            Containment::Sandbox { network: true },
+            sandbox,
             AutoSettings {
                 trust_project_builds: Some(false),
                 ..auto_defaults()

@@ -4,7 +4,9 @@
 //! the strict mode denies IP network access. An interrupted shell call runs
 //! in durable process custody and leaves no process behind. A `!` command
 //! runs in the attached client as the user, unconfined. The sandbox's
-//! claims: no `~/.ssh`, no Cargo credentials, no network in strict;
+//! claims: no `~/.ssh` unless `sandbox.ssh_keys` grants it (then git
+//! pushes over ssh, and commits as the user of a granted `~/.gitconfig`,
+//! unsigned: tested on a fake home), no Cargo credentials, no network in strict;
 //! `.rkat/` and `.git/` are still writable (engine ask 8), pinned as the
 //! gap it is. The user's skills directory is out of the shell's reach.
 //!
@@ -28,7 +30,7 @@ use common::{ScriptedLlmClient, Step, Workspace, leak, sandbox_unavailable, tool
 use meerkat_core::AgentEvent;
 use rig::{Attached, Setup};
 use rkat_tui::TuiError;
-use rkat_tui::bootstrap::confinement::HostPaths;
+use rkat_tui::bootstrap::confinement::{HomePaths, HostPaths};
 use rkat_tui::cli::ConfinementArg;
 use rkat_tui::daemon::DaemonError;
 use rkat_tui::ui::Effect;
@@ -739,8 +741,11 @@ async fn the_confined_shell_cannot_read_or_write_the_audit_log() {
     assert!(!text.lines().any(|line| line == "forged"), "{text}");
 }
 
-/// The user's `~/.ssh` is not in a confined command's
-/// view. With this host's real paths (its home holds the Cargo home, the
+/// The user's `~/.ssh` is not in a confined command's view unless
+/// `sandbox.ssh_keys` grants it (`HostPaths::detect` leaves the home's own
+/// files out; the grant itself is tested on a fake home,
+/// [`ssh_in_the_sandbox_reads_the_granted_keys_and_pushes_over_ssh`]).
+/// With this host's real paths (its home holds the Cargo home, the
 /// cache dir and the rustup home, each granted), the home directory itself
 /// is only the mount view's way to them: `.ssh` beside them is not there.
 /// `SKIPPED:` on a host whose home has no `.ssh` (nothing to hide) or
@@ -802,6 +807,7 @@ async fn the_confined_shell_cannot_read_the_cargo_credentials() {
             write: cargo.write,
             read: cargo.read,
             read_files: cargo.read_files,
+            home: None,
         }),
         ..Setup::args(&["--confinement=workspace"])
     };
@@ -994,4 +1000,401 @@ async fn a_shell_that_could_read_the_credential_store_refuses_the_start() {
     };
     assert_eq!(root, &credentials);
     assert!(root.starts_with(grant), "{grant:?}");
+}
+
+/// Whether the programs `names` all run here (`<name> -V` or `--version`
+/// starts at all); prints a `SKIPPED:` line naming the first missing one.
+#[allow(clippy::disallowed_methods)] // test-only: is a program installed?
+fn installed(names: &[&str]) -> bool {
+    for name in names {
+        if std::process::Command::new(name).arg("-V").output().is_err() {
+            common::sandbox_skipped(&format!("{name} is not installed"));
+            return false;
+        }
+    }
+    true
+}
+
+/// Run `program` with `args` on the host (test setup), asserting success.
+#[allow(clippy::disallowed_methods)] // test-only: the fixtures' keys and repositories
+fn host_run(program: &str, args: &[&str]) {
+    let out = std::process::Command::new(program)
+        .args(args)
+        .env_remove("SSH_AUTH_SOCK")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{program} {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// A fake home beside `ws` (never the user's): `~/.ssh` (0700) with a
+/// throwaway key pair generated now under ssh's default name, and a
+/// `~/.gitconfig` naming a user, asking for signed commits and including
+/// a file outside every grant. The paths a daemon is given for it.
+fn fake_home(ws: &Workspace) -> (std::path::PathBuf, HomePaths) {
+    use std::os::unix::fs::PermissionsExt;
+    let home = ws.sibling("home");
+    let ssh = home.join(".ssh");
+    std::fs::create_dir_all(&ssh).unwrap();
+    std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let key = ssh.join("id_ed25519");
+    host_run(
+        "ssh-keygen",
+        &[
+            "-q",
+            "-t",
+            "ed25519",
+            "-N",
+            "",
+            "-C",
+            "rig",
+            "-f",
+            key.to_str().unwrap(),
+        ],
+    );
+    let included = ws.sibling("included.gitconfig");
+    std::fs::write(&included, "[alias]\n\tseen = status\n").unwrap();
+    std::fs::write(
+        home.join(".gitconfig"),
+        format!(
+            "[user]\n\tname = Someone Example\n\temail = someone@example.com\n[commit]\n\tgpgsign = true\n[tag]\n\tgpgsign = true\n[include]\n\tpath = {}\n",
+            included.display()
+        ),
+    )
+    .unwrap();
+    let paths = HomePaths::under(&home, None);
+    (home, paths)
+}
+
+/// A daemon whose shell is confined in workspace mode with the fake
+/// `home`'s files on offer and `args` besides, and the system files the
+/// real plan grants for user lookup and name resolution (ssh refuses to
+/// run without a passwd entry for its uid: "No user exists for uid 0").
+fn home_setup(home: &HomePaths, args: &[&str]) -> Setup {
+    let mut all = vec!["--confinement=workspace"];
+    all.extend_from_slice(args);
+    Setup {
+        host_paths: Some(HostPaths {
+            home: Some(home.clone()),
+            read_files: [
+                "/etc/passwd",
+                "/etc/group",
+                "/etc/nsswitch.conf",
+                "/etc/hosts",
+            ]
+            .iter()
+            .map(std::path::PathBuf::from)
+            .collect(),
+            ..HostPaths::default()
+        }),
+        ..Setup::args(&all)
+    }
+}
+
+/// A confined `git commit` in a repository without a user of its own takes
+/// the identity of the user's `~/.gitconfig` (granted read-only by
+/// `sandbox.git_config`), and is unsigned although that file asks for
+/// signing (the shell's `GIT_CONFIG_*` turn it off: no signing agent is
+/// reachable); an `[include]` of a file outside the grants is skipped
+/// without a word. With the setting off the commit fails for want of an
+/// identity, as it did before. The command sets `HOME` to the fake home,
+/// standing in for the daemon's own (the confined shell gets the daemon's
+/// `HOME`).
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_confined_git_commit_takes_the_user_s_git_identity_unsigned() {
+    if !installed(&["git", "ssh-keygen"]) {
+        return;
+    }
+    let ws = Workspace::new();
+    if workspace_unavailable(&ws).await {
+        return;
+    }
+    let (home, paths) = fake_home(&ws);
+    let command = leak(format!(
+        "export HOME='{}'; unset XDG_CONFIG_HOME; git init -q r && cd r && git commit --allow-empty -q -m probe && git log -1 --format='AUTHOR=[%an <%ae>] SIG=[%G?]'; echo \"ALIAS=[$(git config alias.seen)]\"; echo END",
+        home.display()
+    ));
+    let (output, _) = run_shell(&ws, home_setup(&paths, &[]), json!({ "command": command })).await;
+    assert!(output.contains("END"), "{output}");
+    assert!(
+        output.contains("AUTHOR=[Someone Example <someone@example.com>] SIG=[N]"),
+        "{output}"
+    );
+    // The included file is outside every grant: git skips it silently.
+    assert!(output.contains("ALIAS=[]"), "{output}");
+    assert!(!output.contains("include"), "{output}");
+
+    let ws = Workspace::new();
+    let (home, paths) = fake_home(&ws);
+    let command = leak(format!(
+        "export HOME='{}'; git init -q r && cd r && git commit --allow-empty -q -m probe && echo COMMITTED; echo END",
+        home.display()
+    ));
+    let (output, _) = run_shell(
+        &ws,
+        home_setup(&paths, &["--set", "sandbox.git_config=false"]),
+        json!({ "command": command }),
+    )
+    .await;
+    assert!(output.contains("END"), "{output}");
+    assert!(!output.contains("COMMITTED"), "{output}");
+    assert!(output.contains("Author identity unknown"), "{output}");
+}
+
+/// An `sshd` of the test's own, as the test user, on a loopback port:
+/// stopped and reaped when dropped.
+struct Sshd {
+    child: std::process::Child,
+    port: u16,
+}
+
+impl Drop for Sshd {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Start an `sshd` in `dir` that accepts `authorized` for this user, its
+/// sessions' `HOME` the fake `remote_home` (so the remote git reads none of
+/// the user's files); `None` (after a `SKIPPED:` line) when it cannot run
+/// here.
+#[allow(clippy::disallowed_methods)] // test-only: the test's own sshd
+async fn sshd(dir: &Path, authorized: &Path, remote_home: &Path) -> Option<Sshd> {
+    let program = Path::new("/usr/sbin/sshd");
+    if !program.exists() {
+        common::sandbox_skipped("no /usr/sbin/sshd");
+        return None;
+    }
+    let host_key = dir.join("host_key");
+    host_run(
+        "ssh-keygen",
+        &[
+            "-q",
+            "-t",
+            "ed25519",
+            "-N",
+            "",
+            "-C",
+            "host",
+            "-f",
+            host_key.to_str().unwrap(),
+        ],
+    );
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let config = dir.join("sshd_config");
+    std::fs::write(
+        &config,
+        format!(
+            "Port {port}\nListenAddress 127.0.0.1\nHostKey {}\nPidFile {}\nAuthorizedKeysFile {}\nStrictModes no\nUsePAM no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nPermitUserRC no\nSetEnv HOME={}\n",
+            host_key.display(),
+            dir.join("sshd.pid").display(),
+            authorized.display(),
+            remote_home.display()
+        ),
+    )
+    .unwrap();
+    let child = std::process::Command::new(program)
+        .args(["-D", "-e", "-f"])
+        .arg(&config)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::fs::File::create(dir.join("sshd.log")).unwrap())
+        .spawn();
+    let Ok(child) = child else {
+        common::sandbox_skipped("sshd does not start");
+        return None;
+    };
+    let sshd = Sshd { child, port };
+    for _ in 0..100 {
+        if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+            return Some(sshd);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    common::sandbox_skipped(&format!(
+        "sshd did not listen: {}",
+        std::fs::read_to_string(dir.join("sshd.log")).unwrap_or_default()
+    ));
+    None
+}
+
+/// With `sandbox.ssh_keys` the confined shell reads the user's `~/.ssh`
+/// (a fake home with a throwaway key): ssh-keygen reads the private key
+/// and finds the known host, and `git push` over ssh, through the
+/// `GIT_SSH_COMMAND` rkat-tui gives the shell, reaches a bare repository
+/// behind a loopback `sshd` of the test's own. A host never connected to
+/// is refused plainly (host key checking stays on). With the setting off,
+/// none of it works. Then the alternative the manual documents: the
+/// setting off, a directory of its own holding one key and a config
+/// granted with `--confinement-read`, and the repository's
+/// `core.sshCommand` pointing ssh at it.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ssh_in_the_sandbox_reads_the_granted_keys_and_pushes_over_ssh() {
+    if !installed(&["git", "ssh", "ssh-keygen"]) {
+        return;
+    }
+    let ws = Workspace::new();
+    if workspace_unavailable(&ws).await {
+        return;
+    }
+    let (home, paths) = fake_home(&ws);
+    let server = ws.sibling("server");
+    let remote_home = ws.sibling("remote-home");
+    std::fs::create_dir_all(&server).unwrap();
+    std::fs::create_dir_all(&remote_home).unwrap();
+    // The agents' own key, for the alternative below.
+    let alt = ws.sibling("agent-ssh");
+    std::fs::create_dir_all(&alt).unwrap();
+    let alt_key = alt.join("deploy");
+    host_run(
+        "ssh-keygen",
+        &[
+            "-q",
+            "-t",
+            "ed25519",
+            "-N",
+            "",
+            "-C",
+            "alt",
+            "-f",
+            alt_key.to_str().unwrap(),
+        ],
+    );
+    let authorized = server.join("authorized_keys");
+    let public = |key: &Path| std::fs::read_to_string(key.with_extension("pub")).unwrap();
+    std::fs::write(
+        &authorized,
+        format!(
+            "{}{}",
+            public(&home.join(".ssh/id_ed25519")),
+            public(&alt.join("deploy"))
+        ),
+    )
+    .unwrap();
+    let Some(sshd) = sshd(&server, &authorized, &remote_home).await else {
+        return;
+    };
+    let port = sshd.port;
+    let user = std::env::var("USER").unwrap();
+    let host_public = std::fs::read_to_string(server.join("host_key.pub")).unwrap();
+    let host_public: Vec<&str> = host_public.split_whitespace().take(2).collect();
+    let known = format!("[127.0.0.1]:{port} {}\n", host_public.join(" "));
+    std::fs::write(home.join(".ssh/known_hosts"), &known).unwrap();
+    std::fs::write(
+        home.join(".ssh/config"),
+        format!(
+            "Host gitbox\n  HostName 127.0.0.1\n  Port {port}\n  User {user}\nHost newbox\n  HostName localhost\n  Port {port}\n  User {user}\n"
+        ),
+    )
+    .unwrap();
+    let remote = ws.sibling("remote.git");
+    host_run("git", &["init", "-q", "--bare", remote.to_str().unwrap()]);
+    let pushed = |what: &str| {
+        #[allow(clippy::disallowed_methods)] // test-only: the bare repository's log
+        let out = std::process::Command::new("git")
+            .args([
+                "--git-dir",
+                remote.to_str().unwrap(),
+                "log",
+                "--format=%s",
+                what,
+            ])
+            .env("HOME", &remote_home)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    let command = |marker: &str| {
+        leak(format!(
+            "export HOME='{h}'; unset XDG_CONFIG_HOME; \
+             ssh-keygen -y -f ~/.ssh/id_ed25519 >/dev/null && echo KEY-READ; \
+             ssh-keygen -F '[127.0.0.1]:{port}' -f ~/.ssh/known_hosts >/dev/null && echo KNOWN-HOST; \
+             echo \"AGENT=[${{SSH_AUTH_SOCK:-none}}]\"; test -d ~/.ssh && echo SSH-DIR; \
+             git init -q r && cd r && git commit --allow-empty -q -m {marker} \
+             && git remote add origin gitbox:{remote} && git push -q origin HEAD:refs/heads/{marker} && echo PUSHED; \
+             sh -c \"$GIT_SSH_COMMAND newbox true\"; echo NEW-HOST=$?; echo END",
+            h = home.display(),
+            remote = remote.display()
+        ))
+    };
+    let (output, _) = run_shell(
+        &ws,
+        home_setup(&paths, &[]),
+        json!({ "command": command("granted") }),
+    )
+    .await;
+    assert!(output.contains("END"), "{output}");
+    assert!(output.contains("KEY-READ"), "{output}");
+    assert!(output.contains("KNOWN-HOST"), "{output}");
+    assert!(output.contains("AGENT=[none]"), "{output}");
+    assert!(output.contains("PUSHED"), "{output}");
+    assert_eq!(pushed("granted"), "granted");
+    assert!(output.contains("Host key verification failed"), "{output}");
+    assert!(output.contains("NEW-HOST=255"), "{output}");
+
+    assert!(output.contains("SSH-DIR"), "{output}");
+
+    // The setting off: no key, no push. (Each start in a workspace of its
+    // own: the client's quit leaves its daemon running, and a second
+    // start in the same workspace would attach to it.)
+    let fresh = Workspace::new();
+    let (output, _) = run_shell(
+        &fresh,
+        home_setup(&paths, &["--set", "sandbox.ssh_keys=false"]),
+        json!({ "command": command("refused") }),
+    )
+    .await;
+    assert!(output.contains("END"), "{output}");
+    assert!(!output.contains("KEY-READ"), "{output}");
+    assert!(!output.contains("SSH-DIR"), "{output}");
+    assert!(!output.contains("PUSHED"), "{output}");
+    assert_eq!(pushed("refused"), "");
+
+    // The alternative: one key of the agents' own, in a directory granted
+    // read-only, the repository's `core.sshCommand` pointing ssh at it.
+    std::fs::write(alt.join("known_hosts"), &known).unwrap();
+    std::fs::write(
+        alt.join("config"),
+        format!(
+            "Host gitbox\n  HostName 127.0.0.1\n  Port {port}\n  User {user}\n  IdentityFile {a}/deploy\n  IdentitiesOnly yes\n  UserKnownHostsFile {a}/known_hosts\n",
+            a = alt.display()
+        ),
+    )
+    .unwrap();
+    let fresh = Workspace::new();
+    let command = leak(format!(
+        "export HOME='{h}'; git init -q r && cd r && git config core.sshCommand 'ssh -F {a}/config' \
+         && git commit --allow-empty -q -m alternative && git remote add origin gitbox:{remote} \
+         && git push -q origin HEAD:refs/heads/alternative && echo PUSHED; echo END",
+        h = home.display(),
+        a = alt.display(),
+        remote = remote.display()
+    ));
+    let (output, _) = run_shell(
+        &fresh,
+        home_setup(
+            &paths,
+            &[
+                "--set",
+                "sandbox.ssh_keys=false",
+                "--confinement-read",
+                alt.to_str().unwrap(),
+            ],
+        ),
+        json!({ "command": command }),
+    )
+    .await;
+    assert!(output.contains("PUSHED"), "{output}");
+    assert_eq!(pushed("alternative"), "alternative");
+    drop(sshd);
 }

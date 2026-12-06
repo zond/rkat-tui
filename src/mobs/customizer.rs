@@ -184,6 +184,9 @@ pub struct HelperCustomizer {
     /// daemon runs: put on the profile every build carries
     /// ([`Self::mark_mcp`]).
     mcp_marks: Option<Arc<crate::daemon::mcp_auth::McpMarks>>,
+    /// The line on ssh and git in the sandbox every helper gets
+    /// ([`Self::with_sandbox_note`]).
+    sandbox_note: Option<String>,
 }
 
 /// `agent.web_search` in force, shared by the customizer and the daemon's
@@ -263,7 +266,17 @@ impl HelperCustomizer {
             instruction_files: crate::bootstrap::instructions::SharedFiles::default(),
             web_search: WebSearch::default(),
             mcp_marks: None,
+            sandbox_note: None,
         }
+    }
+
+    /// Give every helper `note` (the line on ssh and git in the sandbox,
+    /// [`crate::bootstrap::confinement::HomeGrants::instruction`]) after
+    /// its persona, at every build.
+    #[must_use]
+    pub fn with_sandbox_note(mut self, note: Option<String>) -> Self {
+        self.sandbox_note = note;
+        self
     }
 
     /// Build agents and helpers with the MCP servers `marks` holds marked
@@ -1071,6 +1084,12 @@ impl HelperCustomizer {
                 persona: &self.helper_persona,
             },
         );
+        // Given again on every build, as the persona is.
+        if let Some(note) = &self.sandbox_note {
+            spec.additional_instructions
+                .get_or_insert_with(Vec::new)
+                .push(note.clone());
+        }
         // A fresh helper gets the user's `instructions.files`, read now; a
         // fork has them in the prompt it copies from its parent.
         if fresh && !kind.is_fork() {

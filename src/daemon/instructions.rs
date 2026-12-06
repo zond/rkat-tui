@@ -93,6 +93,7 @@ fn begins_other(line: &str) -> bool {
         || line.starts_with('<')
         || line.starts_with(SCRATCH_LINE)
         || line.starts_with(MODELS_LINE)
+        || line.starts_with(crate::bootstrap::confinement::SANDBOX_INSTRUCTION)
 }
 
 /// The byte range in `prompt` of the section headed by `heading` (a line
@@ -477,6 +478,13 @@ mod tests {
         assert!(scratch.starts_with(SCRATCH_LINE), "{scratch}");
         let models = crate::config::helper_models::HelperModels::default().instruction();
         assert!(models.starts_with(MODELS_LINE), "{models}");
+        let sandbox = crate::bootstrap::confinement::HomeGrants {
+            ssh: Some("/h/.ssh".into()),
+            git_config: true,
+        }
+        .instruction()
+        .unwrap();
+        assert!(begins_other(&sandbox), "{sandbox}");
     }
 
     #[test]

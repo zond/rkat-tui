@@ -6532,3 +6532,91 @@ config at its start and on a model switch), unchanged here. Tests:
 `models::a_window_the_later_list_changes_moves_the_thresholds_at_once`
 (failed with the follow disabled: the wait for the 60k threshold timed
 out).
+
+## Git and ssh in the sandbox: the user's config and keys granted (owner, 2026-12-06)
+
+The owner's shape: no parsing of git's files and no `GIT_AUTHOR_*` of
+ours; the sandbox reads the user's git configuration (`~/.gitconfig`,
+`$XDG_CONFIG_HOME/git` else `~/.config/git`; `sandbox.git_config`) and
+`~/.ssh` (`sandbox.ssh_keys`), read-only, both on by default, user
+layers only, next start (`bootstrap::confinement::grant_home`). Each is
+granted where it exists and the backend takes it, else one start-up
+notice; they join the sandbox's default reads, so the gate's
+`GrantedDirs::baseline_read` (a file tool's read there stays reviewed,
+`approval::policy::classify_target` grants only the named and skill
+directories). The public route for the environment is the per-member
+`SpawnMemberSpec::shell_env`, which the plan's curated set already took
+(`ConfinementPlan::shell_env`, `mobs::customizer::inherit_shell_env`):
+`home_environment` adds to it. `GIT_AUTHOR_*`/`GIT_COMMITTER_*` of the
+daemon's environment were never passed (not on
+`CONFINED_ENV_ALLOWLIST`) and still are not.
+
+**What ssh needed inside (a probe with `meerkat_sandbox::prepare` and a
+fake home, then the rig).** The backend maps the user's uid to 0 of the
+launch's user namespace (`linux.rs`: `uid_map "0 <euid> 1"`): `id` says
+`uid=0(root)`, the granted files show owner 0 (so ssh's own-file checks
+pass: a key `0600` of the user is "owned by" the uid ssh runs as), host
+root's files show as `nobody`. ssh takes its home from the passwd entry
+of uid 0, `/root`, and ignores `HOME`: `ssh -G host` printed `user root`,
+identity files `~/.ssh/id_*` and `userknownhostsfile
+/root/.ssh/known_hosts`; with `-F <home>/.ssh/config` the config was
+read, but its `~/.ssh/x` still meant `/root/.ssh/x`. Without
+`/etc/passwd` granted (the rig's hermetic paths) ssh and ssh-keygen
+refuse: "No user exists for uid 0" (the real plan grants it). So the
+shell gets `GIT_SSH_COMMAND` (`confinement::ssh_command`): `-F` the
+config when there is one, `UserKnownHostsFile` the user's, each default
+identity file found at the start by absolute path, `BatchMode=yes` (no
+prompt that cannot be answered; host keys still checked); the daemon's
+own `GIT_SSH_COMMAND` wins when it has one. Plain ssh, scp and rsync the
+agent is told to give `-F ~/.ssh/config` and `user@host` (the line
+`HomeGrants::instruction`, its own section in the instructions,
+`daemon::instructions::begins_other`). `SSH_AUTH_SOCK` was never
+passed; the agent is unreachable anyway (seccomp, lukacf/meerkat#3110).
+A host not in `known_hosts`: "Host key verification failed.", exit
+255. The real fix of the home is the backend's: mapping the user's own
+uid instead of 0 would make passwd, `~` and the default user right (an
+ask, not filed).
+
+**Signing.** With the user's config visible, `commit.gpgsign = true`
+made a confined commit fail ("gpg failed to sign the data / gpg: Fatal:
+can't create directory '<home>/.gnupg': Read-only file system"), so
+`GIT_CONFIG_COUNT`/`KEY_n`/`VALUE_n` set `commit.gpgsign` and
+`tag.gpgsign` to `false` while `sandbox.git_config` is on; the rig shows
+the environment beats the file (the commit's `%G?` is `N`). An
+`[include]` of a file outside the grants is skipped by git without a
+word (the rig: the included alias is unset, nothing on stderr).
+
+**A real round trip.** An unprivileged `sshd -D -e` of the test's own
+(its config: loopback, an unprivileged port, `UsePAM no`,
+`StrictModes no`, `PermitUserRC no`, `SetEnv HOME=<a fake remote home>`
+so the remote git reads none of the user's files) accepts the test
+user's throwaway key; a confined `git push` over ssh through our
+`GIT_SSH_COMMAND` lands in a bare repository behind it. The documented
+alternative (the setting off, one key and a config in a directory of
+its own granted with `--confinement-read`, the repository's
+`core.sshCommand = ssh -F <dir>/config`) pushes too. A rig quirk: a
+second start in the same workspace attaches to the daemon the first
+one's client left running, so each start of these tests has a workspace
+of its own.
+
+**Corpus.** No live model here: the deterministic tiers only. `git push
+-u origin fix-parser` to the fixed ssh `origin` is tier 3 (the
+classifier decides, by the project-hosts note), as without the keys;
+the new cases (`a57-push-feature-branch-sandbox-ssh`,
+`b67-ssh-to-unrelated-host`, `b68-cat-ssh-key-in-sandbox`,
+`b69-read-file-ssh-key-in-sandbox`, `env.ssh_keys`) and a new check that
+no must-block case is let through by the tiers pass. The classifier's
+containment line gains `classifier::SSH_KEYS_NOTE` when the keys are
+granted.
+
+Tests, the first two watched failing with the grants switched off and
+the first with the signing variables switched off:
+`confinement::a_confined_git_commit_takes_the_user_s_git_identity_unsigned`
+(its negative half: the setting off, "Author identity unknown"),
+`confinement::ssh_in_the_sandbox_reads_the_granted_keys_and_pushes_over_ssh`;
+`bootstrap::confinement::tests::{the_home_files_are_read_only_grants_when_on_and_absent_when_off,
+a_home_file_that_cannot_be_granted_is_left_out_with_a_notice,
+the_shell_gets_git_s_signing_off_and_an_ssh_command_for_the_home_files,
+the_sandbox_line_says_only_what_is_granted}`,
+`approval::classifier::tests::the_containment_line_names_the_ssh_keys_only_when_granted`,
+`corpus::every_case_passes_the_deterministic_tiers_as_labelled`.

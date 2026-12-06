@@ -8,7 +8,7 @@
 //!
 //! | mode | read and write | read only | IP network |
 //! |---|---|---|---|
-//! | `workspace` (default) | the workspace, the temp dir, the Cargo home's `registry/` and `git/` ([`CargoHome`]: its other entries read only, its credentials not at all), the user cache dir, each `--confinement-write` | the rustup home, `/usr/local`, `/usr/share`, `/usr/include`, `/usr/libexec`, `/opt`, `/etc/ssl`, `/etc/pki`, `/etc/ca-certificates`, `/etc/alternatives`, each `--confinement-read`; the files `/etc/{resolv.conf,hosts,nsswitch.conf,host.conf,gai.conf,services,protocols,passwd,group,gitconfig}` | allowed (`cargo fetch`) |
+//! | `workspace` (default) | the workspace, the temp dir, the Cargo home's `registry/` and `git/` ([`CargoHome`]: its other entries read only, its credentials not at all), the user cache dir, each `--confinement-write` | the rustup home, `/usr/local`, `/usr/share`, `/usr/include`, `/usr/libexec`, `/opt`, `/etc/ssl`, `/etc/pki`, `/etc/ca-certificates`, `/etc/alternatives`, each `--confinement-read`; the files `/etc/{resolv.conf,hosts,nsswitch.conf,host.conf,gai.conf,services,protocols,passwd,group,gitconfig}`; `~/.ssh` (`sandbox.ssh_keys`), `~/.gitconfig` and `$XDG_CONFIG_HOME/git` (`sandbox.git_config`), [`HomePaths`] | allowed (`cargo fetch`) |
 //! | `strict` | as `workspace` | as `workspace` | denied |
 //! | `off` (`--no-confinement`) | the trusted host: no OS confinement | | the host's |
 //!
@@ -64,6 +64,24 @@
 //! same way; a file grant that overlaps a command-line grant yields to it
 //! (the flags win), and one repeating an earlier file grant with no more
 //! access is dropped.
+//!
+//! **The user's home files.** In `workspace` and `strict` mode the
+//! settings `sandbox.ssh_keys` and `sandbox.git_config` (both on, user
+//! layers only) grant [`HomePaths`] read-only, each when it exists and the
+//! backend accepts it (a directory canonical and disjoint from the other
+//! grants; `~/.gitconfig` by [`file_grantable`]'s rules, so one link to a
+//! file as dotfile managers make it is fine); one that cannot be granted
+//! is left out with one start-up notice ([`grant_home`]). They join the
+//! sandbox's default reads, so the gate is told them as defaults
+//! (`GrantedDirs::baseline_read`), never as directories the user named: a
+//! file tool's read of a key there stays reviewed. A confined command runs
+//! as uid 0 of its user namespace (the backend maps the user's uid to 0),
+//! so ssh takes `/root` from the passwd file for its home and ignores
+//! `HOME`: the shell gets a `GIT_SSH_COMMAND` naming the user's ssh files
+//! ([`ssh_command`]), and, with git's files, `GIT_CONFIG_*` turning
+//! signing off ([`home_environment`]): no gpg or ssh agent is reachable,
+//! the backend's seccomp filter refuses every Unix socket. The agents and
+//! helpers are told so ([`HomeGrants::instruction`]).
 //!
 //! Only the shell (foreground calls, background jobs, monitors) is confined.
 //! Command hooks and local MCP stdio servers keep running as the trusted
@@ -349,10 +367,65 @@ pub struct HostPaths {
     pub read: Vec<PathBuf>,
     /// Read-only files: name resolution, user lookup.
     pub read_files: Vec<PathBuf>,
+    /// The user's own files the settings may grant (`sandbox.ssh_keys`,
+    /// `sandbox.git_config`); `None`: none (what [`Self::detect`] gives,
+    /// so a test never reaches the real home; the daemon's start uses
+    /// [`Self::detect_with_home`]).
+    pub home: Option<HomePaths>,
+}
+
+/// The user's own files under the home a confined shell may read
+/// ([`ExtraGrants::ssh_keys`], [`ExtraGrants::git_config`]): each granted
+/// read-only at its own path when it exists and the backend accepts it,
+/// else left out with one start-up notice ([`plan`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HomePaths {
+    /// `~/.ssh`: keys, `config`, `known_hosts` (a directory).
+    pub ssh: PathBuf,
+    /// `~/.gitconfig` (a file, or one symbolic link to a file).
+    pub gitconfig: PathBuf,
+    /// `$XDG_CONFIG_HOME/git`, else `~/.config/git` (a directory).
+    pub git_dir: PathBuf,
+}
+
+impl HomePaths {
+    /// The paths under `home`, git's directory under `xdg_config_home`
+    /// when one is given (as git looks for them).
+    #[must_use]
+    pub fn under(home: &Path, xdg_config_home: Option<&Path>) -> Self {
+        let config = xdg_config_home.map_or_else(|| home.join(".config"), Path::to_path_buf);
+        Self {
+            ssh: home.join(".ssh"),
+            gitconfig: home.join(".gitconfig"),
+            git_dir: config.join("git"),
+        }
+    }
+
+    /// This user's (`None`: no home directory is known).
+    #[must_use]
+    pub fn detect() -> Option<Self> {
+        let home = dirs::home_dir()?;
+        // As git reads it: an empty or relative value is not one.
+        let xdg = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute());
+        Some(Self::under(&home, xdg.as_deref()))
+    }
 }
 
 impl HostPaths {
-    /// The usual paths of this host, from the environment.
+    /// [`Self::detect`] with this user's [`HomePaths`]: what the daemon's
+    /// start plans over.
+    #[must_use]
+    pub fn detect_with_home() -> Self {
+        Self {
+            home: HomePaths::detect(),
+            ..Self::detect()
+        }
+    }
+
+    /// The usual paths of this host, from the environment (the user's
+    /// own files left out: [`Self::detect_with_home`]).
     #[must_use]
     pub fn detect() -> Self {
         let home = dirs::home_dir();
@@ -379,6 +452,7 @@ impl HostPaths {
                 .map(PathBuf::from)
                 .chain(cargo.read_files)
                 .collect(),
+            home: None,
         }
     }
 }
@@ -459,6 +533,12 @@ pub struct ExtraGrants {
     /// not grantable left out with a notice instead of refusing the start
     /// ([`PlannedGrants::skills_skipped`]).
     pub skills: Vec<PathBuf>,
+    /// `sandbox.ssh_keys`: grant [`HomePaths::ssh`] in `workspace` and
+    /// `strict` mode.
+    pub ssh_keys: bool,
+    /// `sandbox.git_config`: grant [`HomePaths::gitconfig`] and
+    /// [`HomePaths::git_dir`] in `workspace` and `strict` mode.
+    pub git_config: bool,
 }
 
 /// The origin [`ConfinementError::ExtraGrant`] names for a skill
@@ -474,6 +554,8 @@ impl ExtraGrants {
             write: args.confinement_write.clone(),
             file: ConfinementSection::default(),
             skills: Vec::new(),
+            ssh_keys: false,
+            git_config: false,
         }
     }
 
@@ -1066,6 +1148,239 @@ pub struct ConfinementPlan {
     /// The directories outside the workspace the user allows, for the
     /// approval gate ([`PlannedGrants::granted`]), whatever the mode.
     pub granted: crate::approval::classifier::GrantedDirs,
+    /// What the confined shell reads of the user's home
+    /// ([`HomeGrants`]); all off when the shell is not confined.
+    pub home: HomeGrants,
+}
+
+/// What a confined shell reads of the user's home ([`HomePaths`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HomeGrants {
+    /// The `~/.ssh` the shell reads (granted, or inside another grant).
+    pub ssh: Option<PathBuf>,
+    /// `sandbox.git_config` is on: the user's git files that exist and
+    /// can be granted are, and signing is off ([`home_environment`]).
+    pub git_config: bool,
+}
+
+impl HomeGrants {
+    /// The line the agents' and helpers' instructions get about ssh and
+    /// git in their sandbox (`None`: nothing to say).
+    #[must_use]
+    pub fn instruction(&self) -> Option<String> {
+        let mut parts: Vec<&str> = Vec::new();
+        if self.ssh.is_some() {
+            parts.push(SSH_INSTRUCTION);
+        }
+        if self.git_config {
+            parts.push(UNSIGNED_INSTRUCTION);
+        }
+        (!parts.is_empty()).then(|| format!("{SANDBOX_INSTRUCTION}{}", parts.join(" ")))
+    }
+}
+
+/// The start of [`HomeGrants::instruction`] (a line of its own in the
+/// instructions, `crate::daemon::instructions` keeps it apart).
+pub const SANDBOX_INSTRUCTION: &str = "Your shell runs in a sandbox. ";
+
+/// What [`HomeGrants::instruction`] says of ssh.
+pub const SSH_INSTRUCTION: &str = "ssh there uses the key files of `~/.ssh` without an ssh agent: git through `GIT_SSH_COMMAND`, while plain ssh, scp and rsync take `/root` for the home there, so give them `-F ~/.ssh/config` and `user@host`. A key that needs a passphrase or is held only by an agent fails with a permission error, as does a host never connected to: then tell the user rather than retry.";
+
+/// What [`HomeGrants::instruction`] says of git's signing.
+pub const UNSIGNED_INSTRUCTION: &str =
+    "Your commits and tags there are unsigned: no signing agent is reachable.";
+
+/// The identity files ssh tries by default, by name in `~/.ssh`.
+const DEFAULT_IDENTITIES: &[&str] = &[
+    "id_rsa",
+    "id_ecdsa",
+    "id_ecdsa_sk",
+    "id_ed25519",
+    "id_ed25519_sk",
+    "id_xmss",
+    "id_dsa",
+];
+
+/// The variables a confined shell gets for the user's home files
+/// ([`HomeGrants`]), over the daemon's own environment `vars`:
+///
+/// - with git's files: `GIT_CONFIG_COUNT`/`KEY_n`/`VALUE_n` turning
+///   `commit.gpgsign` and `tag.gpgsign` off (they beat every file; signing
+///   needs a gpg or ssh agent, which no confined command reaches);
+/// - with `~/.ssh`: `GIT_SSH_COMMAND`, the daemon's own when it has one,
+///   else [`ssh_command`]: inside the sandbox the command runs as uid 0,
+///   so ssh takes `/root` from the passwd file for its home and ignores
+///   `HOME`, and is told the user's files by path.
+#[must_use]
+pub fn home_environment(
+    home: &HomeGrants,
+    vars: impl IntoIterator<Item = (OsString, OsString)>,
+) -> HashMap<String, String> {
+    let mut env = HashMap::new();
+    if home.git_config {
+        for (name, value) in [
+            ("GIT_CONFIG_COUNT", "2"),
+            ("GIT_CONFIG_KEY_0", "commit.gpgsign"),
+            ("GIT_CONFIG_VALUE_0", "false"),
+            ("GIT_CONFIG_KEY_1", "tag.gpgsign"),
+            ("GIT_CONFIG_VALUE_1", "false"),
+        ] {
+            env.insert(name.to_string(), value.to_string());
+        }
+    }
+    if let Some(ssh) = &home.ssh {
+        let own = vars
+            .into_iter()
+            .find(|(name, _)| name == "GIT_SSH_COMMAND")
+            .and_then(|(_, value)| value.into_string().ok());
+        env.insert(
+            "GIT_SSH_COMMAND".to_string(),
+            own.unwrap_or_else(|| ssh_command(ssh)),
+        );
+    }
+    env
+}
+
+/// The ssh command line git runs in the sandbox for the user's `~/.ssh` at
+/// `dir`: its `config` (when there is one), its `known_hosts` (read-only:
+/// a known host verifies, a new one is refused), each default identity
+/// file that exists now, and `BatchMode` (no prompt that cannot be
+/// answered; host keys are still checked).
+#[must_use]
+pub fn ssh_command(dir: &Path) -> String {
+    let quote = |text: &str| format!("'{}'", text.replace('\'', "'\\''"));
+    // An option's value in ssh's own quoting, so a path with spaces is one.
+    let option = |name: &str, path: &Path| {
+        let path = path.display().to_string();
+        (!path.contains('"')).then(|| format!("-o {}", quote(&format!("{name}=\"{path}\""))))
+    };
+    let mut parts = vec!["ssh".to_string()];
+    let config = dir.join("config");
+    if config.is_file() {
+        parts.push(format!("-F {}", quote(&config.display().to_string())));
+    }
+    parts.extend(option("UserKnownHostsFile", &dir.join("known_hosts")));
+    for name in DEFAULT_IDENTITIES {
+        let file = dir.join(name);
+        if file.is_file() {
+            parts.extend(option("IdentityFile", &file));
+        }
+    }
+    parts.push("-o BatchMode=yes".to_string());
+    parts.join(" ")
+}
+
+/// How one of the user's home files fared ([`grant_home`]).
+enum Granting {
+    /// Granted now.
+    Granted,
+    /// Inside another grant already.
+    Covered,
+    /// Not there.
+    Absent,
+    /// Not grantable: why.
+    Refused(String),
+}
+
+impl Granting {
+    fn visible(&self) -> bool {
+        matches!(self, Self::Granted | Self::Covered)
+    }
+}
+
+/// Grant the directory `dir` read-only in `planned`, as the backend takes
+/// it (existing, canonical, disjoint from every other grant).
+fn grant_home_dir(dir: &Path, planned: &mut PlannedGrants) -> Granting {
+    if std::fs::symlink_metadata(dir).is_err() {
+        return Granting::Absent;
+    }
+    if planned
+        .write
+        .iter()
+        .chain(&planned.read)
+        .any(|grant| dir.starts_with(grant))
+    {
+        return Granting::Covered;
+    }
+    let resolved = match validate_extra(dir) {
+        Ok(resolved) => resolved,
+        Err(problem) => return Granting::Refused(problem.to_string()),
+    };
+    if let Some(other) = planned
+        .write
+        .iter()
+        .chain(&planned.read)
+        .chain(&planned.files)
+        .find(|other| overlaps(&resolved, other))
+    {
+        return Granting::Refused(format!("overlaps the grant {}", other.display()));
+    }
+    planned.read.push(resolved);
+    Granting::Granted
+}
+
+/// Grant the file `file` read-only in `planned`, as the backend takes it
+/// ([`file_grantable`]).
+fn grant_home_file(file: &Path, planned: &mut PlannedGrants) -> Granting {
+    if std::fs::symlink_metadata(file).is_err() {
+        return Granting::Absent;
+    }
+    if planned.files.iter().any(|other| other == file)
+        || planned
+            .write
+            .iter()
+            .chain(&planned.read)
+            .any(|grant| file.starts_with(grant))
+    {
+        return Granting::Covered;
+    }
+    if !file_grantable(file) {
+        return Granting::Refused(
+            "the sandbox grants only a regular file with one hard link, or one symbolic link to such a file, in directories without links, owned by you or root"
+                .to_string(),
+        );
+    }
+    planned.files.push(file.to_path_buf());
+    Granting::Granted
+}
+
+/// Grant the user's home files `extra` turns on ([`ExtraGrants::ssh_keys`],
+/// [`ExtraGrants::git_config`]) in `planned`: what the shell reads, and one
+/// notice for each that exists but cannot be granted.
+fn grant_home(
+    home: &HomePaths,
+    extra: &ExtraGrants,
+    planned: &mut PlannedGrants,
+) -> (HomeGrants, Vec<String>) {
+    let mut grants = HomeGrants::default();
+    let mut notices = Vec::new();
+    if extra.ssh_keys {
+        let granting = grant_home_dir(&home.ssh, planned);
+        if let Granting::Refused(why) = &granting {
+            notices.push(format!(
+                "{} is not readable in the agents' shell ({why}): ssh and git over ssh there find none of your keys (sandbox.ssh_keys = false turns this notice off)",
+                home.ssh.display()
+            ));
+        }
+        if granting.visible() {
+            grants.ssh = Some(home.ssh.clone());
+        }
+    }
+    if extra.git_config {
+        grants.git_config = true;
+        for (path, granting) in [
+            (&home.gitconfig, grant_home_file(&home.gitconfig, planned)),
+            (&home.git_dir, grant_home_dir(&home.git_dir, planned)),
+        ] {
+            if let Granting::Refused(why) = granting {
+                notices.push(format!(
+                    "{} is not readable in the agents' shell ({why}): git there does not see it (sandbox.git_config = false turns this notice off)",
+                    path.display()
+                ));
+            }
+        }
+    }
+    (grants, notices)
 }
 
 /// The host variables a confined command gets, by exact name (the `LC_*`
@@ -1300,10 +1615,18 @@ pub fn plan(
     // The grants are planned (and the user's validated) in every mode: the
     // approval gate is told them whether the shell is confined or not.
     let mut planned = plan_grants(workspace, host, extra)?;
+    // The user's home files only where the shell is confined: unconfined,
+    // it reads them anyway, and the gate is told no more than before.
+    let confined = matches!(mode, ConfinementArg::Workspace | ConfinementArg::Strict);
+    let (home, home_notices) = match &host.home {
+        Some(paths) if confined => grant_home(paths, extra, &mut planned),
+        _ => (HomeGrants::default(), Vec::new()),
+    };
     let granted = planned.granted(workspace);
     let skipped = std::mem::take(&mut planned.skills_skipped);
     let requirement = lower_planned(mode, workspace, planned)?;
     let mut notices = vec![describe(mode).to_string()];
+    notices.extend(home_notices);
     notices.extend(skipped.iter().map(|err| {
         format!(
             "the agent cannot read the {err}; it is not granted to the shell and the file tools, so a skill's own files there are out of the agent's reach"
@@ -1332,6 +1655,7 @@ pub fn plan(
             notices,
             shell_env: None,
             granted,
+            home: HomeGrants::default(),
         });
     };
     check(&requirement).map_err(|source| {
@@ -1346,11 +1670,14 @@ pub fn plan(
             source,
         }
     })?;
+    let mut shell_env = confined_environment(std::env::vars_os());
+    shell_env.extend(home_environment(&home, std::env::vars_os()));
     Ok(ConfinementPlan {
         shell: ShellConfinement::Required { requirement },
         notices,
-        shell_env: Some(confined_environment(std::env::vars_os())),
+        shell_env: Some(shell_env),
         granted,
+        home,
     })
 }
 
@@ -1388,6 +1715,7 @@ mod tests {
             write: vec![cache.clone()],
             read: vec![tools.clone()],
             read_files: vec![file.clone()],
+            home: None,
         };
         Fixture {
             _dir: dir,
@@ -1436,6 +1764,7 @@ mod tests {
             write: grants.write.clone(),
             read: grants.read.clone(),
             read_files: grants.read_files,
+            home: None,
         };
         let requirement = lower(ConfinementArg::Workspace, &f.ws, &host)
             .unwrap()
@@ -1649,6 +1978,7 @@ mod tests {
                 PathBuf::from("/does/not/exist"),
             ],
             read_files: vec![f.file.clone(), PathBuf::from("/etc/ld.so.cache")],
+            home: None,
         };
         let Grants { write, read, files } = grants(&f.ws, &host);
         // The workspace's parent contains every fixture path: it is the only
@@ -1739,6 +2069,7 @@ mod tests {
             write: vec![],
             read: vec![],
             read_files: vec![link.clone()],
+            home: None,
         };
         let Grants { write, read, files } = grants(&f.ws, &host);
         assert_eq!(write, vec![f.ws.clone()]);
@@ -2302,5 +2633,218 @@ mod tests {
                 other => panic!("unexpected error: {other}"),
             }
         }
+    }
+
+    /// A fake home beside the fixture's workspace: `~/.ssh` (a key, a
+    /// config), `~/.gitconfig` and `~/.config/git/`.
+    fn fake_home(f: &Fixture) -> HomePaths {
+        let home = f.ws.parent().unwrap().join("home");
+        std::fs::create_dir_all(home.join(".ssh")).unwrap();
+        std::fs::create_dir_all(home.join(".config/git")).unwrap();
+        std::fs::write(home.join(".ssh/id_ed25519"), "not a key").unwrap();
+        std::fs::write(home.join(".ssh/config"), "Host x\n").unwrap();
+        std::fs::write(home.join(".gitconfig"), "[user]\n").unwrap();
+        HomePaths::under(&home, None)
+    }
+
+    fn both() -> ExtraGrants {
+        ExtraGrants {
+            ssh_keys: true,
+            git_config: true,
+            ..ExtraGrants::default()
+        }
+    }
+
+    /// With the settings on, `~/.ssh`, `~/.gitconfig` and git's config
+    /// directory are granted read-only, and the gate is told them as
+    /// default reads, not as directories the user named (so a file tool's
+    /// read there stays reviewed); off, nothing of the home is.
+    #[test]
+    fn the_home_files_are_read_only_grants_when_on_and_absent_when_off() {
+        let f = fixture();
+        let home = fake_home(&f);
+        let mut planned = plan_grants(&f.ws, &f.host, &both()).unwrap();
+        let (grants, notices) = grant_home(&home, &both(), &mut planned);
+        assert!(notices.is_empty(), "{notices:?}");
+        assert_eq!(grants.ssh.as_ref(), Some(&home.ssh));
+        assert!(grants.git_config);
+        assert!(planned.read.contains(&home.ssh), "{planned:?}");
+        assert!(planned.read.contains(&home.git_dir), "{planned:?}");
+        assert!(planned.files.contains(&home.gitconfig), "{planned:?}");
+        assert!(!planned.write.iter().any(|dir| home.ssh.starts_with(dir)));
+        let granted = planned.granted(&f.ws);
+        assert!(granted.baseline_read.contains(&home.ssh), "{granted:?}");
+        assert!(granted.user_dir_of(&home.ssh.join("id_ed25519")).is_none());
+        let lowered = lower_planned(ConfinementArg::Workspace, &f.ws, planned)
+            .unwrap()
+            .unwrap();
+        let FilesystemAccess::Paths(read) = &lowered.specification().read else {
+            panic!("named paths")
+        };
+        assert!(read.contains(&PathAccess::Subtree(home.ssh.clone())));
+        assert!(read.contains(&PathAccess::Literal(home.gitconfig.clone())));
+
+        let mut planned = plan_grants(&f.ws, &f.host, &none()).unwrap();
+        let before = planned.clone();
+        let (grants, notices) = grant_home(&home, &none(), &mut planned);
+        assert_eq!((grants, notices.len()), (HomeGrants::default(), 0));
+        assert_eq!(planned, before);
+        assert_eq!(HomeGrants::default().instruction(), None);
+    }
+
+    /// What cannot be granted is left out with one notice saying why (a
+    /// symbolic link on the way, a file with two hard links); a missing
+    /// file is not mentioned; a file that is one symbolic link to a
+    /// regular file (as dotfile managers make) is granted; one already
+    /// inside another grant is readable without a grant of its own.
+    #[test]
+    fn a_home_file_that_cannot_be_granted_is_left_out_with_a_notice() {
+        let f = fixture();
+        let root = f.ws.parent().unwrap().to_path_buf();
+        let home = root.join("home");
+        std::fs::create_dir_all(root.join("dotfiles/ssh")).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        // A link is granted only where no other user can retarget it: the
+        // home and its parent must not be group-writable whatever the
+        // umask made them.
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::os::unix::fs::symlink(root.join("dotfiles/ssh"), home.join(".ssh")).unwrap();
+        std::fs::write(root.join("dotfiles/gitconfig"), "[user]\n").unwrap();
+        std::fs::hard_link(root.join("dotfiles/gitconfig"), home.join(".gitconfig")).unwrap();
+        let paths = HomePaths::under(&home, None);
+        let mut planned = plan_grants(&f.ws, &f.host, &none()).unwrap();
+        let (grants, notices) = grant_home(&paths, &both(), &mut planned);
+        assert_eq!(grants.ssh, None);
+        assert_eq!(notices.len(), 2, "{notices:?}");
+        assert!(
+            notices[0].contains("symbolic link") && notices[0].contains("sandbox.ssh_keys"),
+            "{notices:?}"
+        );
+        assert!(
+            notices[1].contains(".gitconfig") && notices[1].contains("hard link"),
+            "{notices:?}"
+        );
+        // One link to a file with one name: granted at the link's path.
+        std::fs::remove_file(home.join(".gitconfig")).unwrap();
+        std::fs::remove_file(root.join("dotfiles/gitconfig")).unwrap();
+        std::fs::write(root.join("dotfiles/gitconfig"), "[user]\n").unwrap();
+        std::os::unix::fs::symlink(root.join("dotfiles/gitconfig"), home.join(".gitconfig"))
+            .unwrap();
+        let mut planned = plan_grants(&f.ws, &f.host, &none()).unwrap();
+        let (_, notices) = grant_home(&paths, &both(), &mut planned);
+        // As in `a_file_grant_may_be_a_final_link_to_a_regular_file_on_linux`:
+        // only where the host's own directories are root's or this user's.
+        if root.parent().is_some_and(only_root_or_user_can_rename_in) {
+            assert_eq!(notices.len(), 1, "{notices:?}");
+            assert!(planned.files.contains(&paths.gitconfig), "{planned:?}");
+        }
+        // Inside a directory the user named: readable already.
+        let real = HomePaths::under(&root.join("dotfiles"), None);
+        std::fs::create_dir_all(root.join("dotfiles/.ssh")).unwrap();
+        let extra = ExtraGrants {
+            read: vec![root.join("dotfiles")],
+            ..both()
+        };
+        let mut planned = plan_grants(&f.ws, &f.host, &extra).unwrap();
+        let reads = planned.read.len();
+        let (grants, notices) = grant_home(&real, &extra, &mut planned);
+        assert!(notices.is_empty(), "{notices:?}");
+        assert_eq!(grants.ssh, Some(real.ssh.clone()));
+        assert_eq!(planned.read.len(), reads);
+    }
+
+    /// The confined shell's variables for the home files: signing off with
+    /// git's files; with `~/.ssh` a `GIT_SSH_COMMAND` naming the config,
+    /// `known_hosts` and the default keys that exist, in batch mode (the
+    /// daemon's own wins); never an ssh agent's socket.
+    #[test]
+    fn the_shell_gets_git_s_signing_off_and_an_ssh_command_for_the_home_files() {
+        let f = fixture();
+        let home = fake_home(&f);
+        let none_vars = Vec::<(OsString, OsString)>::new;
+        let git = home_environment(
+            &HomeGrants {
+                ssh: None,
+                git_config: true,
+            },
+            none_vars(),
+        );
+        assert_eq!(git.get("GIT_CONFIG_COUNT").map(String::as_str), Some("2"));
+        assert_eq!(
+            git.get("GIT_CONFIG_KEY_0").map(String::as_str),
+            Some("commit.gpgsign")
+        );
+        assert_eq!(
+            git.get("GIT_CONFIG_KEY_1").map(String::as_str),
+            Some("tag.gpgsign")
+        );
+        assert!(!git.contains_key("GIT_SSH_COMMAND"));
+        let ssh = HomeGrants {
+            ssh: Some(home.ssh.clone()),
+            git_config: false,
+        };
+        let env = home_environment(&ssh, none_vars());
+        let command = &env["GIT_SSH_COMMAND"];
+        let dir = home.ssh.display();
+        assert_eq!(
+            command,
+            &format!(
+                "ssh -F '{dir}/config' -o 'UserKnownHostsFile=\"{dir}/known_hosts\"' -o 'IdentityFile=\"{dir}/id_ed25519\"' -o BatchMode=yes"
+            )
+        );
+        assert!(!env.contains_key("GIT_CONFIG_COUNT"));
+        let own = home_environment(
+            &ssh,
+            vec![(
+                OsString::from("GIT_SSH_COMMAND"),
+                OsString::from("ssh -i /k"),
+            )],
+        );
+        assert_eq!(own["GIT_SSH_COMMAND"], "ssh -i /k");
+        let curated = confined_environment(vec![
+            (
+                OsString::from("SSH_AUTH_SOCK"),
+                OsString::from("/run/agent"),
+            ),
+            (OsString::from("GIT_AUTHOR_NAME"), OsString::from("x")),
+        ]);
+        assert!(curated.is_empty(), "{curated:?}");
+        // A quote in a path stays one argument.
+        let odd = f.ws.parent().unwrap().join("it's");
+        std::fs::create_dir_all(&odd).unwrap();
+        std::fs::write(odd.join("config"), "").unwrap();
+        assert!(
+            ssh_command(&odd).starts_with(&format!(
+                "ssh -F '{}/it'\\''s/config'",
+                f.ws.parent().unwrap().display()
+            )),
+            "{}",
+            ssh_command(&odd)
+        );
+    }
+
+    /// The agents' line on the sandbox says what holds: ssh's key files
+    /// without an agent (only with `~/.ssh`), unsigned commits (only with
+    /// git's files).
+    #[test]
+    fn the_sandbox_line_says_only_what_is_granted() {
+        let line = |ssh: bool, git_config| {
+            HomeGrants {
+                ssh: ssh.then(|| PathBuf::from("/h/.ssh")),
+                git_config,
+            }
+            .instruction()
+        };
+        assert_eq!(line(false, false), None);
+        let both = line(true, true).unwrap();
+        assert!(both.starts_with(SANDBOX_INSTRUCTION), "{both}");
+        assert!(both.contains(SSH_INSTRUCTION) && both.contains(UNSIGNED_INSTRUCTION));
+        let ssh = line(true, false).unwrap();
+        assert!(!ssh.contains("unsigned"), "{ssh}");
+        let git = line(false, true).unwrap();
+        assert!(!git.contains("ssh"), "{git}");
+        assert!(both.len() < 700, "{}", both.len());
     }
 }

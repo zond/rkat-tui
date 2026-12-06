@@ -864,7 +864,7 @@ impl ApprovalEngine {
             read,
             write,
             file: lasting.confinement.clone(),
-            skills: Vec::new(),
+            ..Default::default()
         };
         let (sandbox_write, sandbox_read) = self.grants.sandbox(self.root.as_path());
         let (named, refused) = crate::bootstrap::confinement::named_dirs(

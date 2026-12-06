@@ -4,6 +4,24 @@
 
 ### Added
 
+- The agents can commit as you and push over ssh from the sandbox. By
+  default the confined shell reads your git configuration
+  (`~/.gitconfig` and `$XDG_CONFIG_HOME/git/`, `sandbox.git_config`),
+  so commits carry your name and email (a confined `git commit` failed
+  with "Author identity unknown" before), and your `~/.ssh`
+  (`sandbox.ssh_keys`), read-only, with a `GIT_SSH_COMMAND` that points
+  ssh at your config, `known_hosts` and default keys (ssh in the sandbox
+  takes `/root` for its home). This exposes your private key files to
+  the agents' commands; the classifier reviews every read of them and
+  judges every connection by the host rules. No ssh or gpg agent is
+  reachable there: a key with a passphrase or held only by an agent
+  fails, a host never connected to fails, commits and tags are unsigned
+  (signing is turned off in the sandbox), and the agents are told so.
+  One that cannot be granted (a symbolic link on the way) is left out
+  with a start-up notice. Both settings are your own `tui.toml`'s only,
+  on by default, and apply at the daemon's next start; see "Git and ssh
+  in the sandbox" in the manual for a dedicated key.
+
 - The agents' commands no longer take the whole machine. The daemon
   raises its own out-of-memory score at start (`limits.oom_score_adj`,
   default 500) and everything it starts inherits it, so under memory

@@ -205,6 +205,8 @@ fn llm_key_variables(
 fn extra_grants(args: &Args, layered: &crate::config::Layered) -> confinement::ExtraGrants {
     let mut extra = confinement::ExtraGrants::from_args(args);
     extra.extend_from(&layered.confinement);
+    extra.ssh_keys = crate::config::registry::sandbox_ssh_keys_in_force(&layered.layers);
+    extra.git_config = crate::config::registry::sandbox_git_config_in_force(&layered.layers);
     extra
 }
 
@@ -673,7 +675,10 @@ pub async fn assemble(
         window: context_window,
     });
 
-    let host_paths = options.host_paths.clone().unwrap_or_else(HostPaths::detect);
+    let host_paths = options
+        .host_paths
+        .clone()
+        .unwrap_or_else(HostPaths::detect_with_home);
     let realm_root = realm_paths_in(&scope.realms_root, &scope.realm_id).root;
     let settings_file = scope.global.rules_file();
     let token_store = credential_store(&options);
@@ -751,8 +756,14 @@ pub async fn assemble(
     let containment = {
         use crate::approval::classifier::Containment;
         match args.effective_confinement() {
-            crate::cli::ConfinementArg::Workspace => Containment::Sandbox { network: true },
-            crate::cli::ConfinementArg::Strict => Containment::Sandbox { network: false },
+            crate::cli::ConfinementArg::Workspace => Containment::Sandbox {
+                network: true,
+                ssh_keys: confinement.home.ssh.is_some(),
+            },
+            crate::cli::ConfinementArg::Strict => Containment::Sandbox {
+                network: false,
+                ssh_keys: confinement.home.ssh.is_some(),
+            },
             crate::cli::ConfinementArg::Off => Containment::None,
             crate::cli::ConfinementArg::External => Containment::External {
                 network: !args.external_no_network,

@@ -1076,6 +1076,48 @@ pub fn show_file_in_force(layers: &Layers) -> bool {
         .unwrap_or(true)
 }
 
+/// `sandbox.ssh_keys`: the confined shell reads the user's `~/.ssh`
+/// ([`crate::bootstrap::confinement::HomePaths`]). User layers only: a
+/// cloned repository must not decide what of the home its commands see.
+pub const SANDBOX_SSH_KEYS: Setting = Setting {
+    key: "sandbox.ssh_keys",
+    kind: Kind::Bool,
+    default: Fallback::Bool(true),
+    project: ProjectRule::Never,
+    applies: Applies::NextStart,
+    about: "Let the agents' confined shell read your `~/.ssh` (read-only: keys, `config`, `known_hosts`), so `git push` and `ssh` there connect as you with key files (no ssh agent: a key with a passphrase or held only by an agent fails). This exposes your private key files to the agents' commands; the classifier still reviews every read of them and every connection. `false` leaves `~/.ssh` out. No effect with `--no-confinement`.",
+    flags: &[],
+    command: None,
+    hook: Hook::None,
+};
+
+/// `sandbox.git_config`: the confined shell reads the user's git
+/// configuration ([`crate::bootstrap::confinement::HomePaths`]). User
+/// layers only.
+pub const SANDBOX_GIT_CONFIG: Setting = Setting {
+    key: "sandbox.git_config",
+    kind: Kind::Bool,
+    default: Fallback::Bool(true),
+    project: ProjectRule::Never,
+    applies: Applies::NextStart,
+    about: "Let the agents' confined shell read your git configuration (read-only: `~/.gitconfig` and `$XDG_CONFIG_HOME/git/`, else `~/.config/git/`), so their commits carry your name and email and git there has your aliases and settings; commit and tag signing is turned off in the sandbox (no signing agent is reachable there). `false` leaves them out. No effect with `--no-confinement`.",
+    flags: &[],
+    command: None,
+    hook: Hook::None,
+};
+
+/// [`SANDBOX_SSH_KEYS`] in force over `layers`.
+#[must_use]
+pub fn sandbox_ssh_keys_in_force(layers: &Layers) -> bool {
+    bool_in_force(&SANDBOX_SSH_KEYS, layers)
+}
+
+/// [`SANDBOX_GIT_CONFIG`] in force over `layers`.
+#[must_use]
+pub fn sandbox_git_config_in_force(layers: &Layers) -> bool {
+    bool_in_force(&SANDBOX_GIT_CONFIG, layers)
+}
+
 /// [`CHECKPOINT_STEPS`]'s default: the engine's own turn limit.
 pub const DEFAULT_CHECKPOINT_STEPS: u64 = 100;
 /// The fewest model calls a run may make before its checkpoint.
@@ -1553,6 +1595,8 @@ pub static SETTINGS: &[Setting] = &[
         command: None,
         hook: Hook::None,
     },
+    SANDBOX_SSH_KEYS,
+    SANDBOX_GIT_CONFIG,
     MCP_OAUTH_REDIRECT,
     MCP_FILES,
     MCP_SHARED,

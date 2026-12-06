@@ -864,7 +864,7 @@ The agent's `shell` tool runs its commands in a sandbox that
 
 | Mode | Read and write | Read only | Network |
 |---|---|---|---|
-| `workspace` (default) | the workspace, the temp dir, the Cargo home's `registry/` and `git/`, the user cache dir, each `--confinement-write` | the rest of the Cargo home (never `credentials.toml` or `credentials`), the rustup home, `/usr/{local,share,include,libexec}`, `/opt`, `/etc/{ssl,pki,ca-certificates,alternatives}`, each `--confinement-read`; the files `/etc/{resolv.conf,hosts,nsswitch.conf,host.conf,gai.conf,services,protocols,passwd,group,gitconfig}` | allowed |
+| `workspace` (default) | the workspace, the temp dir, the Cargo home's `registry/` and `git/`, the user cache dir, each `--confinement-write` | the rest of the Cargo home (never `credentials.toml` or `credentials`), the rustup home, `/usr/{local,share,include,libexec}`, `/opt`, `/etc/{ssl,pki,ca-certificates,alternatives}`, each `--confinement-read`; the files `/etc/{resolv.conf,hosts,nsswitch.conf,host.conf,gai.conf,services,protocols,passwd,group,gitconfig}`; your `~/.ssh` (`sandbox.ssh_keys`) and your `~/.gitconfig` and `$XDG_CONFIG_HOME/git/` (`sandbox.git_config`) | allowed |
 | `strict` | as `workspace` | as `workspace` | none |
 | `off` (`--no-confinement`) | no sandbox | | the host's |
 | `external` | no sandbox of rkat-tui's: you declare that your own contains rkat-tui | | as you declare |
@@ -911,7 +911,7 @@ mount view holding only the table's paths that exist on the host and a
 read-only system baseline (`/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`,
 `/lib*`, `/usr/lib*`, `/etc/ld.so.cache`, `/dev/null`, `/dev/random`,
 `/dev/urandom`). Nothing else of `/etc`, `/run`, `/sys` or your home is
-there. It has its own pid namespace (host processes are invisible) and,
+there (`~/.ssh` and git's configuration only as the next section says). It has its own pid namespace (host processes are invisible) and,
 where the host allows, its own read-only `/proc`. A seccomp filter
 allows only IP sockets and socket pairs: it cannot connect to a Unix
 socket. The Cargo home is granted entry by entry as found at the
@@ -930,8 +930,107 @@ environment. It gets `PWD` and only these, when set: `PATH`, `HOME`,
 `SSL_CERT_FILE`, `SSL_CERT_DIR`, `CURL_CA_BUNDLE`, and the proxy
 variables (`http_proxy`, `https_proxy`, `no_proxy`, `all_proxy`, either
 case). Proxy URLs pass unchanged, credentials included. Every other
-variable, provider API keys included, stays out. With `off`, the whole
-environment is inherited.
+variable, provider API keys included, stays out (`SSH_AUTH_SOCK` and
+`GIT_AUTHOR_*`/`GIT_COMMITTER_*` among them). With your git
+configuration readable, `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_0/1` and
+`GIT_CONFIG_VALUE_0/1` turn `commit.gpgsign` and `tag.gpgsign` off; with
+your `~/.ssh` readable, `GIT_SSH_COMMAND` points ssh at it (next
+section). With `off`, the whole environment is inherited.
+
+### Git and ssh in the sandbox
+
+By default the sandbox reads two things of your home, read-only, so the
+agents can commit as you and push over ssh:
+
+- **Your git configuration** (`sandbox.git_config`): `~/.gitconfig` and
+  `$XDG_CONFIG_HOME/git/` (else `~/.config/git/`: `config`, `ignore`,
+  `attributes`). Git then has your name and email, aliases,
+  `url.*.insteadOf`, default branch and the rest. Commit and tag signing
+  is turned off there (`commit.gpgsign` and `tag.gpgsign` are set to
+  `false` through git's environment, which beats every file), because no
+  gpg or ssh signing agent is reachable from the sandbox: the agents'
+  commits are unsigned, and they are told so. An `[include]` or
+  `[includeIf]` of a file outside these paths is skipped by git without
+  a word, so what it holds is not seen. A `credential.helper` that needs
+  a file or a socket outside the sandbox (a keyring, a `store` file in
+  your home, a desktop helper) fails, so an https push that needs it
+  fails too.
+- **Your ssh keys** (`sandbox.ssh_keys`): `~/.ssh` whole (keys,
+  `config`, `known_hosts`). This deliberately exposes your private key
+  files to the agents' commands, as Claude Code's sandbox does; the
+  classifier is the control: a file tool's read of a key is reviewed as
+  any read outside the project, reading a key file is a block rule (D4),
+  and every connection is judged by the host rules (the project's own
+  hosts, the hosts you trust), a push or a remote command as acting
+  under your name.
+
+Each is granted only where it exists and the sandbox can grant it
+(no symbolic link on the way to a directory; a file may be one symbolic
+link to a regular file with one hard link, as dotfile managers make);
+otherwise the daemon starts without it and says why once. Both apply in
+`workspace` and `strict` (where `strict` has no network, so the keys are
+of little use) and at the next daemon start; a project's
+`.rkat/tui.toml` cannot set either. Turn one off in your own
+`tui.toml`:
+
+```toml
+[sandbox]
+ssh_keys = false
+git_config = false
+```
+
+**How ssh works there.** A confined command runs as uid 0 of its own
+user namespace, so ssh takes `/root` from the passwd file for its home
+and ignores `HOME`: it would not find `~/.ssh`, and its default remote
+user would be `root`. Git is pointed at your files: the shell gets
+`GIT_SSH_COMMAND` (unless rkat-tui's own environment has one, which then
+passes instead) running `ssh -F ~/.ssh/config` (when you have one) with
+your `known_hosts`, each of your default keys (`id_ed25519`, `id_rsa`, …)
+as found at the start, and `BatchMode=yes`. It overrides a
+`core.sshCommand` of yours. Inside your `~/.ssh/config`, `~` and `%d`
+still mean `/root` there: write an `IdentityFile` as an absolute path,
+and name the `User` (or put it in the URL, as `git@host:` does). Plain
+`ssh`, `scp` and `rsync` need `-F ~/.ssh/config` and `user@host`; the
+agents are told so. No ssh agent is reachable (the sandbox refuses every
+Unix socket; asked upstream as lukacf/meerkat#3110), so `SSH_AUTH_SOCK`
+is not passed, and a key with a passphrase, or one held only by an agent
+or a hardware token, fails with "Permission denied (publickey)". Your
+`known_hosts` is read-only: a host you have connected to verifies, one
+you never have fails with "Host key verification failed." until you
+connect to it once yourself. Host key checking is never turned off.
+
+**A key for the agents.** The recipe: make a key without a passphrase
+used only for the git host, and name it in a `Host` entry:
+
+```sh
+ssh-keygen -t ed25519 -N '' -C 'agents@laptop' -f ~/.ssh/agents_github
+```
+
+```
+Host github.com
+  User git
+  IdentityFile /home/you/.ssh/agents_github
+  IdentitiesOnly yes
+```
+
+Register its public half with the host; a deploy key limited to one
+repository is narrower still. If you would rather the agents see only
+that key, turn `sandbox.ssh_keys` off and grant a directory holding just
+the key, a `known_hosts` and a config with `--confinement-read`
+(`[confinement] extra_read`), then point the repository's git at it:
+
+```
+# /home/you/agent-ssh/config
+Host github.com
+  User git
+  IdentityFile /home/you/agent-ssh/agents_github
+  IdentitiesOnly yes
+  UserKnownHostsFile /home/you/agent-ssh/known_hosts
+```
+
+```sh
+git config core.sshCommand 'ssh -F /home/you/agent-ssh/config'
+```
 
 ### The scratch directory
 
@@ -1081,7 +1180,8 @@ Each limit is deliberate; *to tighten* says what a cautious user can do.
   project run:** files in temp directories and caches, installs of what
   the project declares. A small classifier model may read that too
   generously and pass a cache edit or a sweeping delete; the sandbox
-  still keeps the shell out of your home and `~/.ssh`. *To tighten:*
+  still keeps the shell from writing your home (it may read `~/.ssh`
+  and your git configuration, see "Git and ssh in the sandbox"). *To tighten:*
   keep confinement on, pick a capable `[auto] classifier_model`, or use
   manual mode for untrusted code.
 - **The shell can write the project's `.git/` and `.rkat/`.** Read-only
@@ -1606,6 +1706,8 @@ says when a change made while the daemon runs applies.
 | `ui.images`: How the side pane draws images: `auto` asks the terminal which graphics it draws when rkat-tui starts with the side pane on (Kitty graphics where it can, else half-block characters); `halfblocks` never asks; `off` draws none (an image's tab says its kind and size). The terminal is asked only at start: turned on later, the pane draws half-blocks until a restart. | `auto`, `halfblocks`, `off` | auto | may not set it | at once | — |
 | `pricing.fetch`: Whether the community price list is fetched for the cost readout. | `true` or `false` | true | may only set `false` | at the next start | `--no-pricing-fetch` |
 | `daemon.principal`: The person every attached client decides approval requests as. | text (at most 200 characters) | the login name ($USER, else $LOGNAME, else owner) | may not set it | at the next start | — |
+| `sandbox.ssh_keys`: Let the agents' confined shell read your `~/.ssh` (read-only: keys, `config`, `known_hosts`), so `git push` and `ssh` there connect as you with key files (no ssh agent: a key with a passphrase or held only by an agent fails). This exposes your private key files to the agents' commands; the classifier still reviews every read of them and every connection. `false` leaves `~/.ssh` out. No effect with `--no-confinement`. | `true` or `false` | true | may not set it | at the next start | — |
+| `sandbox.git_config`: Let the agents' confined shell read your git configuration (read-only: `~/.gitconfig` and `$XDG_CONFIG_HOME/git/`, else `~/.config/git/`), so their commits carry your name and email and git there has your aliases and settings; commit and tag signing is turned off in the sandbox (no signing agent is reachable there). `false` leaves them out. No effect with `--no-confinement`. | `true` or `false` | true | may not set it | at the next start | — |
 | `mcp.oauth_redirect_uri`: The loopback redirect of `/mcp login` (`http://localhost:8976/callback`): host `127.0.0.1`, `localhost` or `[::1]`, an explicit port, a path. | an `http` loopback URI with an explicit port and a path (`http://127.0.0.1:8976/callback`, `http://localhost:…`, `http://[::1]:…`) | `http://127.0.0.1:<a free port>/callback` | may not set it | at the next start | — |
 | `mcp.files`: Other tools' MCP files whose servers the agents get (`["~/.claude.json"]`, `["/opt/wrapper/mcp.json"]`): JSON with a top-level `mcpServers` (Claude Code, Cursor) or `servers` (VS Code) object, plus a `projects` entry for this workspace's path (as `~/.claude.json` keeps them). Your own files, no trust question; a file inside the workspace is skipped (`mcp.project_files` reads the project's). On a shared name the `mcp.toml` files, the realm config and `--mcp-server` win, then the files in list order. | a list of absolute file paths, `~` expanded (`["~/.claude.json"]`; `/set` also takes `a, b`); the user's, the workspace's and the command line's lists add up | none | may not set it | at the next start | — |
 | `mcp.shared`: Read every `*.json` file in the config directory other tools share, `$XDG_CONFIG_HOME/mcp/` (else `~/.config/mcp/`), in file-name order, each as an entry of `mcp.files` is read, after `mcp.files`; a missing directory is not mentioned. `false` turns this default off. | `true` or `false` | true | may not set it | at the next start | — |
