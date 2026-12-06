@@ -690,6 +690,7 @@ impl Daemon {
                 realm_config: composed.realm_config,
                 skills: composed.skills,
                 workspace: composed.scope.context_root.clone(),
+                realms: composed.scope.realms_root.clone(),
                 endpoints: composed.endpoints,
                 startup_notices: composed.startup_notices,
                 side_clients: composed.side_clients,
@@ -714,23 +715,20 @@ impl Daemon {
             "rkat-tui-mob serving"
         );
         // The start-up model's list the start did without, now that
-        // clients can attach.
-        let later_listing = later_listing.map(|listing| tokio::spawn(listing.run()));
-        // The realm's last use (`--list`, the re-home offers), written now
-        // that the start no longer waits on it.
-        let record_use = {
-            let (realms, workspace) = (
-                composed.scope.realms_root.clone(),
-                composed.scope.context_root.clone(),
-            );
-            tokio::task::spawn_blocking(move || {
-                if let Err(err) = bootstrap::realm_home::record_use(&realms, &workspace) {
-                    // The last use is for people; a manifest that cannot
-                    // be rewritten still names the workspace.
-                    tracing::warn!(error = %err, "the realm manifest's last use was not recorded");
+        // clients can attach; a window it changed moves the figures taken
+        // of it at once.
+        let later_listing = later_listing.map(|listing| {
+            let figures = composed.window_figures.clone();
+            tokio::spawn(async move {
+                if let Some(window) = listing.run().await {
+                    figures.follow(Some(window));
                 }
             })
-        };
+        });
+        // The realm's last use (`--list`, the re-home offers), written now
+        // that the start no longer waits on it (and again on every attach,
+        // `serve`).
+        let record_use = local.record_use();
         Ok(Self {
             runtime: composed.runtime,
             config_store: composed.config_store,
@@ -745,6 +743,7 @@ impl Daemon {
                 registry: Arc::clone(&core.registry),
                 engine: Arc::clone(&core.engine),
                 compact_threshold: composed.root.compact_threshold,
+                window_figures: composed.window_figures.clone(),
             },
             endings: Some((endings_task, endings_stop)),
             tasks: [
@@ -759,7 +758,7 @@ impl Daemon {
             ))
             .chain(composed.tasks)
             .chain(later_listing)
-            .chain([record_use])
+            .chain(record_use)
             .collect(),
             local,
         })
@@ -931,8 +930,11 @@ pub mod testing {
         pub registry: Arc<crate::mobs::HelperRegistry>,
         /// The approval engine every member's gate shares.
         pub engine: Arc<crate::approval::ApprovalEngine>,
-        /// The agent profile's auto-compaction threshold.
+        /// The agent profile's auto-compaction threshold at start.
         pub compact_threshold: Option<std::num::NonZeroU64>,
+        /// The figures taken of the start-up model's window, as they are
+        /// now.
+        pub window_figures: super::engine::WindowFigures,
     }
 
     /// The engine's method router of a serving daemon, without the proxy's

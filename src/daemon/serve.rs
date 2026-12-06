@@ -381,6 +381,11 @@ async fn connection(
     };
     let caller = seat.caller();
     tracing::info!(%peer, owner = caller.owner, counted = seat.counted(), agent = ?caller.agent, "client attached");
+    // A client's attach is a use of the workspace (`--list`); a probe's
+    // (`--list` itself, a status read) is not. Off the attach's path.
+    if seat.counted() {
+        let _ = local.record_use();
+    }
     if let Some(agent) = &caller.agent {
         local.bound(agent).await;
     }

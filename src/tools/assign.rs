@@ -122,8 +122,12 @@ impl std::fmt::Debug for AssignToolDispatcher {
 pub const EXAMPLE: &str =
     r#"{"name": "scout", "task": "Find where the config file is parsed and say how."}"#;
 
-/// The tool's description: the two choices, and what each costs.
-pub const DESCRIPTION: &str = "Start a helper on a task. It runs alongside you; you can message \
+/// The tool's description: when to hand work off, the two choices, and
+/// what each costs.
+pub const DESCRIPTION: &str = "Hand work to a helper so you stay free for the user: a long \
+     command (build, test suite), a search across many files, or a separate multi-step piece of \
+     work. Not for what you can do yourself in a few tool calls. \
+     Start a helper on a task. It runs alongside you; you can message \
      each other while it works. context \"fresh\" (default): the task is all it knows, so give \
      it what it needs. context \"fork\": it goes on from a copy of this conversation, which it \
      carries on every turn, on your model. keep false (default, nearly always right): you are \
@@ -132,6 +136,10 @@ pub const DESCRIPTION: &str = "Start a helper on a task. It runs alongside you; 
      task after it finished one: it stays seated, idle, until you retire it with \
      retire_helper, which you must do as soon as its work is done. A name in use is refused; \
      an ended helper's name starts a brand-new one.";
+
+/// The description of `assign`'s `task` field.
+pub const TASK_FIELD: &str = "Its first message: the goal, the files and commands, what you know \
+     or ruled out, and what to report. A fresh helper knows nothing else.";
 
 impl AssignToolDispatcher {
     /// `assign` over `host`.
@@ -149,7 +157,7 @@ impl AssignToolDispatcher {
                     },
                     "task": {
                         "type": "string",
-                        "description": "Its first message: the task, and for a fresh helper the context it needs."
+                        "description": TASK_FIELD
                     },
                     "context": {
                         "type": "string",
@@ -395,9 +403,27 @@ mod tests {
         assert!(defs[2].description.len() < 200, "{}", defs[2].description);
         assert!(defs[1].description.len() < 400, "{}", defs[1].description);
         // 717 bytes: room for when not to keep a helper and that a kept
-        // one is the caller's to retire.
-        assert!(defs[0].description.len() < 750, "{}", defs[0].description);
+        // one is the caller's to retire; about 950 with the opening on
+        // what to hand off (the owner's wording, 2026-12-06).
+        assert!(defs[0].description.len() < 1_000, "{}", defs[0].description);
+        assert!(
+            defs[0].description.starts_with(
+                "Hand work to a helper so you stay free for the user: a long command (build, \
+                 test suite), a search across many files, or a separate multi-step piece of \
+                 work. Not for what you can do yourself in a few tool calls. Start a helper on \
+                 a task."
+            ),
+            "{}",
+            defs[0].description
+        );
         let schema = defs[0].input_schema.to_string();
+        assert!(
+            schema.contains(
+                "Its first message: the goal, the files and commands, what you know or ruled \
+                 out, and what to report. A fresh helper knows nothing else."
+            ),
+            "{schema}"
+        );
         assert!(schema.contains(r#""required":["name","task"]"#), "{schema}");
         assert!(schema.contains(r#""enum":["fresh","fork"]"#), "{schema}");
         let args = serde_json::value::RawValue::from_string(r#"{"name":"a","task":"look"}"#.into())

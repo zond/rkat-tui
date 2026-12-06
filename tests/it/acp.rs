@@ -1710,8 +1710,12 @@ async fn slash_commands_and_usage_reach_the_editor() {
         !recorded[1].user().contains("what is this"),
         "the side question is not the agent's"
     );
+    // A new session starts at zero; the prompt's call reports its own.
     let used = editor
-        .take(|f| f["params"]["update"]["sessionUpdate"] == "usage_update")
+        .take(|f| {
+            f["params"]["update"]["sessionUpdate"] == "usage_update"
+                && f["params"]["update"]["used"].as_u64() > Some(0)
+        })
         .await;
     let update = &used["params"]["update"];
     assert!(update["used"].as_u64().unwrap() > 0, "{used}");
@@ -2178,8 +2182,9 @@ async fn a_model_set_from_the_editor_runs_the_next_prompt_on_it() {
 
 /// The session's agent moved to another conversation (a TUI's `/new` on
 /// it): the editor is told that conversation's plan (none), its model
-/// (the option as the daemon reads it now) and, once it has one, its
-/// usage.
+/// (the option as the daemon reads it now) and its usage at once: zero
+/// for the new one, then its own once a call reports one, and the stored
+/// figure when the agent goes back to the first.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_plan_model_and_usage_follow_the_agent_to_another_conversation() {
     let ws = Workspace::new();
@@ -2220,8 +2225,12 @@ async fn the_plan_model_and_usage_follow_the_agent_to_another_conversation() {
         })
         .await;
     assert_eq!(planned["params"]["sessionId"], session.as_str());
+    // The last call's figure (the tool call's own came first).
     let before = editor
-        .take(|f| f["params"]["update"]["sessionUpdate"] == "usage_update")
+        .take(|f| {
+            f["params"]["update"]["sessionUpdate"] == "usage_update"
+                && f["params"]["update"]["used"].as_u64() >= Some(1234)
+        })
         .await["params"]["update"]["used"]
         .as_u64()
         .unwrap();
@@ -2230,6 +2239,15 @@ async fn the_plan_model_and_usage_follow_the_agent_to_another_conversation() {
 
     let name = agent(&daemon, &session).await;
     let mut tui = tui_on(&ws.root, &name).await;
+    let conversation = |status: rkat_tui::daemon::protocol::Status| {
+        status
+            .agents
+            .iter()
+            .find(|row| row.name == name)
+            .and_then(|row| row.session_id.clone())
+            .unwrap()
+    };
+    let first = conversation(daemon.status().await);
     tui.send(Effect::NewSession);
     let empty = editor
         .take(|f| f["params"]["update"]["sessionUpdate"] == "plan")
@@ -2262,15 +2280,37 @@ async fn the_plan_model_and_usage_follow_the_agent_to_another_conversation() {
         format!("anthropic:{}", now.0),
         "{model}"
     );
-    // Its usage once it has one (a new conversation has none yet).
+    // Its usage at once: a new conversation is at zero (the editor no
+    // longer shows the one it left) ...
+    let zero = editor
+        .take(|f| {
+            f["params"]["update"]["sessionUpdate"] == "usage_update"
+                && f["params"]["update"]["used"] == 0
+        })
+        .await;
+    assert_eq!(zero["params"]["sessionId"], session.as_str());
+    assert_eq!(zero["params"]["update"]["used"], 0, "{zero}");
+    // ... and its own once a model call reports one.
     tui.send(Effect::StartTurn("go on".into()));
     assert_eq!(tui.turn_finished().await.unwrap().text, "in the new one");
     let after = editor
-        .take(|f| f["params"]["update"]["sessionUpdate"] == "usage_update")
+        .take(|f| {
+            f["params"]["update"]["sessionUpdate"] == "usage_update"
+                && f["params"]["update"]["used"].as_u64() > Some(0)
+        })
         .await;
     assert_eq!(after["params"]["sessionId"], session.as_str());
     let after = after["params"]["update"]["used"].as_u64().unwrap();
     assert!(after >= 5678 && after != before, "{before} then {after}");
+    // Back on the first conversation: its stored figure, before any call.
+    tui.send(Effect::ResumeSession(first.to_string()));
+    let back = editor
+        .take(move |f| {
+            f["params"]["update"]["sessionUpdate"] == "usage_update"
+                && f["params"]["update"]["used"].as_u64() != Some(after)
+        })
+        .await;
+    assert_eq!(back["params"]["update"]["used"], before, "{back}");
     tui.quit().await;
     let (status, _) = editor.close().await;
     assert!(status.success());

@@ -88,6 +88,15 @@ pub const FLOOR_PERCENT: u64 = 20;
 /// How long `compact_ready` waits for the engine to take the request.
 const REQUEST_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// The figures taken of the start-up model's window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Figures {
+    /// The window (`None`: unknown).
+    window: Option<u64>,
+    /// Where the engine compacts on its own (`None`: never, warn mode).
+    backstop: Option<u64>,
+}
+
 /// One agent's trigger.
 #[derive(Debug, Default, Clone)]
 struct Trigger {
@@ -152,12 +161,14 @@ pub struct Prepare {
     /// The instruction and its threshold in force (the settings path
     /// changes them, [`Self::apply`]).
     setting: RwLock<Live>,
-    /// The start-up model's context window.
-    window: Option<u64>,
+    /// The start-up model's context window and where the engine compacts
+    /// on its own, as they are now ([`Self::set_window`]).
+    figures: RwLock<Figures>,
+    /// The `[auto]` compaction policy of this start (the backstop is its
+    /// threshold on the window).
+    policy: CompactionPolicy,
     /// The start-up model (whose window a percentage is taken of).
     model: String,
-    /// Where the engine compacts on its own (`None`: never, warn mode).
-    backstop: Option<u64>,
     /// Whether semantic memory is on (`memory_search`, compaction
     /// indexing).
     memory: bool,
@@ -171,8 +182,7 @@ impl std::fmt::Debug for Prepare {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Prepare")
             .field("setting", &*self.setting.read())
-            .field("window", &self.window)
-            .field("backstop", &self.backstop)
+            .field("figures", &*self.figures.read())
             .finish_non_exhaustive()
     }
 }
@@ -192,13 +202,41 @@ impl Prepare {
                 instruction: setting.instruction,
                 at: setting.at,
             }),
-            window,
+            figures: RwLock::new(Figures {
+                window,
+                backstop: policy.backstop_tokens(window),
+            }),
+            policy: *policy,
             model: model.to_string(),
-            backstop: policy.backstop_tokens(window),
             memory,
             agents: Mutex::new(HashMap::new()),
             state: OnceLock::new(),
         }
+    }
+
+    /// The start-up model's window is `window` now (its endpoint's list,
+    /// read after the start, gave another): the threshold, the backstop
+    /// and the reminder are taken of it from the next reading on. Whether
+    /// it changed.
+    pub fn set_window(&self, window: Option<u64>) -> bool {
+        let now = Figures {
+            window,
+            backstop: self.policy.backstop_tokens(window),
+        };
+        let mut figures = self.figures.write();
+        let changed = *figures != now;
+        *figures = now;
+        changed
+    }
+
+    /// The start-up model's context window now.
+    fn window(&self) -> Option<u64> {
+        self.figures.read().window
+    }
+
+    /// Where the engine compacts on its own now (`None`: never, warn mode).
+    fn backstop(&self) -> Option<u64> {
+        self.figures.read().backstop
     }
 
     /// The mob host the requests and steers go through.
@@ -217,7 +255,7 @@ impl Prepare {
         live.instruction
             .value
             .as_ref()
-            .map(|_| live.at.value.tokens(self.window))
+            .map(|_| live.at.value.tokens(self.window()))
     }
 
     /// The start-up notice when the threshold is at or above the
@@ -232,8 +270,8 @@ impl Prepare {
     /// The warning when `at` is at or above the engine's own threshold
     /// (the start-up notice's, and `/compact prepare at`'s).
     fn late_notice(&self, at: PrepareAt) -> Option<String> {
-        let tokens = at.tokens(self.window);
-        let backstop = self.backstop?;
+        let tokens = at.tokens(self.window());
+        let backstop = self.backstop()?;
         (tokens >= backstop).then(|| {
             format!(
                 "[auto] compact_prepare_at = {at} ({} tokens) is at or above the automatic compaction at {} tokens, so the prepare instruction would never run first: lower compact_prepare_at (e.g. \"70%\") or raise compact_auto_percent with compact = \"auto\"",
@@ -249,14 +287,14 @@ impl Prepare {
     /// on its own (or its threshold is not above `at`).
     #[must_use]
     pub fn reminder_at(&self, at: u64) -> u64 {
-        match self.backstop {
+        match self.backstop() {
             Some(backstop) if backstop > at => at + (backstop - at) / 2,
             _ => at.saturating_add(self.window_or_fallback() * REMINDER_PERCENT / 100),
         }
     }
 
     fn window_or_fallback(&self) -> u64 {
-        self.window
+        self.window()
             .filter(|w| *w > 0)
             .unwrap_or(crate::config::settings::FALLBACK_PREPARE_WINDOW)
     }
@@ -274,7 +312,7 @@ impl Prepare {
             live.instruction
                 .value
                 .clone()
-                .map(|instruction| (instruction, live.at.value.tokens(self.window)))
+                .map(|instruction| (instruction, live.at.value.tokens(self.window())))
         };
         let Some((instruction, at)) = current else {
             self.agents
@@ -385,7 +423,7 @@ impl Prepare {
 
     /// The one reminder: the automatic compaction comes regardless.
     fn reminder_text(&self, instruction: &str, tokens: u64) -> String {
-        match self.backstop {
+        match self.backstop() {
             Some(backstop) => format!(
                 "{BACKSTOP_OPENING}{} tokens whether or not you have prepared: do it now: {instruction}{REMINDER_CLOSING}",
                 fmt_ctx_tokens(backstop)
@@ -536,8 +574,8 @@ impl Prepare {
         match at {
             PrepareAt::Tokens(tokens) => format!("{} tokens", fmt_ctx_tokens(tokens)),
             PrepareAt::Percent(percent) => {
-                let tokens = fmt_ctx_tokens(at.tokens(self.window));
-                match self.window.filter(|w| *w > 0) {
+                let tokens = fmt_ctx_tokens(at.tokens(self.window()));
+                match self.window().filter(|w| *w > 0) {
                     Some(_) => format!(
                         "{percent}% of the window (about {tokens} tokens for {})",
                         self.model
@@ -556,7 +594,7 @@ impl Prepare {
     /// instruction the layers under the workspace's give.
     #[must_use]
     pub fn status(&self, agent: Option<&str>, beneath: &Sourced<Option<String>>) -> String {
-        let backstop = match self.backstop {
+        let backstop = match self.backstop() {
             Some(tokens) => format!(
                 "the engine compacts on its own at {} tokens",
                 fmt_ctx_tokens(tokens)
@@ -629,6 +667,32 @@ mod tests {
             (Some(1_000_000), "big-model"),
             true,
         )
+    }
+
+    /// A window the endpoint's list changed after the start is taken from
+    /// the next reading on: a percentage threshold, the engine's own
+    /// threshold (the backstop) and the reminder's point follow it.
+    #[test]
+    fn a_changed_window_moves_the_thresholds_at_once() {
+        let p = prepare(PrepareAt::Percent(70), CompactMode::Native);
+        assert_eq!(p.threshold(), Some(700_000));
+        let before = p.reminder_at(700_000);
+        assert!(!p.set_window(Some(1_000_000)), "the same window");
+        assert!(p.set_window(Some(200_000)));
+        assert_eq!(p.threshold(), Some(140_000));
+        assert_eq!(
+            p.backstop(),
+            CompactionPolicy::default().backstop_tokens(Some(200_000))
+        );
+        assert_ne!(p.reminder_at(140_000), before);
+        assert!(
+            p.describe(PrepareAt::Percent(70))
+                .contains("about 140k tokens")
+        );
+        assert!(matches!(
+            p.reading("main-a", 150_000, true),
+            Crossing::Steer { .. }
+        ));
     }
 
     /// A crossing fires once: in a run that goes on the request goes now,

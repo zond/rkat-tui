@@ -435,9 +435,8 @@ fn listed_before(config: &Config, endpoint: &crate::endpoints::Endpoint, model: 
 /// realm document holds what the last one said ([`listed_before`]): read
 /// once the daemon serves ([`LaterListing::run`]), and the aliases written
 /// from it as the start would have. Until then the start-up model runs on
-/// the stored alias: its context window (and so the compaction thresholds,
-/// computed at start), output limit and capabilities as the last list gave
-/// them.
+/// the stored alias: its context window (and so the compaction
+/// thresholds), output limit and capabilities as the last list gave them.
 pub struct LaterListing {
     realm_config: Arc<RealmConfigStore>,
     endpoint: crate::endpoints::Endpoint,
@@ -453,16 +452,17 @@ impl LaterListing {
     /// write the aliases it gives: every session built from then on (a new
     /// agent or conversation, a helper) gets the new figures, as the
     /// factory reads the realm document on every build. A list that fails
-    /// changes nothing. A window that changed for the start-up model is
-    /// said in the log: the agents seated at start keep the stored figures
-    /// until they are built again, and the compaction thresholds, computed
-    /// at start, until the daemon starts again.
-    pub async fn run(self) {
+    /// changes nothing. The start-up model's window when the list gave it
+    /// another than the start took (`None`: the same, or none): the caller
+    /// moves the compaction thresholds computed of it
+    /// (`crate::daemon::engine::WindowFigures`); the agents seated at
+    /// start keep the stored figures until they are built again.
+    pub async fn run(self) -> Option<u64> {
         let results = fetch_lists(&self.lister, vec![self.endpoint.clone()]).await;
         let (cache, _) = ModelCache::from_results(results);
         if let Some(Err(err)) = cache.get(&self.endpoint.name) {
             tracing::warn!(endpoint = %self.endpoint.name, error = %err, "the model list read after the start failed; the stored aliases stay");
-            return;
+            return None;
         }
         let window = cache
             .entry(&self.endpoint.name, &self.model)
@@ -481,7 +481,7 @@ impl LaterListing {
             }
             Err(err) => {
                 tracing::warn!(endpoint = %self.endpoint.name, error = %err, "the aliases of the model list read after the start were not written");
-                return;
+                return None;
             }
         }
         if window.is_some() && window != self.window {
@@ -490,9 +490,11 @@ impl LaterListing {
                 model = %self.model,
                 was = ?self.window,
                 now = ?window,
-                "the start-up model's context window changed; the compaction thresholds follow it at the next start"
+                "the start-up model's context window changed; the compaction thresholds follow it now, and each agent's own window when it is built again"
             );
+            return window;
         }
+        None
     }
 }
 

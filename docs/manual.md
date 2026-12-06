@@ -1235,6 +1235,19 @@ helpers with it. Leaving a conversation (`/new`, `/resume`) retires all
 its helpers. A retired helper cannot be brought back, and a name that is
 free again starts a brand-new helper.
 
+**When the agent hands work off.** You cannot reach the agent while one
+of its tool calls runs: what you type waits for the call to end. So it
+hands to a helper a command likely to run longer than about 30 seconds
+(full builds, test suites, installs), reading or searching across many
+files when it needs the answer rather than the files, and a separate
+piece of work of several steps that does not touch the files it
+changes, and keeps talking with you meanwhile. It does the rest itself:
+a handful of tool calls, a file it already knows, one edit, what you
+asked it to run itself, and the files it is changing. One helper per
+independent piece, never one to check its own or another helper's work;
+a helper's answer is a report it checks before acting on a claim that
+matters.
+
 Background shell jobs are not available. To run a long command while it
 keeps working, the agent assigns a helper to run it and report; servers
 and other long-lived processes cannot be kept running this way.
@@ -1335,7 +1348,7 @@ agents in the workspace are not shown.
 | Setting | Default | Meaning |
 |---|---|---|
 | `helpers.max_depth` | 1 | levels of helpers (0: none). At the limit a helper has no `assign`, `connect_helpers`, `retire_helper`, `mob_create`, `mob_spawn_member` or `council`. A project file may only lower it; applies at the next start |
-| `helpers.max_live` | 8 (at most 64) | helpers each agent, and each helper, may hold from `assign` at once: running, kept and idle, or starting. Each caller has its own limit. Mob members do not count. A project file may only lower it; a change applies to the next `assign` and retires nobody |
+| `helpers.max_live` | 16 (at most 64) | helpers each agent, and each helper, may hold from `assign` at once: running, kept and idle, or starting. Each caller has its own limit. Mob members do not count. A project file may only lower it; a change applies to the next `assign` and retires nobody |
 
 The default depth of 1 means the agent may start helpers and its helpers
 may not, so chains of full contexts do not build up. A call past
@@ -1535,7 +1548,7 @@ says when a change made while the daemon runs applies.
 | `auto.compact_prepare`: What every agent is asked to do before an automatic compaction (empty: none here). | text (at most 2000 characters) | none | may set it (the command line wins) | at once | `/compact prepare <text>\|off\|default` |
 | `auto.compact_prepare_at`: Where the agents are asked to prepare: tokens, or a share of the window. | tokens (`300000`, `300k`, `1.2m`) or a share of the window (`"65%"`) | 70% | may set it (the command line wins) | at once | `/compact prepare at <threshold>\|default` |
 | `helpers.max_depth`: How many levels of helpers a session may have (0: none). | a whole number from 0 to 255 | 1 | may only lower it | at the next start | — |
-| `helpers.max_live`: How many helpers each agent, and each helper, may hold at once from `assign` (running, kept and idle, or starting; at most 64): a call past it is refused, and a lowered limit retires nobody. Members of mobs made with `mob_create` do not count. | a whole number from 1 to 64 | 8 | may only lower it | at once | — |
+| `helpers.max_live`: How many helpers each agent, and each helper, may hold at once from `assign` (running, kept and idle, or starting; at most 64): a call past it is refused, and a lowered limit retires nobody. Members of mobs made with `mob_create` do not count. | a whole number from 1 to 64 | 16 | may only lower it | at once | — |
 | `helpers.model`: The model a fresh helper started with `assign` or `mob_spawn_member` runs on when the call names none (through its owner's endpoint); a fork stays on its parent's. | a model, `[endpoint:]model` | the owner's model | may not set it | at once | — |
 | `helpers.allow_models`: The only models a fresh helper started with `assign` or `mob_spawn_member` may run on (any, when unset); `deny_models` then takes some away. | a list of model names or globs over them (`*`, `?`, `[…]`, `{a,b}` anywhere: `["claude-haiku-*", "*-mini"]`; `/set` also takes `a, b*`) | unset: any model | may not set it | at once | — |
 | `helpers.deny_models`: Models a fresh helper started with `assign` or `mob_spawn_member` may not run on, also when `allow_models` lists them. | a list of model names or globs over them (`*`, `?`, `[…]`, `{a,b}` anywhere: `["claude-haiku-*", "*-mini"]`; `/set` also takes `a, b*`) | unset: none | may not set it | at once | — |
@@ -1726,8 +1739,14 @@ a server that has not answered by then starts it with the model's
 figures unknown, and a start-up warning says so). A later start on the
 same model does not wait: it runs on what the last list said and reads
 the list again once it serves. Figures that changed apply to new
-conversations and helpers; the compaction thresholds follow a changed
-window at the next start.
+conversations and helpers. A changed window of the start-up model moves
+what rkat-tui takes of it at once: the smart compaction's threshold
+(`compact_prepare_at` as a share of the window) and its reminder, and the
+compaction threshold every agent seated or rebuilt from then on gets. An
+agent already seated keeps the window and compaction threshold its
+session was built with (the engine gives a live session no other) until
+it is built again: `/new`, `/resume`, a model switch that adds the model,
+or the daemon's next start.
 
 - `api_style` is `responses` (default) or `chat_completions`; it is
   refused on other dialects.
@@ -3430,6 +3449,11 @@ login (`authenticate` has no method).
   while a prompt of the session runs). Loading an id this process has
   open replays it on the same agent; one whose connection to the daemon
   is gone (the daemon stopped) is attached again.
+- **Context usage.** The editor is told how full the conversation's
+  context is when a session opens and after every model call. When the
+  agent moves to another conversation, it is told at once: zero for a
+  new conversation, the last figure the daemon counted for one the agent
+  had before (zero when it has none).
 - **Diffs.** An `edit_file` call shows its change as a diff (the text it
   replaces and the new text) from its request on, in its question too; a
   `write_file` question shows the file's current content against the

@@ -771,6 +771,50 @@ async fn a_stored_alias_starts_without_waiting_for_the_list() {
     rig.quit().await;
 }
 
+/// The list read after a start on a stored alias gives the start-up model
+/// another window (50k stored, 60k listed): the compaction thresholds taken
+/// of it move at once, without a restart: the smart compaction's (70% of
+/// the window by default) and the agents' profile's, which every agent
+/// seated or rebuilt from then on is built with.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_window_the_later_list_changes_moves_the_thresholds_at_once() {
+    let fake = crate::fake::FakeEndpoint::start(Vec::new(), Vec::new()).await;
+    let ws = Workspace::new();
+    let llm = ScriptedLlmClient::new(vec![]);
+    let with_prepare = |lister| {
+        let mut setup = self_hosted_options(&fake, lister);
+        setup.args.extend([
+            "--set".to_string(),
+            "auto.compact_prepare=update PLAN.md".to_string(),
+        ]);
+        setup
+    };
+    let open = Arc::new(tokio::sync::Semaphore::new(64));
+    let setup = with_prepare(gated_lister(50_000, open));
+    let policy = bootstrap::read_layers(&setup.command_line(&ws.root))
+        .unwrap()
+        .layered
+        .settings
+        .compaction_policy(None);
+    let threshold = |window| policy.trigger(Some(window)).threshold_override();
+    assert_ne!(threshold(50_000), threshold(60_000));
+    let mut rig = Attached::start_with(&ws.root, &llm, setup).await;
+    rig.saw(|m| is_model(m, "local", CODER)).await;
+    rig.quit().await;
+
+    let held = Arc::new(tokio::sync::Semaphore::new(0));
+    let setup = with_prepare(gated_lister(60_000, Arc::clone(&held)));
+    let mut rig = Attached::start_with(&ws.root, &llm, setup).await;
+    rig.saw(|m| is_model(m, "local", CODER)).await;
+    let figures = rig.daemon.window_figures.clone();
+    assert_eq!(figures.compact_threshold(), threshold(50_000));
+    assert_eq!(figures.prepare.threshold(), Some(35_000));
+    held.add_permits(1);
+    common::until(|| figures.compact_threshold() == threshold(60_000)).await;
+    assert_eq!(figures.prepare.threshold(), Some(42_000));
+    rig.quit().await;
+}
+
 /// A first start (no alias stored) waits for the endpoint's list for at
 /// most [`rkat_tui::models::START_LIST_BOUND`], then starts and says so
 /// plainly.

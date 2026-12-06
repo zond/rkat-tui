@@ -449,7 +449,7 @@ fn values_are_parsed_checked_and_refused_with_what_the_key_takes() {
     }
 }
 
-/// `helpers.max_live` is 8 when no layer sets it, stays within 1 to 64
+/// `helpers.max_live` is 16 when no layer sets it, stays within 1 to 64
 /// whatever a file holds, and a project file may lower it but not raise it.
 #[test]
 fn the_helpers_limit_is_bounded_and_a_project_only_lowers_it() {
@@ -461,13 +461,14 @@ fn the_helpers_limit_is_bounded_and_a_project_only_lowers_it() {
             ..Layers::default()
         })
     };
-    assert_eq!(at(None, None), 8);
+    assert_eq!(at(None, None), 16);
     assert_eq!(at(Some(20), None), 20);
     assert_eq!(at(Some(1_000), None), 64);
     assert_eq!(at(Some(0), None), 1);
     assert_eq!(at(Some(20), Some(3)), 3);
     assert_eq!(at(Some(4), Some(30)), 4);
-    assert_eq!(at(None, Some(30)), 8);
+    assert_eq!(at(None, Some(30)), 16);
+    assert_eq!(at(None, Some(10)), 10);
 }
 
 /// The manual's settings table is the registry's: regenerate it with

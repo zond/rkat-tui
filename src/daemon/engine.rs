@@ -72,6 +72,51 @@ pub struct RootPlan {
     pub compact_threshold: Option<std::num::NonZeroU64>,
 }
 
+/// What the daemon took of the start-up model's context window at start,
+/// moved when the endpoint's list read after the start gives another
+/// ([`crate::bootstrap::LaterListing`]): the smart compaction's threshold,
+/// backstop and reminder, and the compaction threshold of the agents'
+/// profile, which every agent seated or rebuilt from then on is built
+/// with. An agent seated already keeps the figures its session was built
+/// with (the engine has no way to give a live session another window or
+/// threshold) until it is built again.
+#[derive(Clone)]
+pub struct WindowFigures {
+    /// The smart compaction.
+    pub prepare: Arc<super::prepare::Prepare>,
+    /// The agents' profile.
+    pub profile: crate::mobs::customizer::CurrentProfile,
+    /// The `[auto]` compaction policy of this start.
+    pub policy: crate::config::settings::CompactionPolicy,
+}
+
+impl WindowFigures {
+    /// The start-up model's window is `window` now.
+    pub fn follow(&self, window: Option<u64>) {
+        let threshold = self.policy.trigger(window).threshold_override();
+        let changed = self.prepare.set_window(window);
+        if let Some(profile) = self.profile.write().as_mut() {
+            profile.auto_compact_threshold = threshold;
+        }
+        tracing::info!(
+            ?window,
+            ?threshold,
+            changed,
+            "the compaction figures follow the start-up model's window from now on; seated agents keep theirs until they are built again"
+        );
+    }
+
+    /// Tests: the agents' profile's compaction threshold now.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn compact_threshold(&self) -> Option<std::num::NonZeroU64> {
+        self.profile
+            .read()
+            .as_ref()
+            .and_then(|profile| profile.auto_compact_threshold)
+    }
+}
+
 /// The composed host.
 pub struct Composed {
     pub runtime: Arc<SessionRuntime>,
@@ -126,6 +171,8 @@ pub struct Composed {
     pub helper_max_depth: u8,
     /// The agents' smart compaction (`[auto] compact_prepare`).
     pub prepare: Arc<super::prepare::Prepare>,
+    /// What the start took of the start-up model's window.
+    pub window_figures: WindowFigures,
     /// Every `tui.toml` layer's raw table as read at start.
     pub layers: crate::config::registry::Layers,
     /// `helpers.model`, `allow_models` and `deny_models` in force (the
@@ -437,11 +484,19 @@ pub fn compose(
         thinking: choice.thinking.clone(),
         compact_threshold,
     };
+    let agent_profile: crate::mobs::customizer::CurrentProfile = Arc::new(
+        parking_lot::RwLock::new(super::mob::main_profile(&root_plan)),
+    );
+    let window_figures = WindowFigures {
+        prepare: Arc::clone(&prepare),
+        profile: Arc::clone(&agent_profile),
+        policy: compaction,
+    };
     let root = RootMember {
         mob: MOB_ID.into(),
         is_root: super::agents::is_agent,
         profile: AGENT_PROFILE.to_string(),
-        current_profile: super::mob::main_profile(&root_plan),
+        current_profile: agent_profile,
         host,
         model: choice.engine_model.clone(),
         auth_binding: choice.auth_binding,
@@ -644,6 +699,7 @@ pub fn compose(
             side_clients,
             helper_max_depth,
             prepare,
+            window_figures,
             layers,
             helper_models,
             instruction_files,

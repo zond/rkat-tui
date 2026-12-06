@@ -939,7 +939,8 @@ async fn an_idle_daemon_uses_next_to_no_cpu() {
 }
 
 /// The realm's last use (what `--list` and the re-home offers show) is
-/// recorded by the daemon once it serves, in the manifest's own format.
+/// recorded by the daemon once it serves, and again on every client's
+/// attach, in the manifest's own format.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_daemon_records_the_realms_last_use_once_it_serves() {
     let ws = Workspace::new();
@@ -971,5 +972,15 @@ async fn the_daemon_records_the_realms_last_use_once_it_serves() {
         assert_eq!(line(&recorded, key), line(&stale, key), "{recorded}");
     }
     assert!(line(&recorded, "last_used = \"20").is_some(), "{recorded}");
+    // A client attaching to the daemon that serves is a use again.
+    std::fs::write(&manifest, &stale).unwrap();
+    let connection = daemon.connect_bound().await;
+    common::until(|| !read().contains("2020-01-01")).await;
+    let attached = read();
+    for key in ["path = ", "name = ", "created = "] {
+        assert_eq!(line(&attached, key), line(&stale, key), "{attached}");
+    }
+    assert!(line(&attached, "last_used = \"20").is_some(), "{attached}");
+    drop(connection);
     daemon.stop().await;
 }

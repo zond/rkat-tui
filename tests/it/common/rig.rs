@@ -64,8 +64,10 @@ pub struct Running {
     local: std::sync::Weak<rkat_tui::daemon::local::Local>,
     /// The engine's router past the proxy's allow-list.
     pub engine_side: rkat_tui::daemon::testing::EngineSide,
-    /// The agent profile's auto-compaction threshold.
+    /// The agent profile's auto-compaction threshold at start.
     pub compact_threshold: Option<std::num::NonZeroU64>,
+    /// The figures taken of the start-up model's window, as they are now.
+    pub window_figures: rkat_tui::daemon::engine::WindowFigures,
 }
 
 impl Running {
@@ -126,6 +128,7 @@ impl Running {
         let local = Arc::downgrade(daemon.local());
         let engine_side = daemon.engine_side();
         let compact_threshold = seams.compact_threshold;
+        let window_figures = seams.window_figures.clone();
         let (stop, stopped) = tokio::sync::oneshot::channel();
         let task = tokio::spawn(daemon.serve_until(async move {
             let _ = stopped.await;
@@ -144,6 +147,7 @@ impl Running {
             local,
             engine_side,
             compact_threshold,
+            window_figures,
         }
     }
 

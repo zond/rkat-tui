@@ -45,6 +45,37 @@
   and the model, including those of runs nobody typed, whose line stays
   quiet.
 
+- The agent hands more work to helpers, so it stays free to answer you:
+  long builds, test suites and installs, reading or searching across many
+  files, and separate pieces of work of several steps go to an `assign`
+  helper while it keeps talking with you; a handful of tool calls, one
+  edit, the files it is changing and what you asked it to run itself it
+  still does itself. It writes a fresh helper's task in full, checks a
+  claim of a helper's that matters before acting on it, and tells you
+  what is running. A conversation begun by an earlier build gets the new
+  instructions when it is next seated.
+
+- `helpers.max_live` defaults to 16 helpers per agent (was 8).
+
+- The figures taken of the start-up model's context window follow the
+  model list read after a start at once: when it gives another window
+  than the workspace held, the smart compaction's threshold (`auto.compact_prepare_at`)
+  and reminder and the compaction threshold of every agent seated or
+  rebuilt from then on use the new window, without a restart. An agent
+  seated already keeps the window and threshold its session was built
+  with until it is built again (`/new`, `/resume`, a daemon restart).
+
+- `workspace.toml`'s last use (what `--list` shows) is recorded again on
+  every client's attach to a running daemon, not only when the daemon
+  starts serving.
+
+### Fixed
+
+- `rkat-tui --acp`: after the agent moves to another conversation (a
+  TUI's `/new` or `/resume` on it), the editor's context usage shows the
+  new conversation's at once (zero for a new one, its stored figure for
+  one it had) instead of the old one's until the next model call.
+
 ## [0.1.15] - 2026-12-05
 
 ### Added

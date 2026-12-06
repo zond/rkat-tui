@@ -154,7 +154,9 @@ pub const SHELL_JOB_TOOLS: [&str; 4] = [
 /// (The engine drops the shell's background mode from the catalog of an
 /// agent that has the mob tools: `docs/evidence.md`, "Background shell
 /// jobs".)
-pub const BACKGROUND_SHELL_UNAVAILABLE: &str = "background shell jobs are not available here; run the command in the foreground instead, with `timeout_secs` for a long one, or, to keep working meanwhile, `assign` a helper to run it and report (where you have `assign`; long-lived processes such as servers are not possible yet)";
+/// A helper comes first: the user cannot reach an agent while its own
+/// call runs.
+pub const BACKGROUND_SHELL_UNAVAILABLE: &str = "background shell jobs are not available here; `assign` a helper to run the command and report, so you stay free for the user (where you have `assign`; long-lived processes such as servers are not possible yet), or else run it in the foreground, with `timeout_secs` for a long one";
 
 /// Builtins that only read state or manage the agent's own bookkeeping.
 ///
@@ -1140,6 +1142,19 @@ mod tests {
     use super::*;
     use crate::approval::rules::{Rule, RuleKind, RuleOrigin};
     use serde_json::json;
+
+    /// The refusal of a background job names the helper first and the
+    /// foreground second: a long command in the foreground keeps the user
+    /// from reaching the agent.
+    #[test]
+    fn the_background_refusal_names_the_helper_first() {
+        let text = BACKGROUND_SHELL_UNAVAILABLE;
+        let helper = text.find("`assign` a helper").unwrap();
+        let foreground = text.find("in the foreground").unwrap();
+        assert!(helper < foreground, "{text}");
+        assert!(text.contains("so you stay free for the user"), "{text}");
+        assert!(text.contains("`timeout_secs` for a long one"), "{text}");
+    }
 
     fn project() -> (tempfile::TempDir, ProjectRoot) {
         let dir = tempfile::tempdir().unwrap();

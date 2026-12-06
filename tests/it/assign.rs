@@ -1111,3 +1111,44 @@ async fn assign_refuses_a_bad_or_taken_name_saying_what_is_allowed() {
     drop(connection);
     daemon.stop().await;
 }
+
+/// What reaches the model about handing work off: the agent's request
+/// carries the persona's and the agents' section's hand-off rules in its
+/// system prompt, and `assign`'s definition opens with when to hand work
+/// off and asks for a fresh helper's task in full.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_agent_s_request_carries_the_hand_off_rules() {
+    use rkat_tui::bootstrap::persona::{CODING_PERSONA, agents_persona};
+    use rkat_tui::tools::{ASSIGN_DESCRIPTION as DESCRIPTION, ASSIGN_TASK_FIELD as TASK_FIELD};
+    let ws = Workspace::new();
+    let llm = ScriptedLlmClient::new(vec![Step::Text("ok")]);
+    let daemon = Running::start(&ws.root, &llm).await;
+    let connection = daemon.connect_bound().await;
+    daemon.prompt(&connection, "go").await;
+    let first = llm.recorded().into_iter().next().unwrap();
+    let system = first.system();
+    assert!(system.contains(CODING_PERSONA.trim_end()), "{system}");
+    assert!(
+        system.contains(agents_persona(&daemon.agent).trim_end()),
+        "{system}"
+    );
+    assert!(
+        system.contains("So hand to an `assign` helper, and keep answering the user:"),
+        "{system}"
+    );
+    let def = first
+        .defs
+        .iter()
+        .find(|def| def.name.as_str() == "assign")
+        .expect("assign offered");
+    assert_eq!(def.description, DESCRIPTION);
+    assert!(
+        def.description
+            .starts_with("Hand work to a helper so you stay free for the user"),
+        "{}",
+        def.description
+    );
+    assert!(def.input_schema.to_string().contains(TASK_FIELD));
+    drop(connection);
+    daemon.stop().await;
+}

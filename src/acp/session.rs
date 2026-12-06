@@ -191,8 +191,12 @@ pub enum Command {
     Started,
     /// The conversation's tasks were read.
     Tasks(Result<Vec<meerkat_tools::builtin::types::Task>, String>),
-    /// The conversation's context was read (its tokens).
-    Context(Option<u64>),
+    /// The context of the conversation `session` was read: its tokens,
+    /// `None` when it has made no model call yet.
+    Context {
+        session: SessionId,
+        tokens: Option<u64>,
+    },
     /// The skills were read: the commands to offer.
     Offered(Vec<AvailableCommand>),
     /// The agent was described again (after a switch or a model change).
@@ -531,10 +535,17 @@ impl Session {
             Command::Tasks(Err(why)) => {
                 eprintln!("rkat-tui: the conversation's tasks were not read: {why}");
             }
-            Command::Context(tokens) => {
-                self.context = tokens;
+            // A conversation with no model call yet (a new one) is at
+            // zero, so the editor stops showing the one it left; a read of
+            // a conversation the agent has left since is dropped, and so
+            // is one a model call's push overtook.
+            Command::Context { session, tokens }
+                if session == self.session && self.context.is_none() =>
+            {
+                self.context = Some(tokens.unwrap_or(0));
                 self.send_usage();
             }
+            Command::Context { .. } => {}
             Command::Offered(commands) => {
                 self.update(SessionUpdate::AvailableCommandsUpdate(
                     AvailableCommandsUpdate {
@@ -740,9 +751,10 @@ impl Session {
             .unwrap_or(Err(ClientError::Timeout("reading the usage")));
             match usage {
                 Ok(usage) => {
-                    let _ = tx.send(Command::Context(
-                        usage.context.map(|context| context.tokens),
-                    ));
+                    let _ = tx.send(Command::Context {
+                        session: params.session_id,
+                        tokens: usage.context.map(|context| context.tokens),
+                    });
                 }
                 Err(err) => eprintln!("rkat-tui: the conversation's usage was not read: {err}"),
             }
@@ -1245,6 +1257,8 @@ impl Session {
                 // and so do its model, plan and usage.
                 self.mark = Mark::rendered(&moved.session_id.to_string(), 0);
                 self.session = moved.session_id;
+                // Unknown until read (or a model call of it reports one).
+                self.context = None;
                 self.reopen();
                 self.describe_again();
                 self.read_tasks();

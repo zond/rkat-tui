@@ -1102,7 +1102,7 @@ pub const MAX_LIVE: Setting = Setting {
 };
 
 /// [`MAX_LIVE`]'s default.
-pub const DEFAULT_HELPERS_LIVE: u64 = 8;
+pub const DEFAULT_HELPERS_LIVE: u64 = 16;
 /// The most [`MAX_LIVE`] takes.
 pub const MAX_HELPERS_LIVE: u64 = 64;
 

@@ -103,6 +103,10 @@ pub enum RootThinking {
     Set(Option<meerkat_core::lifecycle::run_primitive::AnthropicThinkingConfig>),
 }
 
+/// The agents' profile as the daemon defines it now
+/// ([`RootMember::current_profile`]).
+pub type CurrentProfile = Arc<parking_lot::RwLock<Option<meerkat_mob::Profile>>>;
+
 /// The host-root members that are owners themselves, not helpers: the mob
 /// daemon's agents (its agents), every member of one mob whose
 /// identity [`RootMember::is_root`] accepts. A member anything but the
@@ -119,8 +123,10 @@ pub struct RootMember {
     /// definition of the realm's first start, so without it the MCP
     /// servers, memory tools and compaction threshold of a later start
     /// never reach them (`crate::daemon::mob::main_profile`).
-    /// `None`: the mob's stored profile.
-    pub current_profile: Option<meerkat_mob::Profile>,
+    /// `None`: the mob's stored profile. Shared: the daemon changes its
+    /// compaction threshold when the start-up model's window changes
+    /// after the start, for every spawn and rebuild from then on.
+    pub current_profile: CurrentProfile,
     /// Their tools, instructions, gate and thinking.
     pub host: Arc<dyn RootHost>,
     /// The model it starts on (a rebuilt member keeps its session's).
@@ -382,7 +388,7 @@ impl HelperCustomizer {
             .root
             .as_ref()
             .filter(|root| root.mob == ctx.mob_id && root.profile == profile)
-            .and_then(|root| root.current_profile.clone())
+            .and_then(|root| root.current_profile.read().clone())
         {
             return Seat::Stored(Box::new(current));
         }
@@ -413,8 +419,8 @@ fn shape_root(
     if fresh && spec.auth_binding.is_none() {
         spec.auth_binding.clone_from(&root.auth_binding);
     }
-    if let Some(profile) = &root.current_profile {
-        spec.override_profile = Some(profile.clone());
+    if let Some(profile) = root.current_profile.read().clone() {
+        spec.override_profile = Some(profile);
     }
     if let Some(admission) = root.host.admission(key) {
         spec.tool_dispatch_admission = Some(admission);
@@ -1871,7 +1877,7 @@ mod tests {
             mob: meerkat_mob::MobId::from("tui"),
             is_root: |name| name == "main" || name.starts_with("main-"),
             profile: "main".to_string(),
-            current_profile: None,
+            current_profile: CurrentProfile::default(),
             host: Arc::new(TestHost),
             model: "m".to_string(),
             auth_binding: None,

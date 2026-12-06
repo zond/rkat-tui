@@ -117,6 +117,9 @@ pub struct Local {
     /// prompt to an idle agent waits until every one routed before it
     /// ended ([`Local::observe`]).
     modes_done: tokio::sync::watch::Sender<u64>,
+    /// A record of the realm's last use is being written
+    /// ([`Local::record_use`]).
+    recording_use: Arc<std::sync::atomic::AtomicBool>,
     /// Tests: what they observe and hold ([`probe::Probe`]).
     #[cfg(any(test, feature = "test-support"))]
     probe: probe::Probe,
@@ -137,6 +140,9 @@ pub struct LocalParts {
     pub realm_config: Arc<crate::bootstrap::RealmConfigStore>,
     /// The workspace (`/context` names its `.rkat/skills`).
     pub workspace: std::path::PathBuf,
+    /// The directory of the realms, where the workspace's manifest records
+    /// its last use on every attach ([`Local::record_use`]).
+    pub realms: std::path::PathBuf,
     /// The skills a session build lists (`/context`'s inventory line).
     pub skills: Arc<crate::bootstrap::skills::SkillCatalog>,
     /// The daemon's endpoints (a switch names one by its binding).
@@ -209,9 +215,31 @@ impl Local {
             btws: parking_lot::Mutex::default(),
             modes_routed: AtomicU64::new(0),
             modes_done: tokio::sync::watch::Sender::new(0),
+            recording_use: Arc::default(),
             #[cfg(any(test, feature = "test-support"))]
             probe: probe::Probe::default(),
         }
+    }
+
+    /// Record now as the last use of the workspace's realm in its manifest
+    /// (`--list`, the re-home offers): once the daemon serves, and on every
+    /// client's attach. Off the caller's path, on a blocking task (the
+    /// realms' lock and a write); an error is logged, nothing else (the
+    /// last use is for people). While one is being written another is
+    /// nothing: the one under way writes the same moment. Its task, when
+    /// one started.
+    pub fn record_use(&self) -> Option<tokio::task::JoinHandle<()>> {
+        if self.recording_use.swap(true, Ordering::SeqCst) {
+            return None;
+        }
+        let recording = Arc::clone(&self.recording_use);
+        let (realms, workspace) = (self.parts.realms.clone(), self.parts.workspace.clone());
+        Some(tokio::task::spawn_blocking(move || {
+            if let Err(err) = crate::bootstrap::realm_home::record_use(&realms, &workspace) {
+                tracing::warn!(error = %err, "the realm manifest's last use was not recorded");
+            }
+            recording.store(false, Ordering::SeqCst);
+        }))
     }
 
     /// The proxy read `caller`'s local call `method` and is about to run

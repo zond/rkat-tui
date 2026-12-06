@@ -41,6 +41,10 @@ pub use assign::{
     ASSIGN, ASSIGN_TOOLS_SOURCE, AssignArgs, AssignHost, AssignToolDispatcher, CONNECT_HELPERS,
     CONTACTS, ConnectArgs, Context as HelperStart, NoAssignments, RETIRE_HELPER, RetireArgs,
 };
+/// Tests: `assign`'s description and its `task` field's, as the model
+/// reads them.
+#[cfg(any(test, feature = "test-support"))]
+pub use assign::{DESCRIPTION as ASSIGN_DESCRIPTION, TASK_FIELD as ASSIGN_TASK_FIELD};
 pub use compact::{
     COMPACT_READY, COMPACT_TOOLS_SOURCE, CompactHost, CompactToolDispatcher, NoCompactions,
 };

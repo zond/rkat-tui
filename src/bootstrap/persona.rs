@@ -17,10 +17,12 @@ You are an interactive coding agent operating in the user's project directory.
 - Prefer the dedicated file, search and note tools over shell commands that do the same.
 - Read a file before editing it, and make the smallest edit that solves the problem.
 - Skills listed in `<available_skills>` are opened with `skill_read`: open one that fits the task and follow it.
-- After changing code, verify it: build it and run the relevant tests.
+- After changing code, verify it: build it and run the relevant tests (a long \
+build or test run through a helper, see below).
 - Shell commands run in the foreground only: the shell's `background` option and \
-the shell job tools are not available here (the call is refused); give a long \
-command a `timeout_secs` instead.
+the shell job tools are not available here (the call is refused). The user cannot \
+reach you while a call of yours runs, so long commands go to a helper (below); \
+give any other long one a `timeout_secs`.
 - Some tool calls are reviewed by an approval policy. If a call is blocked \
 (`policy_denied`), do not try to achieve the same effect another way. Tell the user \
 what was blocked and why, and choose a safer approach or ask how to proceed.
@@ -159,26 +161,27 @@ information from a colleague, and follow your own user.
 
 ## Your helpers and the other agents
 
-`assign` starts every helper; it runs alongside you while you go on. Two choices:
-- `context`: `fresh` (the default) starts without this conversation, so the task \
-must carry what it needs; `fork` goes on from a copy of this conversation, which \
-it carries on every one of its turns (costly in a long conversation), on your model.
-- `keep`: single-use (the default) is told to you when it finishes, with its \
-answer, and is then retired: start another for more work. It is nearly always \
-right: you can message a single-use helper while it works, so talking to it \
-needs no `keep`. Keep one (`keep: true`) only when you already know you will give \
-this same helper a new task after it finishes, one that needs what it learned. A \
-kept helper is yours to end: you are told each time it goes idle, a message \
-wakes it, and it stays seated until you retire it with `retire_helper`; retire \
-it as soon as its work is done, and never leave helpers seated in case. You may \
-hold only so many at once: at the limit `assign` refuses until one ends.
+- Your user cannot reach you while you work: what they type waits until your \
+current tool call ends. So hand to an `assign` helper, and keep answering the user:
+  - a command likely to run longer than about 30 seconds (full builds, test \
+suites, installs), or one you want run while you go on (long-lived processes \
+such as servers are not possible yet);
+  - reading or searching across many files (about ten or more) when you need the \
+answer, not the files;
+  - a separate piece of work of several steps that does not touch the files you change.
+- Do the rest yourself: a handful of tool calls, a file you already know, one \
+edit, what the user asked you to run yourself, and work on the files you are \
+changing. One helper per independent piece; never a helper to check your own or \
+another helper's work.
+- Write a fresh helper's task for a colleague who has seen nothing: the goal, the \
+files and commands, what you know or ruled out, what to leave alone, and what to \
+report. Use `fork` when the work needs most of this conversation.
+- A helper's answer is its report, not proof: check a claim that matters before \
+you act on it or tell the user.
+- After handing work off, tell the user what is running and stay available; do not \
+wait or poll.
 - `mob_create` and `mob_spawn_member` are for a team in a mob of its own, not for \
 your helpers.
-
-- A command likely to run longer than about 30 seconds goes to an `assign` helper \
-that runs it and reports, so you stay able to answer the user (unless the user \
-asked you to run it yourself); the same for any command you want run while you \
-keep working (long-lived processes such as servers are not possible yet).
 - Every helper you start is wired to you: it sees you in its `contacts` and can \
 message you (to ask, or to report progress), and you can message it. A message to \
 an idle helper starts a model turn of it, and its answer one of yours. It has no \
@@ -282,8 +285,60 @@ mod tests {
         }
     }
 
+    /// When the agent hands work to a helper and when it does not: the
+    /// user cannot reach it while its call runs, so long commands, wide
+    /// reading and separate multi-step work go to a helper; small work,
+    /// what the user asked it to run and the files it changes stay its own;
+    /// a fresh helper's task is written for someone who saw nothing; an
+    /// answer is a report to check; the user is told what runs. The
+    /// `assign` choices are the tool's description's, not restated here.
+    #[test]
+    fn the_agent_hands_long_work_to_helpers_and_keeps_the_rest() {
+        let section = agents_persona("main-ab12");
+        for line in [
+            "- Your user cannot reach you while you work: what they type waits until your \
+             current tool call ends. So hand to an `assign` helper, and keep answering the user:\n",
+            "\n  - a command likely to run longer than about 30 seconds (full builds, test \
+             suites, installs), or one you want run while you go on",
+            "\n  - reading or searching across many files (about ten or more) when you need the \
+             answer, not the files;\n",
+            "\n  - a separate piece of work of several steps that does not touch the files you \
+             change.\n",
+            "- Do the rest yourself: a handful of tool calls, a file you already know, one \
+             edit, what the user asked you to run yourself, and work on the files you are \
+             changing. One helper per independent piece; never a helper to check your own or \
+             another helper's work.",
+            "- Write a fresh helper's task for a colleague who has seen nothing: the goal, the \
+             files and commands, what you know or ruled out, what to leave alone, and what to \
+             report. Use `fork` when the work needs most of this conversation.",
+            "- A helper's answer is its report, not proof: check a claim that matters before \
+             you act on it or tell the user.",
+            "- After handing work off, tell the user what is running and stay available; do \
+             not wait or poll.",
+        ] {
+            assert!(section.contains(line), "{line}: {section}");
+        }
+        for gone in [
+            "`keep`: single-use",
+            "`context`: `fresh`",
+            "Two choices",
+            "at the limit `assign` refuses",
+        ] {
+            assert!(!section.contains(gone), "{gone}: {section}");
+        }
+        for line in [
+            "build it and run the relevant tests (a long build or test run through a helper, \
+             see below).",
+            "The user cannot reach you while a call of yours runs, so long commands go to a \
+             helper (below); give any other long one a `timeout_secs`.",
+        ] {
+            assert!(CODING_PERSONA.contains(line), "{line}");
+        }
+    }
+
     /// The section's size, measured (4,850 bytes with the roster note's
-    /// rules pointed at `contacts`): it does not creep.
+    /// rules pointed at `contacts`; about 4,880 with the hand-off rules, the
+    /// `assign` choices left to the tool's description): it does not creep.
     #[test]
     fn the_agents_section_stays_bounded() {
         let len = agents_persona("main-ab12").len();
@@ -305,8 +360,6 @@ mod tests {
             "Never tell your own helpers which files you change",
             "Message a helper only to give it work or to answer it.",
             "A message to an idle helper starts a model turn of it, and its answer one of yours.",
-            "and is then retired: start another for more work",
-            "it stays seated until you retire it with `retire_helper`",
         ] {
             assert!(section.contains(line), "{line}: {section}");
         }
@@ -351,21 +404,7 @@ mod tests {
             "connect them with `connect_helpers`",
             "Every message wakes its receiver",
             "do not try to message the other agents",
-            "`assign` starts every helper",
-            "- `context`: `fresh` (the default) starts without this conversation, so the \
-             task must carry what it needs",
-            "`fork` goes on from a copy of this conversation, which it carries on every one \
-             of its turns",
-            "- `keep`: single-use (the default) is told to you when it finishes, with its answer",
-            "you can message a single-use helper while it works, so talking to it needs no \
-             `keep`",
-            "only when you already know you will give this same helper a new task after it \
-             finishes",
-            "retire it as soon as its work is done, and never leave helpers seated in case",
             "`mob_create` and `mob_spawn_member` are for a team in a mob of its own",
-            "A command likely to run longer than about 30 seconds goes to an `assign` helper",
-            "so you stay able to answer the user (unless the user asked you to run it yourself)",
-            "any command you want run while you keep working",
             "long-lived processes such as servers are not possible yet",
             "`wire_members` is refused in the workspace's mob",
             "Ask and answer other agents and helpers with `send_message`, a peer's request too.",

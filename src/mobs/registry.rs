@@ -509,7 +509,7 @@ impl HelperRegistry {
             gone: None,
             pending: Mutex::new(HashMap::new()),
             max_live: std::sync::atomic::AtomicUsize::new(
-                usize::try_from(crate::config::registry::DEFAULT_HELPERS_LIVE).unwrap_or(8),
+                usize::try_from(crate::config::registry::DEFAULT_HELPERS_LIVE).unwrap_or(16),
             ),
             seated: None,
             activity: Mutex::new(HashMap::new()),
