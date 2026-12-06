@@ -53,6 +53,8 @@ pub enum Push {
     Setting(protocol::SettingNote),
     /// An agent's `show_file` ([`protocol::SHOW_FILE`]).
     ShowFile(protocol::ShowFileNote),
+    /// A model call's empty reply ([`protocol::EMPTY_REPLY`]).
+    EmptyReply(protocol::EmptyReplyNote),
     /// An event of the stream `stream` (the conversation's own, or a mob's;
     /// which one decides how `event` reads).
     Stream {
@@ -106,6 +108,7 @@ impl Push {
             protocol::MODE => Self::Mode(read(note)?),
             protocol::SETTING => Self::Setting(read(note)?),
             protocol::SHOW_FILE => Self::ShowFile(read(note)?),
+            protocol::EMPTY_REPLY => Self::EmptyReply(read(note)?),
             STREAM_EVENT => {
                 let StreamEvent {
                     stream_id,
@@ -202,6 +205,18 @@ mod tests {
         ));
         assert!(
             matches!(shown, Some(Push::ShowFile(s)) if s.id == 3 && s.display == "src/a.rs" && s.line == Some(9))
+        );
+        let empty = Push::decode(note(
+            protocol::EMPTY_REPLY,
+            json!({"assistant_message_id": "0190f000-0000-7000-8000-000000000001", "reply": {
+                "provider": "openai", "model": "m", "stop": "end_turn", "blocks": 1,
+                "blank_text": 0, "empty_reasoning": 1, "server_tool": 0,
+                "output_tokens": 5, "reasoning_tokens": 5}}),
+        ));
+        assert!(
+            matches!(empty, Some(Push::EmptyReply(e)) if e.reply.empty_reasoning == 1
+                && e.reply.stop == meerkat_core::StopReason::EndTurn
+                && e.reply.provider_reason.is_none())
         );
         // Unreadable parameters and unknown methods are not acted on.
         assert!(Push::decode(note(protocol::COST, json!({"nope": true}))).is_none());

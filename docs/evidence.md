@@ -7074,3 +7074,55 @@ the second line.
 Tests: `approval::shell::tests::{git_runs_and_touches_are_judged_from_the_shell_s_words,
 every_allowlisted_spelling_of_git_runs_git}`,
 `approval::policy::tests::after_a_git_config_change_every_spelling_of_git_is_reviewed`.
+
+## What an empty answer held (owner, 2026-12-06)
+
+The owner sees "the model returned an empty answer 4 times" mostly with
+one Gemini model behind an OpenAI-compatible gateway, and nothing said
+why: thinking only, nothing at all, blank text?
+
+**What the engine exposes** (0.9.19, read from the sources): the empty
+verdict is `agent/state.rs` `response_reads_as_empty_output(blocks,
+stop_reason)`, private; it is `!assistant_blocks_have_visible_or_actionable_output`
+(public) except for a refusal, a content filter, a full context window,
+and a paused server-tool turn with server tool content. A reasoning block
+with text or provider metadata counts as visible, so "only reasoning" in
+an empty reply is a reasoning block with neither, or reasoning the usage
+accounts with no block. `AgentError::llm_empty_response` and the events
+carry none of the reply. But the loop hands every request attempt the
+turn's `AssistantMessageId` (`AgentLlmRequestAttempt::stream_response`;
+"retries of the same provider turn receive the same id"), and the same id
+is on `TurnStarted` and `Retrying` (`RunFailed` has none; the run's last
+`TurnStarted`/`Retrying` names its turn). That is an exact key; nothing
+by time or model is needed.
+
+**What rkat-tui does**: the agents' client wrapper puts every attempt
+under `daemon::empty_reply::Observed` (the id and the result pass
+unchanged) and passes the direct `stream_response*` results too.
+`empty_reply::reads_as_empty` mirrors the engine's rule; a reply it reads
+as empty is one warning in the daemon's log (provider, model as
+accounted, stop, block counts by kind, output and reasoning tokens, the
+provider's raw stop reason; never content) and, for a turn, one
+`rkat/empty_reply` push to every client, sent before the engine sees the
+result, so ahead of the turn's `Retrying` or `RunFailed` on the same
+queue. The UI keeps the last 32 and, on a user's run that failed on empty
+answers, appends the reply of the run's own turn id to the error line
+(`ui::failures::described`); with no reply of that id the line says
+nothing of one. The quiet line of a run nobody typed is unchanged. No
+result is altered and no verdict changed: an empty reply after earlier
+output, or where the engine allows an empty success, is only logged
+(and pushed, unread).
+
+Tests: `daemon::empty_reply::tests::{the_emptiness_rule_is_the_engine_s,
+the_facts_of_an_empty_reply_are_counts,
+the_wrapper_passes_the_result_and_the_id_through,
+a_direct_call_s_empty_reply_is_not_pushed}`,
+`ui::failures::tests::{the_last_empty_reply_is_said_in_plain_words,
+an_empty_reply_is_the_run_s_only_by_its_turn}`,
+`ui::tests::turns::{the_empty_answer_says_what_the_run_s_last_reply_held,
+another_turn_s_empty_reply_is_not_the_run_s}`,
+`client::push::tests::each_method_decodes_to_its_push_and_nothing_else_does`,
+`layout::forwarding_wrappers_override_every_method_of_their_engine_trait`
+(`Observed` added), and on the rig
+`agents::an_empty_answer_to_a_peer_s_message_is_one_quiet_line` (the
+user's run's line now carries the scripted reply's facts).

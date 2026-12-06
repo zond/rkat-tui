@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+### Changed
+
+- An empty answer from the model says what the last reply held: on a run
+  you started the error line reads, for example, `the model returned an
+  empty answer 4 times (last reply: only reasoning, no visible output;
+  stop: end_turn; 1,250 output tokens, 1,203 of them reasoning): …`
+  (counts and the provider's stop names only, never content). The
+  daemon's log has a warning for every empty reply, with the provider
+  and the model, including those of runs nobody typed, whose line stays
+  quiet.
+
 ## [0.1.15] - 2026-12-05
 
 ### Added

@@ -628,6 +628,12 @@ pub enum Msg {
         id: u64,
         read: Result<crate::daemon::protocol::FilePreview, String>,
     },
+    /// A model call returned an empty reply ([`protocol::EMPTY_REPLY`],
+    /// any agent's): kept for the error line of the run on its turn
+    /// ([`failures`]).
+    ///
+    /// [`protocol::EMPTY_REPLY`]: crate::daemon::protocol::EMPTY_REPLY
+    EmptyReply(crate::daemon::protocol::EmptyReplyNote),
     /// The agent's `show_file` reached this client: open `display` (at
     /// `line`) in the side pane when it shows, else tell the user; answer
     /// with [`Effect::ShowFileAck`].
@@ -1551,6 +1557,8 @@ pub struct App {
     run_first_block: BlockId,
     /// What the current run's failures said, and who started it.
     failures: failures::RunFailures,
+    /// The empty replies the daemon told of lately ([`failures`]).
+    empty_replies: failures::EmptyReplies,
     /// The last Esc (or Ctrl+C) that interrupted, while it belongs to that
     /// interrupt ([`INTERRUPT_REPEAT`]).
     last_interrupt: Option<Instant>,
@@ -1667,6 +1675,7 @@ impl App {
             submitted: Vec::new(),
             run_first_block: BlockId(0),
             failures: failures::RunFailures::default(),
+            empty_replies: failures::EmptyReplies::default(),
             last_interrupt: None,
             btw: None,
             viewport_height: 20,
@@ -2072,6 +2081,18 @@ impl App {
                 // How a failure is said ([`failures`]): an empty answer's
                 // retries draw nothing and its failure is one line; any
                 // failure the run said is not said again at the turn's end.
+                // The provider turn the run is on: its empty reply's key.
+                if let AgentEvent::TurnStarted {
+                    assistant_message_id: Some(turn),
+                    ..
+                }
+                | AgentEvent::Retrying {
+                    assistant_message_id: Some(turn),
+                    ..
+                } = &env.payload
+                {
+                    self.failures.turn = Some(*turn);
+                }
                 let shown = match &env.payload {
                     AgentEvent::Retrying { retry, .. }
                         if failures::is_empty_answer_retry(retry) =>
@@ -2082,7 +2103,8 @@ impl App {
                     AgentEvent::RunFailed { error_report, .. }
                         if failures::is_empty_answer(error_report) =>
                     {
-                        let (level, text) = self.failures.empty_answer_line();
+                        let last = self.empty_replies.of(self.failures.turn);
+                        let (level, text) = self.failures.empty_answer_line(last);
                         self.failures.said = true;
                         self.transcript.push_notice(level, text);
                         false
@@ -2159,6 +2181,7 @@ impl App {
             }
             Msg::Previewed { id, read } => self.previewed(id, read),
             Msg::ShowFile { id, display, line } => self.agent_shows(id, &display, line, &mut fx),
+            Msg::EmptyReply(note) => self.empty_replies.heard(note),
             Msg::Highlighted { key, lines } => self.highlighted(key, lines),
             Msg::HighlightFailed(key) => self.highlight_failed(&key),
             Msg::ImageDecoded { tab, key, result } => self.image_decoded(tab, key, result),

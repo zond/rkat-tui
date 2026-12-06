@@ -50,6 +50,7 @@ use parking_lot::Mutex;
 use serde_json::{Map, Value};
 
 use super::compaction_call::{self, SummaryCalls};
+use super::empty_reply::{self, EmptyReplies};
 use super::{blank_text, call_ids, comms_text};
 use crate::endpoints::EndpointRegistry;
 
@@ -391,17 +392,20 @@ fn wire_messages(
 /// The decorator the daemon's runtime applies to every agent-facing LLM
 /// client: [`SchemaCompat`] around it, refusing every request of a model
 /// `endpoints`' lists (`endpoints.<name>.models`) do not allow, and
-/// recording each compaction summary call's usage in `summaries`.
+/// recording each compaction summary call's usage in `summaries`, and
+/// every call's empty reply in `replies`.
 #[must_use]
 pub fn decorator(
     endpoints: Arc<EndpointRegistry>,
     summaries: Arc<SummaryCalls>,
+    replies: Arc<EmptyReplies>,
 ) -> AgentLlmClientDecorator {
     Arc::new(move |inner| {
         Arc::new(
             SchemaCompat::new(inner)
                 .with_endpoints(Arc::clone(&endpoints))
-                .with_summaries(Arc::clone(&summaries)),
+                .with_summaries(Arc::clone(&summaries))
+                .with_empty_replies(Arc::clone(&replies)),
         ) as Arc<dyn AgentLlmClient>
     })
 }
@@ -471,6 +475,9 @@ pub struct SchemaCompat {
     /// Where each compaction summary call's usage is recorded
     /// ([`super::compaction_call`]); none: not measured.
     summaries: Option<Arc<SummaryCalls>>,
+    /// What sees every call's result for an empty reply
+    /// ([`super::empty_reply`]); none: not observed.
+    replies: Option<Arc<EmptyReplies>>,
 }
 
 /// [`SchemaCompat`]'s cache.
@@ -485,6 +492,45 @@ impl SchemaCompat {
             cache: Arc::default(),
             endpoints: None,
             summaries: None,
+            replies: None,
+        }
+    }
+
+    /// Every call's result seen by `replies` (an empty one is logged, and
+    /// an agent turn's pushed to the clients).
+    #[must_use]
+    pub fn with_empty_replies(mut self, replies: Arc<EmptyReplies>) -> Self {
+        self.replies = Some(replies);
+        self
+    }
+
+    /// A direct call returned `result` (no turn id: logged only).
+    fn returned(&self, result: &Result<LlmStreamResult, AgentError>) {
+        if let Some(replies) = &self.replies {
+            replies.observe(
+                self.inner.provider().as_str(),
+                self.inner.model(),
+                None,
+                result,
+            );
+        }
+    }
+
+    /// `attempt` with its result seen by the empty replies' observer.
+    fn observed(
+        &self,
+        attempt: Result<Arc<dyn AgentLlmRequestAttempt>, AgentError>,
+    ) -> Result<Arc<dyn AgentLlmRequestAttempt>, AgentError> {
+        match &self.replies {
+            Some(replies) => attempt.map(|attempt| {
+                empty_reply::observe_attempt(
+                    attempt,
+                    self.inner.provider(),
+                    self.inner.model(),
+                    Arc::clone(replies),
+                )
+            }),
+            None => attempt,
         }
     }
 
@@ -622,14 +668,14 @@ impl AgentLlmClient for SchemaCompat {
         self.allowed()?;
         let tools = self.tools(&tools);
         let messages = wire_messages(self.inner.provider(), messages);
-        Arc::clone(&self.inner).prepare_request_attempt_authorized(
+        self.observed(Arc::clone(&self.inner).prepare_request_attempt_authorized(
             messages,
             tools,
             max_tokens,
             temperature,
             provider_params,
             authorization,
-        )
+        ))
     }
 
     fn prepare_request_attempt(
@@ -643,13 +689,13 @@ impl AgentLlmClient for SchemaCompat {
         self.allowed()?;
         let tools = self.tools(&tools);
         let messages = wire_messages(self.inner.provider(), messages);
-        Arc::clone(&self.inner).prepare_request_attempt(
+        self.observed(Arc::clone(&self.inner).prepare_request_attempt(
             messages,
             tools,
             max_tokens,
             temperature,
             provider_params,
-        )
+        ))
     }
 
     fn request_attempt_authority(&self) -> RequestAttemptAuthority {
@@ -668,9 +714,12 @@ impl AgentLlmClient for SchemaCompat {
         let tools = self.tools(tools);
         let sent = as_sent(self.inner.provider(), messages);
         let messages = sent.as_deref().unwrap_or(messages);
-        self.inner
+        let result = self
+            .inner
             .stream_response(messages, &tools, max_tokens, temperature, provider_params)
-            .await
+            .await;
+        self.returned(&result);
+        result
     }
 
     async fn stream_response_authorized(
@@ -722,6 +771,7 @@ impl AgentLlmClient for SchemaCompat {
                 authorized,
             );
         }
+        self.returned(&result);
         result
     }
 
@@ -778,6 +828,7 @@ impl AgentLlmClient for SchemaCompat {
             cache: Arc::clone(&self.cache),
             endpoints: self.endpoints.clone(),
             summaries: self.summaries.clone(),
+            replies: self.replies.clone(),
         }))
     }
 
@@ -1273,9 +1324,11 @@ mod tests {
                 provider,
                 sent: std::sync::atomic::AtomicUsize::new(0),
             });
-            let client = (decorator(Arc::clone(&endpoints), SummaryCalls::new()))(
-                Arc::clone(&inner) as Arc<dyn AgentLlmClient>,
-            );
+            let client = (decorator(
+                Arc::clone(&endpoints),
+                SummaryCalls::new(),
+                EmptyReplies::new(),
+            ))(Arc::clone(&inner) as Arc<dyn AgentLlmClient>);
             (inner, client)
         };
         let messages = [Message::User(meerkat_core::UserMessage::text("hi"))];

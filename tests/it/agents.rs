@@ -679,7 +679,9 @@ async fn an_empty_answer_to_a_peer_s_message_is_one_quiet_line() {
         format!("{:?}", llm.requests().last().unwrap()).contains("what now?"),
         "the next request carries the message"
     );
-    // The user's own message answered with nothing: one plain error.
+    // The user's own message answered with nothing: one plain error that
+    // says what the last reply held (the daemon's push, by its turn's
+    // id; the scripted model's `""` is one blank text block).
     let mark = b.seen.len();
     b.send(Effect::StartTurn("and then?".into()));
     assert!(b.turn_finished().await.is_err());
@@ -687,7 +689,7 @@ async fn an_empty_answer_to_a_peer_s_message_is_one_quiet_line() {
         drawn_notices(Some("and then?"), &b.seen[mark..]),
         [(
             NoticeLevel::Error,
-            "the model returned an empty answer 4 times: send the message again, or switch the model (/model)"
+            "the model returned an empty answer 4 times (last reply: 1 blank text block, no visible output; stop: end_turn; 5 output tokens): send the message again, or switch the model (/model)"
                 .to_string()
         )]
     );

@@ -1753,6 +1753,123 @@ fn an_empty_answer_is_one_line_quiet_when_nobody_here_asked() {
     );
 }
 
+/// The provider turn `n`'s assistant message id.
+fn turn_id(n: u8) -> meerkat_core::AssistantMessageId {
+    serde_json::from_value(serde_json::json!(format!(
+        "0190f000-0000-7000-8000-0000000000{n:02x}"
+    )))
+    .unwrap()
+}
+
+/// The daemon's push of an empty reply on turn `n`: only reasoning.
+fn empty_reply(n: u8) -> Msg {
+    Msg::EmptyReply(crate::daemon::protocol::EmptyReplyNote {
+        assistant_message_id: turn_id(n),
+        reply: crate::daemon::protocol::EmptyReply {
+            provider: "openai".into(),
+            model: "a-model".into(),
+            stop: meerkat_core::StopReason::EndTurn,
+            blocks: 1,
+            blank_text: 0,
+            empty_reasoning: 1,
+            server_tool: 0,
+            output_tokens: 1_250,
+            reasoning_tokens: Some(1_203),
+            provider_reason: None,
+        },
+    })
+}
+
+/// The empty answer's failure as the engine reports it after retries.
+fn empty_exhausted() -> Msg {
+    run_failed(meerkat_core::AgentErrorReport {
+        class: meerkat_core::AgentErrorClass::Llm,
+        reason: Some(meerkat_core::event::AgentErrorReason::TurnTerminalCause {
+            outcome: meerkat_core::TurnTerminalOutcome::Failed,
+            cause_kind: meerkat_core::TurnTerminalCauseKind::RetryExhausted,
+        }),
+        message: "Terminal failure: Failed (RetryExhausted): retry exhausted: LLM error (openai): LLM completed without user-visible text, images, or tool calls".into(),
+    })
+}
+
+/// The user's run on turn `turn`: its start, its empty replies pushed
+/// for `pushed` (each before the event that follows it, as the daemon
+/// sends them) and its three retries, then its failure; the notices.
+fn empty_run(turn: u8, pushed: u8) -> Vec<(NoticeLevel, String)> {
+    let mut app = App::new(StatusInfo::default());
+    submit(&mut app, "hello");
+    app.update(agent(AgentEvent::TurnStarted {
+        turn_number: 0,
+        assistant_message_id: Some(turn_id(turn)),
+    }));
+    for n in 1..=3 {
+        app.update(empty_reply(pushed));
+        let Msg::Agent(mut env) = empty_retry(n) else {
+            panic!("not an event");
+        };
+        if let AgentEvent::Retrying {
+            assistant_message_id,
+            ..
+        } = &mut env.payload
+        {
+            *assistant_message_id = Some(turn_id(turn));
+        }
+        app.update(Msg::Agent(env));
+    }
+    app.update(empty_reply(pushed));
+    app.update(empty_exhausted());
+    notices(&app)
+}
+
+/// A user's run that failed on empty answers says what the last reply of
+/// its own turn held: the daemon's push and the run's events name the
+/// same assistant message id.
+#[test]
+fn the_empty_answer_says_what_the_run_s_last_reply_held() {
+    assert_eq!(
+        empty_run(7, 7),
+        [(
+            NoticeLevel::Error,
+            "the model returned an empty answer 4 times (last reply: only reasoning, no visible output; stop: end_turn; 1,250 output tokens, 1,203 of them reasoning): send the message again, or switch the model (/model)"
+                .to_string()
+        )]
+    );
+}
+
+/// Replies of another turn (another agent's, a helper's) are never taken
+/// for the run's: the line says nothing of a reply then.
+#[test]
+fn another_turn_s_empty_reply_is_not_the_run_s() {
+    assert_eq!(
+        empty_run(7, 8),
+        [(
+            NoticeLevel::Error,
+            "the model returned an empty answer 4 times: send the message again, or switch the model (/model)"
+                .to_string()
+        )]
+    );
+    // A run nobody here typed keeps its quiet line, the reply known.
+    let mut app = App::new(StatusInfo::default());
+    app.update(Msg::Peer {
+        from: "main-ab12".into(),
+        text: "Thanks.".into(),
+    });
+    app.update(Msg::RemoteTurn { prompt: None });
+    app.update(agent(AgentEvent::TurnStarted {
+        turn_number: 0,
+        assistant_message_id: Some(turn_id(7)),
+    }));
+    app.update(empty_reply(7));
+    app.update(empty_exhausted());
+    assert_eq!(
+        notices(&app),
+        [(
+            NoticeLevel::Info,
+            "the agent had nothing to add to main-ab12's message".to_string()
+        )]
+    );
+}
+
 /// Any other failure is said once: the run's `error: …`, not again as
 /// the turn's `turn failed: …`; a turn that fails with no run failure
 /// still says it.

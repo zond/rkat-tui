@@ -531,6 +531,8 @@ impl Runner {
             }
             // Another agent's `show_file`.
             Push::ShowFile(note) if note.agent != link.connection.agent() => {}
+            // Any agent's: the UI reads only the one its run's turn names.
+            Push::EmptyReply(note) => self.send(Msg::EmptyReply(note)),
             Push::ShowFile(note) => self.send(Msg::ShowFile {
                 id: note.id,
                 display: note.display,

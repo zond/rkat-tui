@@ -224,6 +224,11 @@ fn forwarding_wrappers_override_every_method_of_their_engine_trait() {
             "src/daemon/schema_compat.rs",
             "impl AgentLlmClient for SchemaCompat",
         ),
+        (
+            "pub trait AgentLlmRequestAttempt",
+            "src/daemon/empty_reply.rs",
+            "impl AgentLlmRequestAttempt for Observed",
+        ),
     ] {
         let engine = source_with(&core.join("src"), header)
             .unwrap_or_else(|| panic!("meerkat-core has no `{header}`"));

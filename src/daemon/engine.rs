@@ -306,6 +306,8 @@ pub fn compose(
     // The compaction summary calls the agents' client wrapper measures,
     // which the agents' watchers take from the ledger.
     let summaries = super::compaction_call::SummaryCalls::new();
+    // The empty replies it sees, pushed to the clients once they have a hub.
+    let empty_replies = super::empty_reply::EmptyReplies::new();
     let (runtime, mcp_service, adapters) = session_runtime(RuntimeParts {
         factory,
         effective: &effective,
@@ -316,6 +318,7 @@ pub fn compose(
         llm_override,
         endpoints: allowed,
         summaries: Arc::clone(&summaries),
+        empty_replies: Arc::clone(&empty_replies),
     })?;
 
     let realm_root = scope.realm_root();
@@ -556,6 +559,7 @@ pub fn compose(
     let decisions = Decisions::new(decision_service, principal, Some(Arc::new(router)))
         .map_err(DaemonError::Approval)?;
     let decisions_task = decisions.follow();
+    bind_empty_replies(&empty_replies, &decisions);
     let mcp_auth = Arc::new(super::mcp_auth::McpAuth::new(
         mcp_service,
         &root_plan.mcp_servers,
@@ -795,6 +799,24 @@ struct RuntimeParts<'a> {
     endpoints: Arc<crate::endpoints::EndpointRegistry>,
     /// Where the agents' client wrapper records compaction summary calls.
     summaries: Arc<super::compaction_call::SummaryCalls>,
+    /// What the agents' client wrapper tells of an empty reply.
+    empty_replies: Arc<super::empty_reply::EmptyReplies>,
+}
+
+/// Each agent turn's empty reply goes to every client
+/// ([`super::protocol::EMPTY_REPLY`]), at once: ahead of the engine's
+/// retry or failure event of the same turn, which the engine sends only
+/// after the call returned.
+fn bind_empty_replies(replies: &super::empty_reply::EmptyReplies, decisions: &Arc<Decisions>) {
+    let decisions = Arc::downgrade(decisions);
+    let bound = replies.bind(Box::new(move |note: &super::protocol::EmptyReplyNote| {
+        if let Some(decisions) = decisions.upgrade() {
+            decisions.broadcast(super::protocol::EMPTY_REPLY, note);
+        }
+    }));
+    if !bound {
+        tracing::warn!("the empty replies' outlet was bound already");
+    }
 }
 
 /// The session runtime over the realm, as `rkat-rpc` composes it.
@@ -826,6 +848,7 @@ fn session_runtime(
         llm_override,
         endpoints,
         summaries,
+        empty_replies,
     } = parts;
     persistence.require_hosting_mode(effective.storage.hosting_mode())?;
     let adapters = Arc::new(super::mcp_auth::Adapters::default());
@@ -883,9 +906,12 @@ fn session_runtime(
     // accepts (a Gemini model behind an OpenAI-compatible proxy refuses a
     // property without a `type`), and none goes out on a model its
     // endpoint's `endpoints.<name>.models` does not allow; their
-    // compaction summary calls are measured.
+    // compaction summary calls are measured; an empty reply is told
+    // (`empty_reply`).
     runtime.set_agent_llm_client_decorator(Some(super::schema_compat::decorator(
-        endpoints, summaries,
+        endpoints,
+        summaries,
+        empty_replies,
     )));
     Ok((Arc::new(runtime), mcp_service, adapters))
 }

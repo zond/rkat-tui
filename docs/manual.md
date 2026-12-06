@@ -230,6 +230,22 @@ to the bottom.
 one line per retry, counting attempts with the first call:
 `⟳ attempt 2/4: <why> (<delay>ms)` is the first retry of three.
 
+**An empty answer.** A reply with no visible text, no image and no tool
+call is retried without a line; when every attempt came back so, a run
+you started ends on one error that says what the last reply held, in
+counts and the provider's own names, never its content:
+`the model returned an empty answer 4 times (last reply: only reasoning,
+no visible output; stop: end_turn; 1,250 output tokens, 1,203 of them
+reasoning): send the message again, or switch the model (/model)`. "Only
+reasoning" is a model that thought and never answered; "no content" with
+0 output tokens a reply that held nothing; "blank text block" a text of
+spaces; "provider's reason" a filter's or a block's name the provider
+gave. A run nobody typed (another agent's message, a schedule) says only
+that the agent had nothing to add. Every empty reply, with the provider
+and the model, is also a warning in the daemon's log
+(`logs/rkat-tui-mob.stderr.log` in the workspace's realm, [Where things
+live](#where-things-live)), whichever run it was.
+
 ### Themes
 
 The colours come from one theme. `/theme` lists the themes, the one in

@@ -86,6 +86,47 @@ pub struct ShowFileNote {
     pub line: Option<u32>,
 }
 
+/// The notification that a model call of some agent or helper returned a
+/// reply the engine reads as empty ([`super::empty_reply`]): an
+/// [`EmptyReplyNote`], to every client. Sent before the engine acts on the
+/// reply, so it reaches a client ahead of the run's retry or failure.
+pub const EMPTY_REPLY: &str = "rkat/empty_reply";
+
+/// What [`EMPTY_REPLY`] carries.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EmptyReplyNote {
+    /// The provider turn the reply was for: the id the engine's
+    /// `turn_started` and `retrying` events name.
+    pub assistant_message_id: meerkat_core::AssistantMessageId,
+    pub reply: EmptyReply,
+}
+
+/// What came back in an empty reply: counts and the provider's names
+/// only, never its content.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EmptyReply {
+    pub provider: String,
+    /// The model the provider accounted the call to, else the client's.
+    pub model: String,
+    pub stop: meerkat_core::StopReason,
+    /// Every block that came back.
+    pub blocks: usize,
+    /// Text (or transcript) blocks with no visible character.
+    pub blank_text: usize,
+    /// Reasoning blocks with no text and no provider metadata.
+    pub empty_reasoning: usize,
+    /// Provider-run tool content (a server-side search's results).
+    pub server_tool: usize,
+    pub output_tokens: u64,
+    /// `None`: the provider reports no reasoning count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_tokens: Option<u64>,
+    /// The provider's raw stop reason (a filter's or a block's name),
+    /// when it gave one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_reason: Option<String>,
+}
+
 /// [`method::ShowFileAck`]'s parameters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

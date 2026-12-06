@@ -24,10 +24,25 @@
 //! a retry's schedule carries only `RetryableProviderError` and that
 //! message, and a run failed after its retries reports only the terminal
 //! cause `RetryExhausted`, the retried error in its message.
+//!
+//! What the last empty reply held is told on the error line of a run the
+//! user started (`(last reply: only reasoning, no visible output; stop:
+//! end_turn; …)`): the daemon pushes each empty reply's counts under its
+//! provider turn's assistant message id ([`EmptyReplies`],
+//! `crate::daemon::empty_reply`), and the run's `turn_started` and
+//! `retrying` events name the turn it is on, so the reply is the run's by
+//! that id, never by a guess. Without the id's reply (a client that
+//! attached after it, a reply the daemon could not push) the line says
+//! nothing of it. The quiet line stays as it is.
 
+use std::collections::VecDeque;
+
+use meerkat_core::AssistantMessageId;
 use meerkat_core::error::LlmProviderErrorKind;
 use meerkat_core::event::{AgentErrorReason, AgentErrorReport};
 use meerkat_core::{LlmRetryFailureKind, LlmRetrySchedule, TurnTerminalCauseKind};
+
+use crate::daemon::protocol::{EmptyReply, EmptyReplyNote};
 
 /// The engine's words for an empty answer (`AgentError::llm_empty_response`).
 pub const EMPTY_ANSWER: &str = "completed without user-visible text, images, or tool calls";
@@ -76,6 +91,92 @@ pub(super) struct RunFailures {
     pub(super) empty_retries: u32,
     /// The run's failure was said already: the turn's end says nothing more.
     pub(super) said: bool,
+    /// The provider turn the run is on (its last `turn_started` or
+    /// `retrying`).
+    pub(super) turn: Option<AssistantMessageId>,
+}
+
+/// The empty replies kept at most (the oldest goes first): every agent's
+/// and helper's reach every client, and only the run's own is read.
+const KEPT_REPLIES: usize = 32;
+
+/// The empty replies the daemon pushed lately, by provider turn.
+#[derive(Debug, Clone, Default)]
+pub(super) struct EmptyReplies(VecDeque<EmptyReplyNote>);
+
+impl EmptyReplies {
+    pub(super) fn heard(&mut self, note: EmptyReplyNote) {
+        if self.0.len() >= KEPT_REPLIES {
+            self.0.pop_front();
+        }
+        self.0.push_back(note);
+    }
+
+    /// The last empty reply of the provider turn `turn`.
+    pub(super) fn of(&self, turn: Option<AssistantMessageId>) -> Option<&EmptyReply> {
+        let turn = turn?;
+        self.0
+            .iter()
+            .rev()
+            .find(|note| note.assistant_message_id == turn)
+            .map(|note| &note.reply)
+    }
+}
+
+/// `n` with its thousands grouped: `1,203`.
+fn grouped(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// What an empty reply held, in plain words: its blocks, the stop, the
+/// tokens, the provider's own reason. Counts and names only.
+pub(super) fn described(reply: &EmptyReply) -> String {
+    use crate::text::count;
+    let reasoning = reply.reasoning_tokens.unwrap_or(0);
+    let shape = if reply.blank_text == 0
+        && reply.server_tool == 0
+        && (reply.empty_reasoning > 0 || reasoning > 0)
+    {
+        "only reasoning, no visible output".to_string()
+    } else if reply.blocks == 0 {
+        "no content".to_string()
+    } else {
+        let parts: Vec<String> = [
+            (reply.blank_text, "blank text block"),
+            (reply.empty_reasoning, "empty reasoning block"),
+            (reply.server_tool, "server tool block"),
+        ]
+        .into_iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, what)| count(n, what))
+        .collect();
+        format!("{}, no visible output", parts.join(", "))
+    };
+    let stop = serde_json::to_value(reply.stop)
+        .ok()
+        .and_then(|stop| stop.as_str().map(str::to_string))
+        .unwrap_or_else(|| format!("{:?}", reply.stop));
+    let mut tokens = format!(
+        "{} output token{}",
+        grouped(reply.output_tokens),
+        crate::text::plural(reply.output_tokens)
+    );
+    if reasoning > 0 {
+        tokens.push_str(&format!(", {} of them reasoning", grouped(reasoning)));
+    }
+    let mut text = format!("last reply: {shape}; stop: {stop}; {tokens}");
+    if let Some(reason) = &reply.provider_reason {
+        text.push_str(&format!("; provider's reason: {reason}"));
+    }
+    text
 }
 
 impl RunFailures {
@@ -90,8 +191,12 @@ impl RunFailures {
     }
 
     /// The line an empty answer's failure is said in, and whether it is
-    /// an error (a run the user started) or a quiet line.
-    pub(super) fn empty_answer_line(&self) -> (super::NoticeLevel, String) {
+    /// an error (a run the user started) or a quiet line; `last`: what the
+    /// run's last empty reply held, when it is known by its turn.
+    pub(super) fn empty_answer_line(
+        &self,
+        last: Option<&EmptyReply>,
+    ) -> (super::NoticeLevel, String) {
         match &self.origin {
             Some(origin) => (
                 super::NoticeLevel::Info,
@@ -104,10 +209,12 @@ impl RunFailures {
                 } else {
                     format!("an empty answer {calls} times")
                 };
+                let last = last.map(|reply| format!(" ({})", described(reply)));
                 (
                     super::NoticeLevel::Error,
                     format!(
-                        "the model returned {times}: send the message again, or switch the model (/model)"
+                        "the model returned {times}{}: send the message again, or switch the model (/model)",
+                        last.unwrap_or_default()
                     ),
                 )
             }
@@ -172,7 +279,7 @@ mod tests {
     fn the_empty_answer_is_said_by_who_started_the_run() {
         let mut user = RunFailures::start(None, false);
         user.empty_retries = 3;
-        let (level, text) = user.empty_answer_line();
+        let (level, text) = user.empty_answer_line(None);
         assert_eq!(level, super::super::NoticeLevel::Error);
         assert_eq!(
             text,
@@ -180,11 +287,94 @@ mod tests {
         );
         let peer = RunFailures::start(Some(" to main-ab12's message".into()), true);
         assert_eq!(
-            peer.empty_answer_line(),
+            peer.empty_answer_line(Some(&thinking())),
             (
                 super::super::NoticeLevel::Info,
                 "the agent had nothing to add to main-ab12's message".into()
             )
         );
+    }
+
+    fn thinking() -> EmptyReply {
+        EmptyReply {
+            provider: "openai".into(),
+            model: "a-model".into(),
+            stop: meerkat_core::StopReason::EndTurn,
+            blocks: 1,
+            blank_text: 0,
+            empty_reasoning: 1,
+            server_tool: 0,
+            output_tokens: 1_250,
+            reasoning_tokens: Some(1_203),
+            provider_reason: None,
+        }
+    }
+
+    fn turn(n: u8) -> AssistantMessageId {
+        serde_json::from_value(serde_json::json!(format!(
+            "0190f000-0000-7000-8000-0000000000{n:02x}"
+        )))
+        .unwrap()
+    }
+
+    /// A user's run says what its last empty reply held, in counts and
+    /// names; each shape in its own words.
+    #[test]
+    fn the_last_empty_reply_is_said_in_plain_words() {
+        let mut user = RunFailures::start(None, false);
+        user.empty_retries = 3;
+        assert_eq!(
+            user.empty_answer_line(Some(&thinking())).1,
+            "the model returned an empty answer 4 times (last reply: only reasoning, no visible output; stop: end_turn; 1,250 output tokens, 1,203 of them reasoning): send the message again, or switch the model (/model)"
+        );
+        let nothing = EmptyReply {
+            blocks: 0,
+            empty_reasoning: 0,
+            output_tokens: 0,
+            reasoning_tokens: None,
+            ..thinking()
+        };
+        assert_eq!(
+            described(&nothing),
+            "last reply: no content; stop: end_turn; 0 output tokens"
+        );
+        let blank = EmptyReply {
+            blocks: 3,
+            blank_text: 1,
+            empty_reasoning: 0,
+            server_tool: 2,
+            output_tokens: 1,
+            reasoning_tokens: Some(0),
+            stop: meerkat_core::StopReason::MaxTokens,
+            provider_reason: Some("SAFETY".into()),
+            ..thinking()
+        };
+        assert_eq!(
+            described(&blank),
+            "last reply: 1 blank text block, 2 server tool blocks, no visible output; stop: max_tokens; 1 output token; provider's reason: SAFETY"
+        );
+        assert_eq!(grouped(1_234_567), "1,234,567");
+        assert_eq!(grouped(999), "999");
+    }
+
+    /// The reply is the run's only by its turn's id: another turn's, or
+    /// none, says nothing.
+    #[test]
+    fn an_empty_reply_is_the_run_s_only_by_its_turn() {
+        let mut replies = EmptyReplies::default();
+        replies.heard(EmptyReplyNote {
+            assistant_message_id: turn(1),
+            reply: thinking(),
+        });
+        assert_eq!(replies.of(Some(turn(1))), Some(&thinking()));
+        assert_eq!(replies.of(Some(turn(2))), None);
+        assert_eq!(replies.of(None), None);
+        for n in 2..=(u8::try_from(KEPT_REPLIES).unwrap() + 1) {
+            replies.heard(EmptyReplyNote {
+                assistant_message_id: turn(n),
+                reply: thinking(),
+            });
+        }
+        assert_eq!(replies.of(Some(turn(1))), None, "the oldest went first");
     }
 }
