@@ -398,6 +398,166 @@ async fn a_note_of_ours_never_costs_the_user_s_message_a_request() {
     }
 }
 
+/// The probe the waited note rests on: a message the user types while a
+/// slow tool call runs, and a note of ours steered after it, both ride
+/// the request after the call, the user's words first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_note_steered_after_the_user_s_message_during_a_tool_call_follows_it() {
+    let ws = Workspace::new();
+    let llm = ScriptedLlmClient::new(vec![
+        Step::Tool {
+            id: "sh",
+            name: "shell",
+            args: json!({ "command": "sleep 3; echo SLEPT" }),
+        },
+        Step::Text("done"),
+    ]);
+    let mut rig = Attached::start(&ws.root, &llm).await;
+    let agent = rig.agent().await;
+    let local = rig.daemon.local();
+    rig.send(Effect::StartTurn("go".into()));
+    rig.saw(|msg| {
+        matches!(msg, Msg::Agent(envelope)
+            if matches!(envelope.payload, meerkat_core::AgentEvent::ToolExecutionStarted { .. }))
+    })
+    .await;
+    typed(&mut rig, 1, "USER-WORDS").await;
+    local.steer_for_test(&agent, "OUR-NOTE").await.unwrap();
+    rig.saw(|msg| delivered(msg, 1)).await;
+    let outcome = rig.turn_finished().await;
+    assert_eq!(outcome.expect("turn succeeds").text, "done");
+    assert_eq!(llm.requests().len(), 2, "{:?}", llm.requests());
+    assert_eq!(added(&llm, 1), ["USER-WORDS", "OUR-NOTE"]);
+    assert_eq!(
+        user_texts(&rig.messages().await),
+        vec!["go", "USER-WORDS", "OUR-NOTE"]
+    );
+    drop(local);
+    rig.quit().await;
+}
+
+/// The waited note's wait in these tests (15 s in use).
+const WAITED: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// A shell call `id` that sleeps `secs` seconds.
+fn sleep_call(id: &'static str, secs: f32) -> Step {
+    Step::Tool {
+        id,
+        name: "shell",
+        args: json!({ "command": format!("sleep {secs}; echo SLEPT") }),
+    }
+}
+
+/// A daemon whose waited note goes after [`WAITED`], with `llm`, and a
+/// client.
+async fn waited_rig(ws: &Workspace, llm: &Arc<ScriptedLlmClient>) -> Attached {
+    let setup = rig::Setup {
+        waited_after: Some(WAITED),
+        ..rig::Setup::default()
+    };
+    Attached::start_with(&ws.root, llm, setup).await
+}
+
+/// Whether `msg` is the agent's tool call `id` starting.
+fn tool_started(msg: &Msg, id: &str) -> bool {
+    matches!(msg, Msg::Agent(envelope)
+        if matches!(&envelope.payload, meerkat_core::AgentEvent::ToolExecutionStarted { id: started, .. } if started == id))
+}
+
+/// A message typed during a slow tool call waits past the wait: the note
+/// rides the next request right after the user's words, as its own
+/// message; a second message that waits on the next slow call of the same
+/// run gets no second note; the stored conversation holds the note once,
+/// after the words.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_message_that_waited_on_a_slow_call_gets_the_note_once_after_it() {
+    use rkat_tui::daemon::waited::WAITED_NOTE;
+    let ws = Workspace::new();
+    let llm = ScriptedLlmClient::new(vec![
+        sleep_call("s1", 3.0),
+        sleep_call("s2", 3.0),
+        Step::Text("done"),
+    ]);
+    let mut rig = waited_rig(&ws, &llm).await;
+    rig.send(Effect::StartTurn("go".into()));
+    rig.saw(|msg| tool_started(msg, "s1")).await;
+    typed(&mut rig, 1, "WAITED-ONE").await;
+    rig.saw(|msg| delivered(msg, 1)).await;
+    rig.saw(|msg| tool_started(msg, "s2")).await;
+    typed(&mut rig, 2, "WAITED-TWO").await;
+    rig.saw(|msg| delivered(msg, 2)).await;
+    let outcome = rig.turn_finished().await;
+    assert_eq!(outcome.expect("turn succeeds").text, "done");
+    assert_eq!(llm.requests().len(), 3, "{:?}", llm.requests());
+    assert_eq!(added(&llm, 1), ["WAITED-ONE", WAITED_NOTE]);
+    assert_eq!(added(&llm, 2), ["WAITED-TWO"], "one note a run");
+    assert_eq!(
+        user_texts(&rig.messages().await),
+        ["go", "WAITED-ONE", WAITED_NOTE, "WAITED-TWO"]
+    );
+    rig.quit().await;
+}
+
+/// A message typed during a call that ends before the wait is taken by
+/// the next request alone, and no note follows later.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_message_taken_before_the_wait_gets_no_note() {
+    let ws = Workspace::new();
+    let llm = ScriptedLlmClient::new(vec![
+        sleep_call("s1", 0.3),
+        sleep_call("s2", 2.0),
+        Step::Text("done"),
+    ]);
+    let mut rig = waited_rig(&ws, &llm).await;
+    rig.send(Effect::StartTurn("go".into()));
+    rig.saw(|msg| tool_started(msg, "s1")).await;
+    typed(&mut rig, 1, "QUICK").await;
+    rig.saw(|msg| delivered(msg, 1)).await;
+    let outcome = rig.turn_finished().await;
+    assert_eq!(outcome.expect("turn succeeds").text, "done");
+    assert_eq!(added(&llm, 1), ["QUICK"]);
+    assert!(
+        !reached(&llm, "has waited over"),
+        "a note for a message the request took: {:?}",
+        llm.requests()
+    );
+    assert_eq!(user_texts(&rig.messages().await), ["go", "QUICK"]);
+    rig.quit().await;
+}
+
+/// The user takes back a message the note follows: the note goes with
+/// it, and neither reaches the model.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_recalled_message_takes_its_note_with_it() {
+    let ws = Workspace::new();
+    let llm = ScriptedLlmClient::new(vec![sleep_call("s1", 4.0), Step::Text("done")]);
+    let mut rig = waited_rig(&ws, &llm).await;
+    let agent = rig.agent().await;
+    let local = rig.daemon.local();
+    rig.send(Effect::StartTurn("go".into()));
+    rig.saw(|msg| tool_started(msg, "s1")).await;
+    typed(&mut rig, 1, "TAKEN-BACK").await;
+    common::until(|| local.waited_notes_for_test(&agent) == 1).await;
+    rig.send(Effect::RecallQueued);
+    let recalled = rig.saw(|msg| matches!(msg, Msg::Recalled { .. })).await;
+    let Msg::Recalled { recalled, errors } = recalled else {
+        unreachable!()
+    };
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(recalled, vec![PendingId(1)]);
+    assert_eq!(local.waited_notes_for_test(&agent), 0);
+    let outcome = rig.turn_finished().await;
+    assert_eq!(outcome.expect("turn succeeds").text, "done");
+    assert_eq!(llm.requests().len(), 2, "{:?}", llm.requests());
+    assert!(!reached(&llm, "TAKEN-BACK"));
+    assert!(
+        !reached(&llm, "has waited over"),
+        "the note reached the model without its message"
+    );
+    drop(local);
+    rig.quit().await;
+}
+
 /// A script that holds the agent's first model call (no tool result yet)
 /// at `gate` the first time only, then calls `contacts` twice and
 /// answers "done".

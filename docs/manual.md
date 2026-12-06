@@ -1191,6 +1191,28 @@ stored, and the next `rkat-tui` starts it again (`-c` continues where
 you were). Lower the parallelism of the build (`-j2`,
 `--test-threads`) or raise `limits.memory`.
 
+**When the kernel kills a command for memory**, the agent's shell call
+only ends with `Killed` or exit 137. So the daemon watches the kernel's
+kill counter (every 2 seconds): in its scope, its cgroup's
+`memory.events`; without a scope of ours, the machine's `/proc/vmstat`.
+When the counter rises:
+
+- every agent's transcript gets one warning: in the scope, "a process of
+  the agents was killed at the memory limit (`limits.memory` = 15.6
+  GiB): a command that ended with `Killed` or exit 137 ran out of
+  memory. Raise `limits.memory` in your tui.toml, or have the agent use
+  less parallelism"; without one, that the kernel's out-of-memory killer
+  ended a process on this machine, likely the command that just ended
+  with `Killed` or exit 137 (it may have been any program of yours);
+- every agent and helper with a run open then reads a note at its next
+  model request: the same, and to run the command again with less
+  parallelism (`-j2`, `--test-threads=2`) or one part at a time, or tell
+  you that `limits.memory` needs raising, never just again unchanged. An
+  agent with no run open gets no note. A restored conversation shows the
+  note as one dim line.
+
+Kills within 30 seconds of the one told are told with it. Linux only.
+
 Without a systemd user manager (many containers and outer sandboxes,
 where `$XDG_RUNTIME_DIR/systemd/private` is missing), without cgroup v2
 or without `systemd-run` on `PATH`, the daemon starts without the scope
@@ -1247,6 +1269,17 @@ asked it to run itself, and the files it is changing. One helper per
 independent piece, never one to check its own or another helper's work;
 a helper's answer is a report it checks before acting on a claim that
 matters.
+
+When a message you type to the agent still waits after 15 seconds
+because its own tool calls run, the daemon queues a note right behind
+your message: that it has waited, to answer you now, and to hand the
+rest of long work to a helper. The agent reads both in the same model
+request, your words first. At most one such note per run; none for a
+message the agent took sooner. When you take the message back (↑) or
+Esc returns it, the note goes with it; should the agent take your
+message just before the note was queued, the note is taken back. You
+see nothing of it live; a restored conversation shows it as one dim
+line.
 
 Background shell jobs are not available. To run a long command while it
 keeps working, the agent assigns a helper to run it and report; servers

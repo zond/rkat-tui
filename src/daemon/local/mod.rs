@@ -155,6 +155,9 @@ pub struct LocalParts {
     pub side_clients: crate::daemon::btw::SideClients,
     /// The MCP servers' OAuth logins (`/mcp`).
     pub mcp_auth: Arc<crate::daemon::mcp_auth::McpAuth>,
+    /// How long a typed message waits before the note goes behind it
+    /// ([`crate::daemon::waited::WAITED_AFTER`]; tests set less).
+    pub waited_after: std::time::Duration,
 }
 
 /// The fixed part of [`protocol::method::Report`]'s answer.
@@ -632,7 +635,38 @@ impl Local {
             .and_then(|id| uuid::Uuid::parse_str(id).ok())
             .map(meerkat_core::lifecycle::InputId::from_uuid)
             .ok_or(());
-        self.core.activity.user_answered(key, input);
+        // A message into the open run: the note goes behind it should the
+        // agent's tool calls keep it waiting (`super::waited`).
+        if let Some((agent, input, sent_at)) = self.core.activity.user_answered(key, input) {
+            super::waited::follow(
+                Arc::clone(&self.core),
+                Arc::clone(&self.parts.machine),
+                agent,
+                input,
+                sent_at,
+                self.parts.waited_after,
+            );
+        }
+    }
+
+    /// The waited notes behind `agent`'s messages `inputs` of `session`
+    /// (taken back or returned to the user) go with them
+    /// ([`super::waited`]).
+    async fn recall_waited(
+        &self,
+        agent: &str,
+        session: &meerkat_core::SessionId,
+        inputs: &[meerkat_core::lifecycle::InputId],
+    ) {
+        for note in self.core.activity.take_waited(agent, inputs) {
+            super::waited::recall(
+                &self.parts.machine,
+                session,
+                &note,
+                "the user's message went back",
+            )
+            .await;
+        }
     }
 
     /// Whether `caller` may send the engine request `method` with

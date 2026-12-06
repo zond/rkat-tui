@@ -171,6 +171,13 @@ impl Local {
         self.core.activity.waiting(agent)
     }
 
+    /// Tests: how many waited notes of `agent` follow a message of the
+    /// user's now ([`crate::daemon::waited`]).
+    #[must_use]
+    pub fn waited_notes_for_test(&self, agent: &str) -> usize {
+        self.core.activity.waited_notes(agent)
+    }
+
     /// Tests: how many of `agent`'s messages written into a request whose
     /// round is not committed yet a stop would give back.
     #[must_use]

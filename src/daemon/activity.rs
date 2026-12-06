@@ -95,6 +95,11 @@ struct State {
     /// read open: it starts a run, whose start may not be read yet (open
     /// for the user's next message, [`Activity::user_sent`]).
     starting: bool,
+    /// The run the waited note went into ([`super::waited`]: once a run).
+    waited_run: Option<RunId>,
+    /// Each waited note and the user's message it follows (the user's
+    /// input, the note's): a recall of the message takes the note too.
+    waited_notes: Vec<(InputId, InputId)>,
 }
 
 impl State {
@@ -215,6 +220,17 @@ impl Activity {
         })
     }
 
+    /// Tests: how many waited notes of `agent` follow a message of the
+    /// user's now ([`Self::waited_note`]).
+    #[must_use]
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn waited_notes(&self, agent: &str) -> usize {
+        self.agents
+            .lock()
+            .get(agent)
+            .map_or(0, |state| state.waited_notes.len())
+    }
+
     /// Tests: the inputs of `agent`'s messages of the user's that wait in
     /// the engine for its open run's next request, oldest first.
     #[must_use]
@@ -254,18 +270,77 @@ impl Activity {
     }
 
     /// The engine answered the client's send `key` (`Ok`: the input it
-    /// admitted).
-    pub fn user_answered(&self, key: &str, input: Result<InputId, ()>) {
+    /// admitted). A message of the user's into an open run that still
+    /// waits for a request is answered back: its agent, its input and
+    /// when it was forwarded ([`super::waited`]).
+    pub fn user_answered(
+        &self,
+        key: &str,
+        input: Result<InputId, ()>,
+    ) -> Option<(String, InputId, tokio::time::Instant)> {
         let refused = input.is_err();
         let mut agents = self.agents.lock();
-        for state in agents.values_mut() {
-            if state.typed.answered(key, input.clone()) {
+        for (agent, state) in agents.iter_mut() {
+            if let Some((sent_at, waiting)) = state.typed.answered_at(key, input.clone()) {
                 if refused {
                     state.starting = false;
                 }
-                return;
+                return input
+                    .ok()
+                    .filter(|_| waiting)
+                    .map(|input| (agent.clone(), input, sent_at));
             }
         }
+        None
+    }
+
+    /// Whether `agent`'s message `input` of the user's is followed in its
+    /// open run and not written into a request yet.
+    #[must_use]
+    pub fn still_queued(&self, agent: &str, input: &InputId) -> bool {
+        self.agents
+            .lock()
+            .get(agent)
+            .is_some_and(|state| state.typed.queued(input))
+    }
+
+    /// The open run of `agent` and its conversation, when no waited note
+    /// went into it yet; the run is marked as having one from now on
+    /// ([`super::waited`]: at most one a run).
+    pub fn claim_waited(&self, agent: &str) -> Option<(SessionId, RunId)> {
+        let mut agents = self.agents.lock();
+        let state = agents.get_mut(agent)?;
+        let (session, run) = state.open_run()?;
+        if state.waited_run.as_ref() == Some(&run) {
+            return None;
+        }
+        state.waited_run = Some(run.clone());
+        Some((session, run))
+    }
+
+    /// The waited note `note` follows `agent`'s message `input`.
+    pub fn waited_note(&self, agent: &str, input: InputId, note: InputId) {
+        if let Some(state) = self.agents.lock().get_mut(agent) {
+            state.waited_notes.push((input, note));
+        }
+    }
+
+    /// The waited notes that follow `agent`'s messages `inputs` (taken
+    /// back or returned), no longer followed.
+    pub fn take_waited(&self, agent: &str, inputs: &[InputId]) -> Vec<InputId> {
+        let mut agents = self.agents.lock();
+        let Some(state) = agents.get_mut(agent) else {
+            return Vec::new();
+        };
+        let mut taken = Vec::new();
+        state.waited_notes.retain(|(input, note)| {
+            let goes = inputs.contains(input);
+            if goes {
+                taken.push(note.clone());
+            }
+            !goes
+        });
+        taken
     }
 
     /// `agent`'s run started with `prompt` as its input: the user's
@@ -361,6 +436,7 @@ impl Activity {
             }
             if state.open.is_empty() {
                 state.typed.clear();
+                state.waited_notes.clear();
             }
         }
         self.settle(agent);
@@ -392,6 +468,7 @@ impl Activity {
                 state.open.clear();
                 state.starting = false;
                 state.typed.clear();
+                state.waited_notes.clear();
             }
         }
         self.settle(agent);

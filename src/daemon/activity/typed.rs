@@ -43,6 +43,8 @@ pub struct Typed {
     pub text: String,
     /// Written into a request whose round is not committed yet.
     pub written: bool,
+    /// When the proxy forwarded it ([`crate::daemon::waited`]).
+    pub sent_at: tokio::time::Instant,
 }
 
 /// What a daemon stop takes of one agent's messages
@@ -86,6 +88,7 @@ impl UserSteers {
             input: None,
             text: text.to_string(),
             written: false,
+            sent_at: tokio::time::Instant::now(),
         });
         let over = self.followed.len().saturating_sub(FOLLOWED_KEPT);
         self.followed.drain(..over);
@@ -94,30 +97,46 @@ impl UserSteers {
     /// The engine answered the send `key`: followed by the input it
     /// admitted (written already when the run wrote it first), or, refused,
     /// forgotten. Whether `key` was followed.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn answered(&mut self, key: &str, input: Result<InputId, ()>) -> bool {
-        let Some(at) = self
+        self.answered_at(key, input).is_some()
+    }
+
+    /// [`Self::answered`], answering when the message was forwarded and
+    /// whether it still waits for a request (admitted, not written);
+    /// `None` when `key` was not followed.
+    pub fn answered_at(
+        &mut self,
+        key: &str,
+        input: Result<InputId, ()>,
+    ) -> Option<(tokio::time::Instant, bool)> {
+        let at = self
             .followed
             .iter()
-            .position(|typed| typed.key.as_deref() == Some(key))
-        else {
-            return false;
-        };
-        match input {
+            .position(|typed| typed.key.as_deref() == Some(key))?;
+        let answer = match input {
             Ok(input) => {
                 let typed = &mut self.followed[at];
                 typed.key = None;
                 typed.written = self.seen.contains(&input);
                 self.seen.retain(|seen| *seen != input);
                 typed.input = Some(input);
+                (typed.sent_at, !typed.written)
             }
-            Err(()) => {
-                self.followed.remove(at);
-            }
-        }
+            Err(()) => (self.followed.remove(at).sent_at, false),
+        };
         if !self.answering() {
             self.seen.clear();
         }
-        true
+        Some(answer)
+    }
+
+    /// Whether `input` is followed and not written into a request yet.
+    #[must_use]
+    pub fn queued(&self, input: &InputId) -> bool {
+        self.followed
+            .iter()
+            .any(|typed| typed.input.as_ref() == Some(input) && !typed.written)
     }
 
     /// Whether a send is still unanswered.

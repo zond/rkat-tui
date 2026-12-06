@@ -217,7 +217,7 @@ pub fn not_in_effect_notice(unit: &str, missing: &[String]) -> String {
 }
 
 /// The directory of this process's own cgroup (`None`: not cgroup v2).
-fn own_cgroup_dir() -> Option<PathBuf> {
+pub(crate) fn own_cgroup_dir() -> Option<PathBuf> {
     let path = own_cgroup(&std::fs::read_to_string("/proc/self/cgroup").ok()?)?;
     Some(Path::new("/sys/fs/cgroup").join(path.trim_start_matches('/')))
 }

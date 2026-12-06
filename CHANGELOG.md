@@ -20,6 +20,18 @@
   the scope and one warning says why; a limit asked for that the scope
   does not hold (no `cpu` controller delegated, say) is a start-up
   warning. Linux only.
+- A command the kernel kills for memory is no longer a bare exit 137.
+  The daemon watches the kill counter (its scope's `memory.events`, else
+  the machine's `/proc/vmstat`): each kill is one warning in every
+  agent's transcript, naming `limits.memory` in the scope, and every
+  agent or helper with a run open reads a note at its next step to run
+  the command with less parallelism or say that the limit needs
+  raising, not to run it again unchanged. Kills within 30 seconds are
+  one warning. Linux only.
+- A message you type while the agent's tool calls keep it waiting gets a
+  note behind it after 15 seconds, in the same model request after your
+  words: answer you now, and hand the rest of long work to an `assign`
+  helper. Once per run; taking the message back takes the note too.
 
 ### Changed
 

@@ -660,6 +660,12 @@ pub struct Setup {
     /// The credential store's directory (the MCP logins), a test's own;
     /// none by default.
     pub credential_root: Option<PathBuf>,
+    /// The kernel's memory kills the daemon watches: a counter of the
+    /// test's own and how often it is read (default none).
+    pub oom_watch: Option<(rkat_tui::daemon::oom::Counter, Duration)>,
+    /// How long a typed message waits before the waited note (default
+    /// [`rkat_tui::daemon::waited::WAITED_AFTER`]).
+    pub waited_after: Option<Duration>,
 }
 
 impl Setup {
@@ -683,6 +689,14 @@ impl Setup {
             options.with_profiles_unfollowed()
         } else {
             options
+        };
+        let options = match &self.oom_watch {
+            Some((counter, every)) => options.with_oom_watch(counter.clone(), *every),
+            None => options,
+        };
+        let options = match self.waited_after {
+            Some(after) => options.with_waited_after(after),
+            None => options,
         };
         options
             .with_bootstrap(BootstrapOptions {

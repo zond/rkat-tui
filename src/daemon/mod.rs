@@ -56,6 +56,7 @@ pub mod links;
 pub mod local;
 pub mod mcp_auth;
 pub mod mob;
+pub mod oom;
 pub mod policy;
 pub mod prepare;
 pub mod preview;
@@ -69,6 +70,7 @@ pub mod settings_watch;
 pub mod storage;
 pub mod tasks;
 pub mod usage;
+pub mod waited;
 pub mod watches;
 pub mod wires;
 
@@ -285,6 +287,9 @@ pub struct DaemonOptions {
     pub(crate) policy: engine::PolicyOptions,
     /// The build the daemon names (`None`: [`crate::BUILD`]).
     pub(crate) build: Option<String>,
+    /// The kernel's memory kills it watches ([`oom`]; `None`: none, as in
+    /// a daemon started in-process).
+    pub(crate) oom: Option<oom::Watch>,
     /// Tests: the faults and holds of the start ([`testing::TestOptions`]).
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) test: testing::TestOptions,
@@ -302,6 +307,7 @@ impl Default for DaemonOptions {
             bootstrap: BootstrapOptions::default(),
             policy: engine::PolicyOptions::default(),
             build: None,
+            oom: None,
             state_home: None,
             #[cfg(any(test, feature = "test-support"))]
             test: testing::TestOptions::default(),
@@ -358,6 +364,22 @@ impl DaemonOptions {
     #[must_use]
     pub fn with_profiles_unfollowed(mut self) -> Self {
         self.test.profiles_unfollowed = true;
+        self
+    }
+
+    /// Watch `counter` for the kernel's memory kills, read every `every`
+    /// (a file the test writes, in place of the kernel's).
+    #[must_use]
+    pub fn with_oom_watch(mut self, counter: oom::Counter, every: std::time::Duration) -> Self {
+        self.oom = Some(oom::Watch { counter, every });
+        self
+    }
+
+    /// Send the waited note after `after` in place of
+    /// [`waited::WAITED_AFTER`].
+    #[must_use]
+    pub fn with_waited_after(mut self, after: std::time::Duration) -> Self {
+        self.test.waited_after = Some(after);
         self
     }
 
@@ -695,6 +717,10 @@ impl Daemon {
                 startup_notices: composed.startup_notices,
                 side_clients: composed.side_clients,
                 mcp_auth: Arc::clone(&composed.mcp_auth),
+                #[cfg(any(test, feature = "test-support"))]
+                waited_after: options.test.waited_after.unwrap_or(waited::WAITED_AFTER),
+                #[cfg(not(any(test, feature = "test-support")))]
+                waited_after: waited::WAITED_AFTER,
                 report: local::ReportParts {
                     realm: composed.scope.realm_root(),
                     realm_id: composed.scope.realm_id.clone(),
@@ -757,6 +783,11 @@ impl Daemon {
                 core.settings.watched(),
             ))
             .chain(composed.tasks)
+            .chain(
+                options
+                    .oom
+                    .map(|watch| oom::watch(Arc::downgrade(&agents_for_space), watch)),
+            )
             .chain(later_listing)
             .chain(record_use)
             .collect(),
@@ -920,6 +951,9 @@ pub mod testing {
         pub(crate) profiles_unfollowed: bool,
         /// How other machines are reached, in place of `ssh`.
         pub(crate) transport: Option<Arc<dyn crate::daemon::remote_wire::Transport>>,
+        /// How long a typed message waits before the waited note
+        /// ([`crate::daemon::waited::WAITED_AFTER`] when `None`).
+        pub(crate) waited_after: Option<std::time::Duration>,
     }
 
     /// What tests reach of a started daemon ([`super::Daemon::seams`]).
@@ -1577,6 +1611,10 @@ pub async fn run(cli: DaemonCli) -> Result<(), DaemonError> {
             listen: cli.listen,
             endpoint_file: cli.endpoint_file.clone(),
             start_token: std::env::var(lifecycle::START_TOKEN_ENV).ok(),
+            oom: oom::Counter::at_start().map(|counter| oom::Watch {
+                counter,
+                every: oom::EVERY,
+            }),
             ..DaemonOptions::default()
         },
     )

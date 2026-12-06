@@ -1073,6 +1073,12 @@ impl Transcript {
         if composed_input(&text).is_some() {
             return;
         }
+        // The user's words and the waited note behind them, started as
+        // one run: the words, and nothing for the note.
+        if let Some(words) = crate::daemon::composed::before_waited(&text) {
+            let words = words.to_string();
+            return self.remote_input(words);
+        }
         if let Some(note) = self.folded_note(&text, true) {
             self.push(note);
             self.announce(text, Heard::Input);

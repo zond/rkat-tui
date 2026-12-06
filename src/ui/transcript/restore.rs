@@ -94,6 +94,15 @@ fn restored_user(text: String) -> Vec<Block> {
             text: line.to_string(),
         }];
     }
+    // The user's words and the waited note behind them, one run's input.
+    if let Some(words) = crate::daemon::composed::before_waited(&text) {
+        let mut blocks = restored_user(words.to_string());
+        blocks.push(Block::Notice {
+            level: super::NoticeLevel::Info,
+            text: crate::daemon::waited::WAITED_LABEL.to_string(),
+        });
+        return blocks;
+    }
     if let Some((held, words)) = super::split_held(&text) {
         let note = (!held.is_empty())
             .then(|| {
@@ -680,6 +689,16 @@ mod tests {
             "The user approved your blocked call `shell git push` by allowing it once.".to_string(),
             "files changed: src/a.rs, src/b.rs".to_string(),
             crate::daemon::agents::READ_ONLY_COMMS_NOTE.to_string(),
+            crate::daemon::waited::WAITED_NOTE.to_string(),
+            crate::daemon::oom::Counter::Machine {
+                vmstat: "/proc/vmstat".into(),
+            }
+            .note(),
+            crate::daemon::oom::Counter::Cgroup {
+                events: "/c/memory.events".into(),
+                limit: 2 << 30,
+            }
+            .note(),
         ];
         let mut messages = vec![Message::User(UserMessage::text("MY-ASK"))];
         messages.extend(
@@ -707,6 +726,32 @@ mod tests {
                 "{block:?}"
             );
         }
+    }
+
+    /// The user's words and the waited note behind them, stored as one
+    /// run's input: the words as the user's, the note as its dim line.
+    #[test]
+    fn the_user_s_words_and_the_waited_note_restore_apart() {
+        use crate::daemon::waited::{WAITED_LABEL, WAITED_NOTE};
+        let joined = format!("MY-WORDS\n\n{WAITED_NOTE}");
+        let blocks = blocks_from_messages(&[Message::User(UserMessage::text(joined.clone()))]);
+        assert_eq!(
+            blocks,
+            vec![
+                Block::User {
+                    text: "MY-WORDS".into()
+                },
+                Block::Notice {
+                    level: super::super::NoticeLevel::Info,
+                    text: WAITED_LABEL.into()
+                }
+            ]
+        );
+        assert_eq!(
+            crate::acp::replay::typed_words(&joined).as_deref(),
+            Some("MY-WORDS")
+        );
+        assert_eq!(crate::acp::replay::typed_words(WAITED_NOTE), None);
     }
 
     #[test]

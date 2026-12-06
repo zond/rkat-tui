@@ -53,6 +53,7 @@ pub fn typed_words(text: &str) -> Option<String> {
     {
         return None;
     }
+    let text = crate::daemon::composed::before_waited(text).unwrap_or(text);
     let words = crate::daemon::composed::split_held(text).map_or(text, |(_, words)| words);
     // The attachments go after the message (a skill call's too).
     let words = crate::mentions::split_attachments(words).0.trim_end();

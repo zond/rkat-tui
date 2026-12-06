@@ -980,6 +980,24 @@ impl HelperRegistry {
         self.activity.lock().get(key).copied()
     }
 
+    /// The live helpers a run of which is open now, as their followers saw
+    /// their runs.
+    #[must_use]
+    pub fn running(&self) -> Vec<HelperKey> {
+        let running: Vec<HelperKey> = self
+            .activity
+            .lock()
+            .iter()
+            .filter(|(_, (running, _))| *running)
+            .map(|(key, _)| key.clone())
+            .collect();
+        let live = self.live.lock();
+        running
+            .into_iter()
+            .filter(|key| live.contains_key(key))
+            .collect()
+    }
+
     /// How many helpers of the parent at `parent_path` in `owner`'s tree
     /// retired since the daemon started.
     #[must_use]

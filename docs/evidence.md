@@ -6451,6 +6451,66 @@ and on the rig `assign::the_agent_s_request_carries_the_hand_off_rules`
 (the system prompt and `assign`'s definition in the scripted model's
 request). Not run against the old text: they pin the new wording.
 
+## The waited note, memory kills told, and git in the sandbox (owner, 2026-12-06)
+
+**The waited note (built).** The probe first, on the rig with the
+scripted model: a message typed while a slow `shell` call runs and a
+daemon steer admitted right after it both ride the request after the
+call, each its own user message, in admission order, and are stored so
+(`typed_steers::a_note_steered_after_the_user_s_message_during_a_tool_call_follows_it`,
+passing on 0.9.19; the request-in-flight case was pinned already by
+`a_note_of_ours_never_costs_the_user_s_message_a_request`). So the note
+(`daemon::waited`) is a steer queued behind the user's: the daemon
+follows each typed steer into an open run (`activity::typed`, now with
+its forward time); `WAITED_AFTER` (15 s) later, still unwritten by the
+daemon's record and `Accepted`/`Queued` by the runtime's
+(`input_state`), and no note in this run yet (`Activity::claim_waited`),
+it steers the note and asks the runtime again once the note is
+admitted: a message no longer queued then means a boundary took it
+before the note, so the note is recalled (`recall_queued_input`; one
+taken in the same boundary answers "not queued" and stays). Left open:
+a boundary that falls between that second look and the recall takes
+the note alone (a window of one runtime call). A user's recall
+(`rkat/recall`) or an interrupt's return of the message recalls its note
+(`Activity::take_waited`). The note reads back through
+`composed_input` as a dim line; a run that started with the words and
+the note joined (both waiting when a run ended) shows the words and,
+restored, the line (`composed::before_waited`). Tests, each watched
+failing with the follow switched off first except the negative one:
+`typed_steers::a_message_that_waited_on_a_slow_call_gets_the_note_once_after_it`,
+`a_message_taken_before_the_wait_gets_no_note`,
+`a_recalled_message_takes_its_note_with_it`;
+`ui::transcript::restore::tests::the_user_s_words_and_the_waited_note_restore_apart`.
+
+**Memory kills (built).** The engine lets a host neither wrap nor
+append to the shell's result (lukacf/meerkat#3108), so the daemon
+(`daemon::oom`) polls the kill counter every 2 s: `oom_kill` plus
+`oom_group_kill` of its own cgroup's `memory.events` when it runs in
+our scope with a numeric `memory.max`, else `oom_kill` of `/proc/vmstat`.
+A rise, at most once in 30 s, is one warning to every agent's clients
+(`Decisions::notice_every_agent`, the low-space warning's path) and one
+steer to every agent (`Activity::running`) and helper
+(`HelperRegistry::running`) with a run open. Left open: a run that ends
+between that look and the steer starts a run with the note. Only the
+binary's start watches (`DaemonOptions::with_oom_watch` for tests).
+Tests: `daemon::oom::tests::*` (parsers, the window, the words) and
+`limits::a_memory_kill_is_told_to_the_clients_and_to_a_working_agent`
+(a counter file the test writes; watched failing with the watch off).
+
+**Git in the confined shell (verified, not fixed yet: the owner decides
+its shape).** The study was right. On the rig, `--confinement=workspace`,
+a shell call `git init -q` in a scratch directory of the workspace, then
+`git -c commit.gpgsign=false commit --allow-empty -q -m probe`, exited
+128 with "Author identity unknown / *** Please tell me who you are. /
+… / fatal: unable to auto-detect email address (got
+'unknown@legion.(none)')" on stderr (git's own guess found no user
+name and a host name without a domain; it also warned "templates not
+found in /usr/share/git-core/templates"). The home directory is not mounted, only
+`/etc/gitconfig` of git's files is granted and names no user here, and
+no `GIT_*` variable passes the curated environment. A repository whose
+own config sets `user.name`/`user.email` is unaffected. The probe test
+was not kept.
+
 ## The model list read after a start moves the window's figures (owner, 2026-12-06)
 
 What of ours was taken of the start-up model's window at start: the

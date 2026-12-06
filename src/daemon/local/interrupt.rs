@@ -161,6 +161,7 @@ impl Local {
             );
         }
         self.core.activity.user_settled(&agent, &settled);
+        self.recall_waited(&agent, &session, &answer.returned).await;
         self.core.activity.changed(&agent, false);
         #[cfg(any(test, feature = "test-support"))]
         self.probe.interrupted(&answer);

@@ -58,6 +58,7 @@ impl Local {
             }
         }
         self.core.activity.user_settled(&agent, &withdrawn);
+        self.recall_waited(&agent, &session, &withdrawn).await;
         if !answer.recalled.is_empty() {
             tracing::info!(recalled = answer.recalled.len(), %session, "rkat/recall");
         }

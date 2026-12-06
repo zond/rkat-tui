@@ -119,6 +119,91 @@ async fn a_command_the_agent_runs_inherits_the_daemons_score() {
     rig.quit().await;
 }
 
+/// The daemon watches the kernel's kill counter (here a file the test
+/// writes in place of its cgroup's `memory.events`): when it rises, every
+/// agent's client is told once, at warning level, with the limit; two
+/// kills a moment apart are one notice. The agent with a run open reads
+/// the note at its next request, after the slow call; the idle agent gets
+/// none (no run of it starts, its conversation holds no note).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_memory_kill_is_told_to_the_clients_and_to_a_working_agent() {
+    use rkat_tui::daemon::oom::{Counter, LIMIT_NOTE_OPENING};
+    use rkat_tui::daemon::protocol::AgentChoice;
+    let ws = Workspace::new();
+    let counter_dir = tempfile::tempdir().unwrap();
+    let events = counter_dir.path().join("memory.events");
+    let write_kills = |kills: u32| {
+        std::fs::write(
+            &events,
+            format!("low 0\nhigh 0\nmax 4\noom {kills}\noom_kill {kills}\n"),
+        )
+        .unwrap();
+    };
+    write_kills(0);
+    let llm = ScriptedLlmClient::new(vec![
+        Step::Tool {
+            id: "sh",
+            name: "shell",
+            args: json!({ "command": "sleep 3; echo SLEPT" }),
+        },
+        Step::Text("done"),
+    ]);
+    let setup = Setup {
+        oom_watch: Some((
+            Counter::Cgroup {
+                events: events.clone(),
+                limit: 2 << 30,
+            },
+            Duration::from_millis(100),
+        )),
+        ..Setup::default()
+    };
+    let args = setup.command_line(&ws.root);
+    let daemon = rig::Running::start_with(&args, setup.options(&ws.root, &llm)).await;
+    let mut working = Client::attach(&ws.root).await;
+    let mut idle = Client::attach_agent(&ws.root, AgentChoice::New).await;
+    let idle_agent = idle.agent().await;
+    working.send(Effect::StartTurn("go".into()));
+    working
+        .saw(|msg| {
+            matches!(msg, Msg::Agent(envelope)
+                if matches!(envelope.payload, meerkat_core::AgentEvent::ToolExecutionStarted { .. }))
+        })
+        .await;
+    write_kills(1);
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    write_kills(2);
+    let notice = |msg: &Msg| {
+        matches!(msg, Msg::Notice { level: NoticeLevel::Warn, text }
+            if text.contains("killed at the memory limit (`limits.memory` = 2 GiB)"))
+    };
+    working.saw(notice).await;
+    idle.saw(notice).await;
+    let outcome = working.turn_finished().await;
+    assert_eq!(outcome.expect("turn succeeds").text, "done");
+    let requests = llm.requests();
+    assert_eq!(requests.len(), 2, "no run of the idle agent: {requests:?}");
+    let added = common::user_texts(&requests[1]);
+    assert!(
+        added
+            .last()
+            .is_some_and(|text| text.starts_with(LIMIT_NOTE_OPENING) && text.contains("2 GiB")),
+        "{added:?}"
+    );
+    daemon.idle(&idle_agent).await;
+    let idle_session = daemon.session_of(&idle_agent).await;
+    assert!(
+        !format!("{:?}", daemon.transcript(&idle_session).await).contains(LIMIT_NOTE_OPENING),
+        "the idle agent got the note"
+    );
+    assert_eq!(working.seen.iter().filter(|msg| notice(msg)).count(), 1);
+    assert_eq!(idle.seen.iter().filter(|msg| notice(msg)).count(), 1);
+    assert_eq!(llm.requests().len(), 2);
+    working.quit().await;
+    idle.quit().await;
+    daemon.stop().await;
+}
+
 /// A host without `systemd-run` (here: a `PATH` without it) cannot give
 /// the scope the settings ask for: the client still starts the daemon,
 /// plainly, says so once in the transcript, and the daemon's log says
