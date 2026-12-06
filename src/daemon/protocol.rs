@@ -2207,7 +2207,8 @@ pub struct WireCard {
 pub struct Via {
     /// The ssh host, as the user gave it.
     pub host: String,
-    /// The remote rkat-tui's program (`None`: `rkat-tui` on its `PATH`).
+    /// The remote `rk`'s program as the user named it (`None`: `rk` on
+    /// its `PATH`, decided at each use, never stored).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub program: Option<String>,
     /// The remote agent's own socket there (the `-L` target).
@@ -2320,7 +2321,7 @@ impl std::fmt::Display for RemoteHalf {
 /// [`method::WireSsh`]'s parameters: the host, the agent there
 /// (`<workspace>/<agent>`, the workspace by name or path, or a workspace
 /// with one agent; `None`: list the agents there), and the remote
-/// rkat-tui's program.
+/// `rk`'s program.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WireSshParams {
@@ -2328,7 +2329,7 @@ pub struct WireSshParams {
     /// The agent there; `None`: only list them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
-    /// The remote rkat-tui (`None`: `rkat-tui` on its `PATH`).
+    /// The remote `rk` (`None`: `rk` on its `PATH`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub program: Option<String>,
 }

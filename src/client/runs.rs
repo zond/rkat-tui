@@ -1,5 +1,5 @@
 //! The runs one turn of a client saw, and when that turn is over: the one
-//! rule the TUI's runner (`runner::turn`) and `rkat-tui --acp`
+//! rule the TUI's runner (`runner::turn`) and `rk --acp`
 //! ([`crate::acp::turn`]) both end a turn by. Pure state, no I/O.
 //!
 //! A turn is over on positive evidence only: the daemon said the agent is

@@ -1,10 +1,8 @@
-//! `rkat-tui` binary entry point.
+//! `rk` binary entry point: the client of rkat-tui's daemon.
 
 use clap::Parser;
-use rkat_tui::{Args, run};
+use rkat_tui::{Args, COMMAND as BINARY_NAME, run};
 use std::process::ExitCode;
-
-const BINARY_NAME: &str = "rkat-tui";
 
 fn main() -> ExitCode {
     // SAFETY: the first statement of main: no other thread exists yet and

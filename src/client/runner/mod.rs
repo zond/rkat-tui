@@ -1625,7 +1625,7 @@ mod tests {
         // without a client (running, unknown and attached ones do not).
         assert_eq!(
             others_notice(&rows, "main-mine", true).unwrap(),
-            "started a new agent (main-mine); 4 others work here, 1 idle without a client: /agents picks one (rkat-tui -c joins the most recently active instead of starting a new one)"
+            "started a new agent (main-mine); 4 others work here, 1 idle without a client: /agents picks one (rk -c joins the most recently active instead of starting a new one)"
         );
         let one = [
             row("main-mine", Some(false), 1),
@@ -1633,7 +1633,7 @@ mod tests {
         ];
         assert_eq!(
             others_notice(&one, "main-mine", true).unwrap(),
-            "started a new agent (main-mine); 1 other works here: /agents picks one (rkat-tui -c joins the most recently active instead of starting a new one)"
+            "started a new agent (main-mine); 1 other works here: /agents picks one (rk -c joins the most recently active instead of starting a new one)"
         );
     }
 

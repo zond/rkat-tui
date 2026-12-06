@@ -26,7 +26,7 @@
   raises its own out-of-memory score at start (`limits.oom_score_adj`,
   default 500) and everything it starts inherits it, so under memory
   pressure the kernel kills an agent's build before your editor or
-  desktop. Where a systemd user manager is reachable, `rkat-tui` starts
+  desktop. Where a systemd user manager is reachable, `rk` starts
   the daemon in a transient user scope (`systemd-run --user --scope`)
   with `limits.memory` (default half the machine's memory, `MemoryHigh`
   at 90% of it, no swap), `limits.cpu_weight` (default 20, normal is
@@ -52,6 +52,35 @@
   helper. Once per run; taking the message back takes the note too.
 
 ### Changed
+
+- **Breaking: the client's command is now `rk`** (shorter to type). The
+  binary `rkat-tui` is gone, with no second name, alias or link: run
+  `rk`, `rk -c`, `rk --resume`, `rk --list`, `rk --acp` and so on. The
+  daemon stays `rkat-tui-mob`, and the crate, the project, its
+  directories (`~/.rkat/tui/`, `~/.local/state/rkat-tui/`), its log
+  files, its environment variables and its stored state keep their
+  names: every workspace, conversation and setting opens as before, and
+  `cargo install rkat-tui --locked` installs `rk` and `rkat-tui-mob`.
+  What you must update:
+  - scripts, aliases and shell habits that run `rkat-tui`;
+  - an editor's agent server (Zed's `agent_servers` entry): its
+    `command` becomes the path of `rk`, still with `"args": ["--acp"]`;
+  - an old `rkat-tui` binary left in `~/.cargo/bin/` or elsewhere on
+    your `PATH`: `cargo install` does not remove it; delete it;
+  - `/wire ssh://…`: the other machine must have this version or later,
+    since the daemon now runs `rk --wire-remote` there; a machine with
+    only an older install (whose command is `rkat-tui`) is refused with
+    words that say so. A wire stored by 0.1.15 needs nothing: it records
+    no command unless you named one, and runs `rk` there from now on.
+    The flag naming the remote program is `--remote-rk <path>` (was
+    `--remote-rkat-tui`); a stored wire made with an explicit path keeps
+    that path, which must then name an `rk`.
+  The version line reads `rk <version>` (`rk --version`, and `/status`'s
+  first line), usage and errors on standard error are prefixed `rk:`,
+  and `cargo run` in a checkout runs `rk`. Nothing in the attach
+  handshake names the client's command: a daemon an older client
+  started is attached to as before, with the usual warning that its
+  build differs.
 
 - The daemon starts faster. A start on a model of an `openai`-dialect
   endpoint (a LiteLLM proxy, say) whose figures the workspace already
@@ -101,7 +130,7 @@
 
 ### Fixed
 
-- `rkat-tui --acp`: after the agent moves to another conversation (a
+- `rk --acp`: after the agent moves to another conversation (a
   TUI's `/new` or `/resume` on it), the editor's context usage shows the
   new conversation's at once (zero for a new one, its stored figure for
   one it had) instead of the old one's until the next model call.

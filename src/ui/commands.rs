@@ -394,7 +394,7 @@ pub struct CommandSpec {
     pub usage: &'static str,
     /// One line on what the command does (the completion menu's).
     pub summary: &'static str,
-    /// Offered to an editor too (`rkat-tui --acp`'s
+    /// Offered to an editor too (`rk --acp`'s
     /// `available_commands_update`), which runs it as a prompt of that
     /// text: only a command that is a daemon operation and makes sense
     /// without the TUI (`crate::acp::commands` handles exactly these).
@@ -554,15 +554,15 @@ pub static COMMANDS: &[CommandSpec] = &[
             ),
             (
                 "/wire ssh://host[/workspace/agent]",
-                "wire to an agent on another machine over ssh (this machine\nholds the link); a host alone lists its agents;\n--remote-rkat-tui <path> names rkat-tui there",
+                "wire to an agent on another machine over ssh (this machine\nholds the link); a host alone lists its agents;\n--remote-rk <path> names the rk there",
             ),
         ],
         parse: |rest| match words(rest).as_slice() {
             [] => Some(Command::Wire(None)),
             [target] => Some(Command::Wire(Some((*target).to_string()))),
-            [target, "--remote-rkat-tui", path] if target.starts_with("ssh://") => Some(
-                Command::Wire(Some(format!("{target} --remote-rkat-tui {path}"))),
-            ),
+            [target, "--remote-rk", path] if target.starts_with("ssh://") => {
+                Some(Command::Wire(Some(format!("{target} --remote-rk {path}"))))
+            }
             _ => None,
         },
     },
@@ -574,7 +574,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         editor: false,
         help: &[(
             "/audit [n]",
-            "the last n (default 20) lines of the daemon's audit log for this\nagent: each gate decision and who made it, and the changes of\nmode, rules and trust (rkat-tui --audit prints the whole file)",
+            "the last n (default 20) lines of the daemon's audit log for this\nagent: each gate decision and who made it, and the changes of\nmode, rules and trust (rk --audit prints the whole file)",
         )],
         parse: |rest| match words(rest).as_slice() {
             [] => Some(Command::Audit(None)),
@@ -635,7 +635,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         editor: false,
         help: &[(
             "/resume [ref]",
-            "resume a session (last, ~N, the short id shown, or an id prefix);\nno ref opens a picker\n(so does rkat-tui --resume without a ref; archived sessions\nare not offered); during a turn: runs when it ends",
+            "resume a session (last, ~N, the short id shown, or an id prefix);\nno ref opens a picker\n(so does rk --resume without a ref; archived sessions\nare not offered); during a turn: runs when it ends",
         )],
         parse: parse_resume,
     },
@@ -683,7 +683,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         editor: false,
         help: &[(
             "/trust",
-            "trust the project's .rkat/mcp.toml and .rkat/config.toml as\nthey are now (with mcp.project_files on, its .mcp.json,\n.cursor/mcp.json and .vscode/mcp.json too); their MCP servers\nand hooks run from the next session; rkat-tui --trust-project\ntrusts them for one run without recording",
+            "trust the project's .rkat/mcp.toml and .rkat/config.toml as\nthey are now (with mcp.project_files on, its .mcp.json,\n.cursor/mcp.json and .vscode/mcp.json too); their MCP servers\nand hooks run from the next session; rk --trust-project\ntrusts them for one run without recording",
         )],
         parse: |rest| arg_free(rest, Command::TrustProject),
     },

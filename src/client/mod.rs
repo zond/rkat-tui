@@ -1,4 +1,4 @@
-//! The client: `rkat-tui` runs the TUI against the workspace's
+//! The client: `rk` runs the TUI against the workspace's
 //! `rkat-tui-mob` daemon, which hosts the agent (the always-daemon plan in
 //! `docs/mob-split.md`).
 //!
@@ -23,7 +23,7 @@
 //!   `/trust` acts on the daemon's trust record (`rkat/trust`); `/compact now` asks the daemon's
 //!   engine (`mob/compact_member`).
 //! - [`runs`]: the runs a turn saw and when it is over, the one rule the
-//!   runner and `rkat-tui --acp` ([`crate::acp::turn`]) end a turn by.
+//!   runner and `rk --acp` ([`crate::acp::turn`]) end a turn by.
 //! - [`helpers`]: the follower view of the agent's helpers, from the
 //!   mobs' own event streams.
 //! - [`sessions`]: `/new`, `/resume` (the daemon's `rkat/new`,
@@ -516,7 +516,7 @@ pub async fn run(
         hangup.abort();
     }
     for line in farewells.lock().drain(..) {
-        eprintln!("rkat-tui: {line}");
+        eprintln!("rk: {line}");
     }
     driven
 }

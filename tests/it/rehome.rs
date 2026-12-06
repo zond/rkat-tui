@@ -1,6 +1,6 @@
 //! Re-homing a workspace's realm from inside the TUI (`/rehome`: push to
 //! another directory, pull a realm that moved here) and from the shell
-//! (`rkat-tui --rehome`), on the rig: real daemons with a scripted LLM,
+//! (`rk --rehome`), on the rig: real daemons with a scripted LLM,
 //! started again by the client's re-root (`rig::reroot`), each workspace's
 //! endpoint file beside it ([`file`]).
 
@@ -360,7 +360,7 @@ async fn a_rehome_into_a_realm_that_holds_a_conversation_is_refused() {
     running.stop().await;
 }
 
-/// The ordinary flow after a move: `rkat-tui` started in the moved
+/// The ordinary flow after a move: `rk` started in the moved
 /// directory makes it an empty realm and offers the old one; `/rehome
 /// <id>` removes the empty realm, restarts the daemon on the adopted one
 /// and the same client continues its latest conversation.
@@ -443,7 +443,7 @@ async fn a_pull_stops_the_idle_daemon_of_the_adopted_realm() {
     daemon.stop().await;
 }
 
-/// `rkat-tui --rehome <old path>` in the moved workspace adopts its state,
+/// `rk --rehome <old path>` in the moved workspace adopts its state,
 /// removing the empty one a start there made: `-c` continues the latest
 /// conversation there, under the realm id it always had.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -732,7 +732,7 @@ async fn a_confirmed_discard_deletes_the_destination_s_state_and_moves_there() {
     daemon.stop().await;
 }
 
-/// `rkat-tui --remove-state`: an unknown reference is refused; with a
+/// `rk --remove-state`: an unknown reference is refused; with a
 /// client attached it refuses; without `--yes` it says what it would
 /// delete and deletes nothing; with `--yes` it stops the idle daemon and
 /// deletes exactly that realm, the others untouched.

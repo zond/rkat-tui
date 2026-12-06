@@ -13,6 +13,10 @@ steps they name are that repository's and do not exist here, and their
 gate commands are given as the plain `cargo` equivalents. Later entries'
 commits and commands are this repository's.
 
+Entries before 2026-12-06 call the client's command `rkat-tui`: it is
+`rk` since then (the crate, the daemon `rkat-tui-mob` and every stored
+name kept theirs; CHANGELOG, Unreleased).
+
 Entries are never deleted. One that later work fixed or replaced keeps its
 text and starts with **Resolved (date, by what, test):** or **Superseded
 (date, by what):**; one removed with its code starts with **Removed
@@ -48,7 +52,7 @@ the `##` section named after it):
   daemon after the senior review"; "The daemon's stop waits for the realm's
   databases to close"; "The daemon's proxy serves an allow-list of engine
   methods"; "The proxy forwards only what it parsed"; "Where a daemon
-  start's time went".
+  start's time went"; "The client's command is `rk`".
 - **Helpers and mobs:** "P5 — Mobs (helpers as mob members)"; "Fork — the
   TUI's `fork` tool"; "Helper depth limit"; "P4: helpers, conversations and
   detach in attach mode"; "A team outlives a SIGKILL of its daemon"; "The
@@ -6620,3 +6624,37 @@ the_shell_gets_git_s_signing_off_and_an_ssh_command_for_the_home_files,
 the_sandbox_line_says_only_what_is_granted}`,
 `approval::classifier::tests::the_containment_line_names_the_ssh_keys_only_when_granted`,
 `corpus::every_case_passes_the_deterministic_tiers_as_labelled`.
+
+## The client's command is `rk` (owner, 2026-12-06)
+
+The owner's decision: the client binary is `rk` (`Cargo.toml`'s `[[bin]]`,
+`default-run`), with no second name; the crate, the daemon
+`rkat-tui-mob`, the directories, the logs, the environment variables,
+the handshake's labels and every stored name stay `rkat-tui`. One
+constant, `rkat_tui::COMMAND`, is the command for clap's name (usage
+and `--version`: `rk <build>`), `main`'s stderr prefix, `/status`'s first
+line and the remote program of `/wire ssh://…`.
+
+**Stored state.** Nothing stored names the client's executable: the
+endpoint file, `workspace.toml` and the daemon's client records do not;
+the daemon finds `rkat-tui-mob` beside `current_exe()` (unchanged). An
+ssh wire's record (`wires.json`, `Via.program`) holds a program only
+when the user named one; absent, `remote_wire::remote_program` decides
+it at each use, so a wire stored by 0.1.15 runs `rk --wire-remote` there
+after the upgrade. A remote with only an older install fails at the
+remote shell (exit 127); `RemoteError::NoRemote` now carries the program
+asked for and says that machine needs this version or later, whose
+command is `rk`. The `/wire` flag naming the remote program is
+`--remote-rk` (the old spelling is refused, no alias).
+
+Tests: `cli::tests::{help_names_the_command_rk,
+nothing_tells_the_user_to_run_the_old_command, version_is_the_build_id}`,
+`client::the_client_s_command_is_rk` (the built binary's help, version,
+usage error and stderr prefix),
+`daemon::remote_wire::tests::{a_remote_without_rk_is_told_to_install_this_version,
+a_remote_with_only_the_old_command_fails_plainly}` (a stand-in ssh that
+runs the remote line in a shell whose `PATH` has only an old
+`rkat-tui`), `daemon::wires::tests::a_stored_ssh_wire_runs_rk_there`,
+`ssh_wires::an_ssh_wire_carries_messages_both_ways_and_survives_drops_and_restarts`
+(every control call and link runs `rk`, the restored link after a
+restart included).

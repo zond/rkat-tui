@@ -225,7 +225,7 @@ pub enum PickAct {
         /// The realm to delete.
         discard: String,
     },
-    /// Delete the state of realm `id` (as `rkat-tui --remove-state <id>
+    /// Delete the state of realm `id` (as `rk --remove-state <id>
     /// --yes`), then the list again.
     RemoveState(String),
 }

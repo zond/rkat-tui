@@ -14,7 +14,7 @@
 //! when the terminal closes would stop it too (bash and zsh hang up only
 //! their own jobs).
 //!
-//! `rkat-tui --acp` without `--detach` starts it here too, as an ordinary
+//! `rk --acp` without `--detach` starts it here too, as an ordinary
 //! child instead ([`Launch::Child`]: no `setsid`, the same process group),
 //! so an editor's process tree shows the agent under it; that client stops
 //! it when the editor's connection ends.
@@ -149,7 +149,7 @@ pub fn decide(liveness: Liveness, mode: AttachMode) -> Decision {
     }
 }
 
-/// The daemon binary: next to the running `rkat-tui` when it is there,
+/// The daemon binary: next to the running `rk` when it is there,
 /// else `rkat-tui-mob` from `PATH`.
 #[must_use]
 pub fn daemon_program() -> PathBuf {
@@ -249,7 +249,7 @@ fn value_name<T: clap::ValueEnum>(value: T) -> Option<OsString> {
         .map(|possible| OsString::from(possible.get_name()))
 }
 
-/// The ids of the `rkat-tui` arguments [`daemon_argv`] does not forward:
+/// The ids of the `rk` arguments [`daemon_argv`] does not forward:
 /// the UI's own (the prompt, resuming, the mouse, the daemon) and the
 /// workspace, which it makes explicit. Every other argument is forwarded;
 /// `tests::every_engine_flag_reaches_the_daemon` fails for one that is not.
@@ -296,7 +296,7 @@ pub enum Launch {
     /// Detached (the TUI's start on demand): a session of its own through
     /// `setsid(1)`, else its own process group; it outlives its starter.
     Detached,
-    /// An ordinary child (`rkat-tui --acp` without `--detach`): the same
+    /// An ordinary child (`rk --acp` without `--detach`): the same
     /// session and process group, so the process tree shows it under the
     /// editor that started this process; the starter stops it at its end.
     Child,
@@ -992,7 +992,7 @@ mod tests {
     }
 
     /// A daemon started as a child stays in this process's session and
-    /// process group (an editor's tree shows it under `rkat-tui --acp`).
+    /// process group (an editor's tree shows it under `rk --acp`).
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_child_daemon_stays_in_the_starters_process_group() {

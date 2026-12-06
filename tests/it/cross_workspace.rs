@@ -1436,7 +1436,7 @@ async fn wire_without_another_daemon_says_what_to_do() {
     c.send(Effect::Wire(Some("beta".into())));
     let (_, text) = notice(&mut c, "nothing was wired").await;
     assert!(
-        text.contains("start rkat-tui in the other workspace first"),
+        text.contains("start rk in the other workspace first"),
         "{text}"
     );
     c.send(Effect::Wire(Some(format!("alpha/{}", a.agent))));

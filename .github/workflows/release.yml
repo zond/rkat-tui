@@ -12,6 +12,7 @@ on:
         required: true
 
 # Prebuilt binaries for `cargo binstall rkat-tui`: one archive per target,
+# named for the crate and holding its binaries `rk` and `rkat-tui-mob`,
 # attached to the tag's GitHub release under the name Cargo.toml's
 # [package.metadata.binstall] gives. The build is the checkout's release
 # build, so it carries the SQLite flags of .cargo/config.toml, which a
@@ -85,9 +86,9 @@ jobs:
         run: |
           name="rkat-tui-${{ matrix.target }}-v$VERSION"
           mkdir "$name"
-          cp "target/${{ matrix.target }}/release/rkat-tui" "target/${{ matrix.target }}/release/rkat-tui-mob" "$name/"
-          strip "$name/rkat-tui" "$name/rkat-tui-mob"
-          "$name/rkat-tui" --version
+          cp "target/${{ matrix.target }}/release/rk" "target/${{ matrix.target }}/release/rkat-tui-mob" "$name/"
+          strip "$name/rk" "$name/rkat-tui-mob"
+          "$name/rk" --version
           "$name/rkat-tui-mob" --version
           cp README.md CHANGELOG.md LICENSE-APACHE LICENSE-MIT "$name/"
           tar czf "$name.tgz" "$name"

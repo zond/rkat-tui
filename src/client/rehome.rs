@@ -1,6 +1,6 @@
 //! Re-homing a workspace's realm: `/rehome` in the TUI (push: this
 //! workspace's realm to another directory; pull: a realm to this workspace)
-//! and `rkat-tui --rehome <id|old path>` from the shell (pull).
+//! and `rk --rehome <id|old path>` from the shell (pull).
 //!
 //! One realm and one daemon per workspace stays the model. A re-home
 //! rewrites one manifest's path ([`realm_home::commit`]); the workspace
@@ -89,7 +89,7 @@ pub enum RehomeError {
     },
     /// `--remove-state` names a realm whose daemon has clients attached.
     #[error(
-        "realm {id} has a daemon (pid {pid}) with {clients} client(s) attached: detach or quit them first (rkat-tui --list shows it), then remove it again; nothing was deleted"
+        "realm {id} has a daemon (pid {pid}) with {clients} client(s) attached: detach or quit them first (rk --list shows it), then remove it again; nothing was deleted"
     )]
     Attached {
         /// The realm.
@@ -639,7 +639,7 @@ pub fn discard_picker(taken: &Home, argument: &str) -> crate::ui::ListPicker {
         )],
     )
     .noted(format!(
-        "to delete it from the shell instead: rkat-tui --remove-state {} --yes",
+        "to delete it from the shell instead: rk --remove-state {} --yes",
         taken.id
     ))
     .keyed(taken.id.clone());
@@ -712,7 +712,7 @@ pub async fn remove_home(
             ""
         };
         return Ok(Removed::Would(format!(
-            "would delete {what}{daemon}; this cannot be undone. To delete it: rkat-tui{config} --remove-state {} --yes",
+            "would delete {what}{daemon}; this cannot be undone. To delete it: rk{config} --remove-state {} --yes",
             home.id
         )));
     }
@@ -737,7 +737,7 @@ pub async fn remove_home(
     Ok(Removed::Deleted(format!("deleted {what}")))
 }
 
-/// `rkat-tui --remove-state <reference> [--yes]`: the realm `reference`
+/// `rk --remove-state <reference> [--yes]`: the realm `reference`
 /// names (its id, its directory, or the workspace path it served, against
 /// the working directory), deleted with `yes` ([`remove_home`]).
 ///
@@ -766,7 +766,7 @@ pub async fn remove_state(
     Ok(remove_home(&root, &home, files, args.yes, args.config_dir.as_deref()).await?)
 }
 
-/// `rkat-tui --rehome <reference>`: pull the realm `reference` names (its
+/// `rk --rehome <reference>`: pull the realm `reference` names (its
 /// id, or the workspace path it served, against the working directory) to
 /// the workspace `args` name, stopping the daemons of both realms when
 /// they are idle. No daemon is started.

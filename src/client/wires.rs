@@ -122,7 +122,7 @@ pub fn candidates(others: &[Other]) -> Vec<Candidate> {
 pub fn resolve<'a>(target: &str, all: &'a [Candidate]) -> Result<&'a Candidate, String> {
     if all.is_empty() {
         return Err(format!(
-            "no other workspace's daemon runs, so nothing is named `{target}`: start rkat-tui in the other workspace first"
+            "no other workspace's daemon runs, so nothing is named `{target}`: start rk in the other workspace first"
         ));
     }
     find_named(target, all, |c| (&c.workspace, &c.agent), Candidate::label)
@@ -183,7 +183,7 @@ fn find_named<'a, T>(
 fn words(side: &str, err: &ClientError) -> String {
     match err {
         ClientError::Rpc { code, .. } if *code == METHOD_NOT_FOUND => format!(
-            "{side} is an older rkat-tui-mob without cross-workspace wires: stop it (/quit there) and start rkat-tui there again with this version"
+            "{side} is an older rkat-tui-mob without cross-workspace wires: stop it (/quit there) and start rk there again with this version"
         ),
         ClientError::Rpc { message, .. } => format!("{side} refused: {message}"),
         other => format!("{side} did not answer: {other}"),
@@ -502,7 +502,7 @@ pub async fn refresh(own: &Connection, rows: &[WireRow], others: &[Other]) -> Ve
         }
         let Some(other) = others.iter().find(|o| o.status.workspace == row.workspace) else {
             stale.push(format!(
-                "{label} does not know this agent's new conversation (its daemon is not running): /wire {label} again once rkat-tui runs there"
+                "{label} does not know this agent's new conversation (its daemon is not running): /wire {label} again once rk runs there"
             ));
             continue;
         };
@@ -602,7 +602,7 @@ pub fn wire_picker(
             }),
     );
     let empty = if others.is_empty() {
-        "this agent has no wires, and no other workspace's daemon runs: start rkat-tui in the other workspace, then /wire again"
+        "this agent has no wires, and no other workspace's daemon runs: start rk in the other workspace, then /wire again"
     } else {
         "this agent has no wires, and the other workspaces' daemons have no agents"
     };
@@ -944,7 +944,7 @@ mod tests {
         let said = words("the daemon of /w/api", &old);
         assert!(
             said.contains("older rkat-tui-mob without cross-workspace wires")
-                && said.contains("start rkat-tui there again with this version"),
+                && said.contains("start rk there again with this version"),
             "{said}"
         );
         let refused = ClientError::Rpc {

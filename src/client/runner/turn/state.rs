@@ -27,7 +27,7 @@
 //!
 //! Every open turn ends the same way (the runner's `settle_turn`, on the
 //! idle notice after a run it saw end with nothing open or on its way:
-//! [`Open::on_idle`], over the rule `rkat-tui --acp` shares,
+//! [`Open::on_idle`], over the rule `rk --acp` shares,
 //! [`crate::client::runs`]), or at once when the prompt's send failed, the
 //! interrupt went unconfirmed, the link was lost or the agent switched.
 //!

@@ -54,7 +54,7 @@ impl Local {
             );
             if refused > 0 {
                 text.push_str(&format!(
-                    "; {} could not reload it and get{} it at the daemon's next start (/daemon stop, then start rkat-tui again)",
+                    "; {} could not reload it and get{} it at the daemon's next start (/daemon stop, then start rk again)",
                     crate::text::count(refused, "running session"),
                     if refused == 1 { "s" } else { "" }
                 ));

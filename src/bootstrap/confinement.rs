@@ -305,7 +305,7 @@ pub fn unenforceable_help(
             String::new(),
         ),
     };
-    let off = "To run without OS confinement instead: rkat-tui --no-confinement (or --confinement=off). Commands then run as you, guarded by the approval policy only.";
+    let off = "To run without OS confinement instead: rk --no-confinement (or --confinement=off). Commands then run as you, guarded by the approval policy only.";
     format!("{blocked}\n\n{fix}\n{off}")
 }
 
@@ -1868,7 +1868,7 @@ mod tests {
                     let reason = err.to_string();
                     assert!(reason.contains(&refusal.to_string()), "{reason}");
                     assert!(reason.contains("What blocked it"), "{reason}");
-                    assert!(reason.contains("rkat-tui --no-confinement"), "{reason}");
+                    assert!(reason.contains("rk --no-confinement"), "{reason}");
                 }
                 Err(other) => panic!("unexpected error: {other}"),
             }
@@ -2222,7 +2222,7 @@ mod tests {
             "userns,",
             "sudo apparmor_parser -r /etc/apparmor.d/rkat-tui",
             "larger kernel attack surface",
-            "rkat-tui --no-confinement (or --confinement=off)",
+            "rk --no-confinement (or --confinement=off)",
         ] {
             assert!(
                 apparmor.contains(needle),

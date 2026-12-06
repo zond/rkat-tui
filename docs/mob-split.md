@@ -16,7 +16,7 @@ The code, the comments and the texts use these words for these things:
   (`daemon::AGENT_PROFILE`, a stored name), never an agent itself.
 - **helper**: a member an agent spawns (`assign`, `fork_off`, `spawn_member`; the engine's `delegate` is withdrawn since 2026-11-16), followed and gated
   for its owner.
-- **client** / **the client runner**: an `rkat-tui` process attached to
+- **client** / **the client runner**: an `rk` process attached to
   the daemon, and the loop in it (`client::runner`) that turns the UI's
   effects into daemon calls. "The TUI" is the terminal program the user
   sees.
@@ -44,7 +44,7 @@ names, is in `docs/evidence.md`:
 | Always-daemon P4 (the in-process runner deleted; every test on the daemon rig; `/status` parity; the proxy's method allow-list) | 2026-11-10 | "The endpoint key includes the realm (P4)", "Sessions created before the daemon are view only (P4)", "P4: the in-process tests and where they went", "P4: the in-process runner is deleted", "`/status` reads the daemon's side (`rkat/report`)", "The daemon's proxy serves an allow-list of engine methods", "The proxy forwards only what it parsed", "The daemon's stop waits for the realm's databases to close" |
 
 Phases P1 to P4 of the always-daemon plan are done: every session runs in
-the daemon and `rkat-tui` is only its client; the in-process runner and
+the daemon and `rk` (`rkat-tui` until 0.1.15) is only its client; the in-process runner and
 `--no-attach` are gone, and with them the limit that an in-process TUI and
 the daemon could not share a workspace. P5 is done too: one daemon hosts
 several agents per workspace, wired to each other ("The member model"
@@ -81,7 +81,7 @@ the end state.
 
 ### Rules (what the user asked for, made precise)
 
-- **Storage.** Everything a user cares about is the workspace's realm: sessions, the conversations list, memory notes, the semantic index, rules, the audit log. Since 2026-11-10 it lives outside the workspace, in `<config dir>/workspaces/<random id>/`, whose `workspace.toml` manifest is the only authority for which workspace owns it (the confined shell can write the workspace, and the engine cannot bind a subtree of it read only). Moving the directory needs one explicit re-home (`/rehome`, `rkat-tui --rehome`), which rewrites the manifest and restarts the daemon in the new place (the workspace root is composed into it at start). The daemon's endpoint file (address, token, pid, workspace path, start time) is runtime state in the user's state directory, deleted on shutdown.
+- **Storage.** Everything a user cares about is the workspace's realm: sessions, the conversations list, memory notes, the semantic index, rules, the audit log. Since 2026-11-10 it lives outside the workspace, in `<config dir>/workspaces/<random id>/`, whose `workspace.toml` manifest is the only authority for which workspace owns it (the confined shell can write the workspace, and the engine cannot bind a subtree of it read only). Moving the directory needs one explicit re-home (`/rehome`, `rk --rehome`), which rewrites the manifest and restarts the daemon in the new place (the workspace root is composed into it at start). The daemon's endpoint file (address, token, pid, workspace path, start time) is runtime state in the user's state directory, deleted on shutdown.
 - **One daemon per workspace, several agents possible.** Several clients attach to the same daemon. "Several rkat-tui in one directory" is several mob members in that daemon, not several daemons: the realm config, notes and the memory index (exclusive lock) are per workspace and belong to one process. Multiple agents per daemon is the last phase and optional.
 - **Start.** Default: attach if a daemon is running for this workspace, else start one and attach. (Since P5 the daemon choice, `--attach`, and the agent choice, `-c`/`--resume`, are independent: neither of the latter gets a new agent; the manual's "Which daemon, which agent" is the user's view.) `-c` with a running daemon attaches to its current conversation; `--resume <ref>` attaches and asks the daemon to switch (`rkat/resume`). `--attach=DIRECTORY` attaches to that workspace's daemon. `--attach=HOST:PORT` attaches to a daemon reached through a tunnel, with the token from `--attach-token-file` (the daemon keeps binding loopback only; the manual documents `ssh -L`). The `=` stays required because a bare `--attach` followed by a word is a prompt. `--no-attach` is kept for one release as the in-process escape hatch and then deleted with the in-process runner.
 - **`/detach`** means "keep going without me": the client exits, the daemon records that it has been detached from, the turn goes on.
@@ -184,7 +184,7 @@ rkat-tui-mob (daemon, src/daemon/, one per workspace realm)
     runtime); external peer edges to agents of other workspaces' daemons,
     their cards in <realm>/wires.json, made again after a switch
 
-rkat-tui (client, src/client/)
+rk (client, src/client/)
   reads the endpoint file, attaches with the token and the agent it wants
     (new, recent, a name, a conversation; starts the daemon if none
     answers); refuses a daemon without decision/notice+decide

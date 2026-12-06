@@ -19,7 +19,7 @@
 //! it too (it may name this workspace: [`HomeError::Unreadable`]).
 //!
 //! A workspace that moved has no realm under its new path. Re-homing is
-//! explicit (`/rehome` in the TUI, `rkat-tui --rehome <id|old path>`, see
+//! explicit (`/rehome` in the TUI, `rk --rehome <id|old path>`, see
 //! `crate::client::rehome`): it rewrites a manifest's path ([`commit`]).
 //! A workspace that already has a realm takes another one only when its
 //! own is provably empty ([`holds`]); that one is removed. A start in a
@@ -62,7 +62,7 @@ pub enum HomeError {
     NoConfigDir,
     /// Two realms name the same workspace.
     #[error(
-        "two realms name the workspace {}: {} and {}; remove or re-home one of them (rkat-tui --list shows both)",
+        "two realms name the workspace {}: {} and {}; remove or re-home one of them (rk --list shows both)",
         path.display(),
         first.display(),
         second.display()
@@ -97,7 +97,7 @@ pub enum HomeError {
     },
     /// `--rehome`/`/rehome from` names no realm.
     #[error(
-        "`{0}` names no realm: name one by its id, its directory or the workspace path it served (rkat-tui --list shows them; /rehome without an argument picks one)"
+        "`{0}` names no realm: name one by its id, its directory or the workspace path it served (rk --list shows them; /rehome without an argument picks one)"
     )]
     UnknownRealm(String),
     /// `/rehome` names a directory to move to that does not exist (and,
@@ -176,7 +176,7 @@ pub enum HomeError {
     },
     /// A realm that would be replaced holds something.
     #[error(
-        "the destination's realm {id} is not empty: {what}; a re-home replaces only an empty realm unless you confirm deleting it, so nothing was changed (to delete that state from the shell: rkat-tui --remove-state {id} --yes)"
+        "the destination's realm {id} is not empty: {what}; a re-home replaces only an empty realm unless you confirm deleting it, so nothing was changed (to delete that state from the shell: rk --remove-state {id} --yes)"
     )]
     Holds {
         /// The realm.
@@ -188,9 +188,7 @@ pub enum HomeError {
     #[error("the realms changed while re-homing ({0}); nothing was changed, try again")]
     Changed(String),
     /// A daemon may hold a realm.
-    #[error(
-        "realm {id} may be in use: {why}; stop its daemon (rkat-tui --list shows it) and try again"
-    )]
+    #[error("realm {id} may be in use: {why}; stop its daemon (rk --list shows it) and try again")]
     InUse {
         /// The realm.
         id: String,
@@ -203,7 +201,7 @@ pub enum HomeError {
 fn no_realm_first(reference: &str, realm_too: bool) -> String {
     if realm_too {
         format!(
-            "`{reference}` names no realm (by its id, its directory or the workspace path it served; rkat-tui --list shows them, /rehome without an argument picks one), and "
+            "`{reference}` names no realm (by its id, its directory or the workspace path it served; rk --list shows them, /rehome without an argument picks one), and "
         )
     } else {
         String::new()
@@ -635,7 +633,7 @@ pub fn offer(orphans: &[Home]) -> Option<String> {
         text.push_str(&home.describe().replace('\t', "  "));
     }
     text.push_str(
-        "\nif one of them is this workspace moved, /rehome picks it to adopt here (or /rehome from <id>; rkat-tui --rehome <id> from the shell); the new state, still empty, is removed",
+        "\nif one of them is this workspace moved, /rehome picks it to adopt here (or /rehome from <id>; rk --rehome <id> from the shell); the new state, still empty, is removed",
     );
     Some(text)
 }
@@ -1612,7 +1610,7 @@ mod tests {
         assert!(words.contains("mkdir -p"), "{words}");
         let either = read("../typo", Way::Either).unwrap_err().to_string();
         assert!(either.contains("names no realm"), "{either}");
-        assert!(either.contains("rkat-tui --list"), "{either}");
+        assert!(either.contains("rk --list"), "{either}");
         assert!(either.contains(&missing.display().to_string()), "{either}");
         let file = read("../a-file", Way::Either).unwrap_err();
         assert!(
@@ -1627,7 +1625,7 @@ mod tests {
         ));
         let pull = read("nope", Way::Pull).unwrap_err();
         assert!(matches!(pull, HomeError::UnknownRealm(_)), "{pull}");
-        assert!(pull.to_string().contains("rkat-tui --list"), "{pull}");
+        assert!(pull.to_string().contains("rk --list"), "{pull}");
     }
 
     /// A realm's own directory, or a path inside it, reads as that realm
@@ -1753,7 +1751,7 @@ mod tests {
             .unwrap_err();
         let words = refused.to_string();
         assert!(
-            words.contains(&format!("rkat-tui --remove-state {} --yes", fresh.id)),
+            words.contains(&format!("rk --remove-state {} --yes", fresh.id)),
             "{words}"
         );
         assert!(fresh.dir.exists());

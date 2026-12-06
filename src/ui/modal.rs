@@ -366,7 +366,7 @@ impl QuitDialog {
         [
             (
                 QuitChoice::Detach,
-                "Detach: keep this agent running (rkat-tui -c reattaches)".to_string(),
+                "Detach: keep this agent running (rk -c reattaches)".to_string(),
             ),
             (QuitChoice::Terminate, terminate.to_string()),
         ]

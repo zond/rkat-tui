@@ -1,6 +1,6 @@
 //! Wires to agents on other machines over ssh (`/wire ssh://<host>/…`),
 //! the way rsync uses ssh: the daemon of the machine where the user typed
-//! `/wire` runs `ssh <host> rkat-tui --wire-remote` and speaks a small
+//! `/wire` runs `ssh <host> rk --wire-remote` and speaks a small
 //! line protocol with it ([`Request`], [`Reply`]: one JSON line each way,
 //! version-checked) to list the remote's agents, fetch the remote agent's
 //! card, hand over its own agent's card, and take a wire down again. The
@@ -43,12 +43,14 @@ use super::protocol::WireCard;
 /// The line protocol's version: both ends must speak the same one.
 pub const PROTOCOL: u32 = 1;
 
-/// The flag of `rkat-tui` that answers on the remote side.
+/// The flag of `rk` that answers on the remote side.
 pub const REMOTE_FLAG: &str = "--wire-remote";
 
-/// The remote program when the user names none: found on the remote's
-/// `PATH` for a non-interactive shell.
-pub const DEFAULT_PROGRAM: &str = "rkat-tui";
+/// The remote program when the user names none: the client's command
+/// ([`crate::COMMAND`]), found on the remote's `PATH` for a
+/// non-interactive shell. A stored wire records only a program the user
+/// named, so one made without it runs this at every use.
+pub const DEFAULT_PROGRAM: &str = crate::COMMAND;
 
 /// How long a control call may take, connection included.
 const CALL_BOUND: Duration = Duration::from_secs(30);
@@ -91,7 +93,7 @@ pub enum RemoteError {
     BadHost(String),
     /// The remote program's path cannot be passed safely.
     #[error(
-        "`{0}` cannot be the remote rkat-tui: give a plain path (letters, digits, `/`, `.`, `_`, `-`, `~`, `+`)"
+        "`{0}` cannot be the remote `rk`: give a plain path (letters, digits, `/`, `.`, `_`, `-`, `~`, `+`)"
     )]
     BadProgram(String),
     /// A socket path cannot be forwarded.
@@ -115,12 +117,15 @@ pub enum RemoteError {
         /// What ssh said last.
         said: String,
     },
-    /// The remote shell found no rkat-tui.
+    /// The remote shell found no `program` (no `rk`: none installed, or
+    /// one older than the rename, which has only `rkat-tui`).
     #[error(
-        "no rkat-tui on {host} for a non-interactive shell ({said}): install rkat-tui there (the same version as here, {build}), or name it with `/wire ssh://{host}/… --remote-rkat-tui <path>`"
+        "no `{program}` on {host} for a non-interactive shell ({said}): that machine needs rkat-tui {build} or later, whose command is `rk` (an older rkat-tui there has only the command `rkat-tui`, which a wire does not run); install it there, on the PATH of a non-interactive shell, or name it with `/wire ssh://{host}/… --remote-rk <path>`"
     )]
     NoRemote {
         host: String,
+        /// The program the remote shell was asked to run.
+        program: String,
         /// What the remote said.
         said: String,
         build: String,
@@ -208,7 +213,7 @@ impl std::fmt::Display for SshHost {
     }
 }
 
-/// The remote rkat-tui's program, as the remote shell runs it.
+/// The remote `rk`'s program, as the remote shell runs it.
 ///
 /// # Errors
 ///
@@ -583,10 +588,15 @@ impl Ssh {
     }
 }
 
-/// What a failed ssh launch comes to, from its exit code and what it
-/// wrote to standard error.
+/// What a failed ssh launch of `program` there comes to, from its exit
+/// code and what it wrote to standard error.
 #[must_use]
-pub fn launch_failure(host: &SshHost, code: Option<i32>, stderr: &str) -> RemoteError {
+pub fn launch_failure(
+    host: &SshHost,
+    program: &str,
+    code: Option<i32>,
+    stderr: &str,
+) -> RemoteError {
     let said = stderr
         .lines()
         .map(str::trim)
@@ -599,6 +609,7 @@ pub fn launch_failure(host: &SshHost, code: Option<i32>, stderr: &str) -> Remote
     if code == Some(127) || not_found {
         return RemoteError::NoRemote {
             host: host.to_string(),
+            program: program.to_string(),
             said,
             build: crate::BUILD.to_string(),
         };
@@ -687,9 +698,10 @@ impl Drop for StderrTail {
 }
 
 /// Read one reply line (at most [`MAX_REPLY_LINE`] bytes) from `stdout`,
-/// or the launch's failure.
+/// or the launch's failure (of `program` there).
 async fn read_reply(
     host: &SshHost,
+    program: &str,
     child: &mut tokio::process::Child,
     stderr: &mut StderrTail,
 ) -> Result<Reply, RemoteError> {
@@ -719,7 +731,12 @@ async fn read_reply(
             build: crate::BUILD.to_string(),
         });
     }
-    Err(launch_failure(host, status.and_then(|s| s.code()), &stderr))
+    Err(launch_failure(
+        host,
+        program,
+        status.and_then(|s| s.code()),
+        &stderr,
+    ))
 }
 
 /// Write `request` as one line to the child's standard input.
@@ -779,6 +796,7 @@ impl Transport for Ssh {
     ) -> BoxFuture<'_, Result<Reply, RemoteError>> {
         let argv = control_argv(host, program, &self.extra);
         let host = host.clone();
+        let program = program.to_string();
         Box::pin(async move {
             let mut child = self.spawn(&argv)?;
             let mut stderr = StderrTail::drain(&mut child);
@@ -788,7 +806,7 @@ impl Transport for Ssh {
                 }
                 // The remote side answers one line and ends.
                 drop(child.stdin.take());
-                read_reply(&host, &mut child, &mut stderr).await
+                read_reply(&host, &program, &mut child, &mut stderr).await
             };
             tokio::time::timeout(CALL_BOUND, talk)
                 .await
@@ -817,7 +835,7 @@ impl Transport for Ssh {
                     tracing::debug!(%host, %why, "the hold request did not go to ssh");
                 }
                 // Standard input stays open: its end is the link's end there.
-                read_reply(&host, &mut child, &mut stderr).await
+                read_reply(&host, &spec.program, &mut child, &mut stderr).await
             };
             let reply = tokio::time::timeout(READY_BOUND, ready)
                 .await
@@ -1157,12 +1175,13 @@ mod tests {
 
     #[test]
     fn the_remote_program_is_a_plain_path() {
-        assert_eq!(remote_program(None).unwrap(), "rkat-tui");
+        // The client's command, `rk`: never the name it had before.
+        assert_eq!(remote_program(None).unwrap(), "rk");
         assert_eq!(
-            remote_program(Some("~/.cargo/bin/rkat-tui")).unwrap(),
-            "~/.cargo/bin/rkat-tui"
+            remote_program(Some("~/.cargo/bin/rk")).unwrap(),
+            "~/.cargo/bin/rk"
         );
-        for bad in ["rkat-tui; rm -rf ~", "$(x)", "a b", "-x", "`x`", "a'b", ""] {
+        for bad in ["rk; rm -rf ~", "$(x)", "a b", "-x", "`x`", "a'b", ""] {
             assert!(remote_program(Some(bad)).is_err(), "{bad}");
         }
     }
@@ -1170,7 +1189,7 @@ mod tests {
     #[test]
     fn the_control_argv_is_exact() {
         assert_eq!(
-            control_argv(&host("me@box"), "rkat-tui", &[]),
+            control_argv(&host("me@box"), &remote_program(None).unwrap(), &[]),
             [
                 "-o",
                 "BatchMode=yes",
@@ -1178,12 +1197,12 @@ mod tests {
                 "ConnectTimeout=15",
                 "--",
                 "me@box",
-                "rkat-tui",
+                "rk",
                 "--wire-remote"
             ]
         );
         assert_eq!(
-            control_argv(&host("box"), "/opt/rkat-tui", &["-F".into(), "/t/c".into()]),
+            control_argv(&host("box"), "/opt/rk", &["-F".into(), "/t/c".into()]),
             [
                 "-o",
                 "BatchMode=yes",
@@ -1193,7 +1212,7 @@ mod tests {
                 "/t/c",
                 "--",
                 "box",
-                "/opt/rkat-tui",
+                "/opt/rk",
                 "--wire-remote"
             ]
         );
@@ -1202,7 +1221,7 @@ mod tests {
     fn spec() -> LinkSpec {
         LinkSpec {
             host: host("box"),
-            program: "rkat-tui".into(),
+            program: "rk".into(),
             local_forward: "/h/r/wire/s-0123456789abcdef.sock".into(),
             remote_target: "/b/r/wire/main-cd34.sock".into(),
             remote_forward: "/b/r/wire/s-fedcba9876543210.sock".into(),
@@ -1233,7 +1252,7 @@ mod tests {
                 "/b/r/wire/s-fedcba9876543210.sock:/h/r/wire/main-ab12.sock",
                 "--",
                 "box",
-                "rkat-tui",
+                "rk",
                 "--wire-remote"
             ]
         );
@@ -1305,20 +1324,20 @@ mod tests {
     #[test]
     fn a_failed_launch_says_what_to_do() {
         let h = host("box");
-        let auth =
-            launch_failure(&h, Some(255), "me@box: Permission denied (publickey).\n").to_string();
+        let auth = launch_failure(
+            &h,
+            "rk",
+            Some(255),
+            "me@box: Permission denied (publickey).\n",
+        )
+        .to_string();
         assert!(
             auth.contains("make `ssh box true` work first") && auth.contains("Permission denied"),
             "{auth}"
         );
-        let missing = launch_failure(&h, Some(127), "bash: line 1: rkat-tui: command not found\n")
-            .to_string();
-        assert!(
-            missing.contains("no rkat-tui on box") && missing.contains("--remote-rkat-tui <path>"),
-            "{missing}"
-        );
         let old = launch_failure(
             &h,
+            "rk",
             Some(2),
             "error: unexpected argument '--wire-remote' found\n",
         )
@@ -1327,6 +1346,43 @@ mod tests {
             old.contains("has no --wire-remote") && old.contains("install the same rkat-tui"),
             "{old}"
         );
+    }
+
+    /// A machine with no `rk` (nothing installed, or a release from before
+    /// the rename, which has only `rkat-tui`): the words say that machine
+    /// needs this version or later, whose command is `rk`, and how to name
+    /// its path; a named path that is missing is named back.
+    #[test]
+    fn a_remote_without_rk_is_told_to_install_this_version() {
+        let h = host("box");
+        for stderr in [
+            "bash: line 1: rk: command not found\n",
+            "zsh:1: command not found: rk\n",
+        ] {
+            let missing = launch_failure(&h, DEFAULT_PROGRAM, Some(127), stderr);
+            assert!(
+                matches!(&missing, RemoteError::NoRemote { program, .. } if program == "rk"),
+                "{missing:?}"
+            );
+            let words = missing.to_string();
+            for needle in [
+                "no `rk` on box for a non-interactive shell",
+                &format!("that machine needs rkat-tui {} or later", crate::BUILD),
+                "whose command is `rk`",
+                "an older rkat-tui there has only the command `rkat-tui`",
+                "--remote-rk <path>",
+            ] {
+                assert!(words.contains(needle), "missing {needle:?} in {words}");
+            }
+        }
+        let named = launch_failure(
+            &h,
+            "/opt/rk",
+            None,
+            "sh: 1: /opt/rk: No such file or directory\n",
+        )
+        .to_string();
+        assert!(named.starts_with("no `/opt/rk` on box"), "{named}");
     }
 
     #[test]
@@ -1386,7 +1442,7 @@ mod tests {
         let ssh = fake_ssh(dir.path(), &format!("{CHATTER}\necho '{}'", ok_line()));
         let reply = tokio::time::timeout(
             Duration::from_secs(10),
-            ssh.call(&host("box"), "rkat-tui", Request::new(Op::List)),
+            ssh.call(&host("box"), "rk", Request::new(Op::List)),
         )
         .await
         .expect("the call was held: ssh blocked on its standard error")
@@ -1396,6 +1452,65 @@ mod tests {
                 .into_result::<Vec<RemoteAgent>>(&host("box"))
                 .unwrap()
                 .is_empty()
+        );
+    }
+
+    /// A machine whose install predates the rename (its `PATH` has
+    /// `rkat-tui`, no `rk`): the control call asks its shell for `rk
+    /// --wire-remote`, the shell finds none, and the call fails with words
+    /// that say that machine needs this version or later.
+    #[tokio::test]
+    async fn a_remote_with_only_the_old_command_fails_plainly() {
+        let dir = tempfile::tempdir().unwrap();
+        let old_bin = dir.path().join("old-bin");
+        std::fs::create_dir(&old_bin).unwrap();
+        let old = old_bin.join("rkat-tui");
+        std::fs::write(&old, "#!/bin/sh\necho 'an old rkat-tui ran'\n").unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let argv_file = dir.path().join("argv");
+        // ssh's remote side: everything after the host goes to that
+        // machine's shell as one line, with that machine's `PATH`.
+        let ssh = fake_ssh(
+            dir.path(),
+            &format!(
+                "echo \"$@\" > '{}'\nwhile [ \"$1\" != -- ]; do shift; done\nshift 2\nPATH='{}' exec /bin/sh -c \"$*\"",
+                argv_file.display(),
+                old_bin.display()
+            ),
+        );
+        let err = tokio::time::timeout(
+            Duration::from_secs(10),
+            ssh.call(
+                &host("box"),
+                &remote_program(None).unwrap(),
+                Request::new(Op::List),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap_err();
+        assert!(
+            std::fs::read_to_string(&argv_file)
+                .unwrap()
+                .trim_end()
+                .ends_with("-- box rk --wire-remote"),
+            "{:?}",
+            std::fs::read_to_string(&argv_file)
+        );
+        assert!(
+            matches!(&err, RemoteError::NoRemote { program, .. } if program == "rk"),
+            "{err:?}"
+        );
+        let words = err.to_string();
+        assert!(
+            words.contains(&format!(
+                "that machine needs rkat-tui {} or later",
+                crate::BUILD
+            )) && words.contains("only the command `rkat-tui`"),
+            "{words}"
         );
     }
 
@@ -1445,7 +1560,7 @@ mod tests {
         );
         let err = tokio::time::timeout(
             Duration::from_secs(10),
-            ssh.call(&host("box"), "rkat-tui", Request::new(Op::List)),
+            ssh.call(&host("box"), "rk", Request::new(Op::List)),
         )
         .await
         .unwrap()

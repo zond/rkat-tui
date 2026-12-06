@@ -1,4 +1,4 @@
-//! `rkat-tui --acp`: the Agent Client Protocol (v1) on standard input and
+//! `rk --acp`: the Agent Client Protocol (v1) on standard input and
 //! output, for an editor (Zed and others) that runs the agent as its
 //! subprocess. This process is one more client of the workspace's
 //! `rkat-tui-mob` daemon, beside the TUI: each ACP session is a new agent
@@ -74,7 +74,7 @@ use schema::{
 use session::Command;
 use sessions::Opening;
 
-/// Why `rkat-tui --acp` ended other than at the editor's end of input.
+/// Why `rk --acp` ended other than at the editor's end of input.
 #[derive(Debug, thiserror::Error)]
 pub enum AcpError {
     /// Reading the editor's input failed.
@@ -226,7 +226,7 @@ impl Shared {
                 return Err(refusal(
                     code::INVALID_PARAMS,
                     format!(
-                        "this rkat-tui --acp serves the workspace {}; {} is another workspace (one process serves one workspace: start another agent for it)",
+                        "this rk --acp serves the workspace {}; {} is another workspace (one process serves one workspace: start another agent for it)",
                         served.root.display(),
                         resolved.root.display()
                     ),
@@ -410,9 +410,9 @@ pub async fn run(args: Args) -> Result<(), TuiError> {
     // stops): the leave below must not wait on an editor that is gone.
     peer.backlog().close();
     match &end {
-        End::Eof => eprintln!("rkat-tui: the editor closed the connection"),
-        End::Signal(signal) => eprintln!("rkat-tui: {signal} received"),
-        End::Failed(why) => eprintln!("rkat-tui: the connection to the editor failed: {why}"),
+        End::Eof => eprintln!("rk: the editor closed the connection"),
+        End::Signal(signal) => eprintln!("rk: {signal} received"),
+        End::Failed(why) => eprintln!("rk: the connection to the editor failed: {why}"),
     }
     // A second signal while leaving ends the process at once: a daemon this
     // process started is told to stop (SIGTERM: it keeps its agents for the
@@ -426,10 +426,10 @@ pub async fn run(args: Args) -> Result<(), TuiError> {
         if child != 0 {
             daemon::signal(child, false);
             eprintln!(
-                "rkat-tui: {signal} again while leaving: stopping now; the daemon this process started (pid {child}) was told to stop (SIGTERM) and is not waited for"
+                "rk: {signal} again while leaving: stopping now; the daemon this process started (pid {child}) was told to stop (SIGTERM) and is not waited for"
             );
         } else {
-            eprintln!("rkat-tui: {signal} again while leaving: stopping now");
+            eprintln!("rk: {signal} again while leaving: stopping now");
         }
         return Err(AcpError::Interrupted(signal).into());
     }
@@ -654,10 +654,10 @@ async fn leave(shared: &Arc<Shared>) {
         .chain(opening)
         .collect();
     for line in daemon::depart(setting.daemon.take(), leavings, shared.detach).await {
-        eprintln!("rkat-tui: {line}");
+        eprintln!("rk: {line}");
     }
     for line in setting.depart_spare(&shared.child).await {
-        eprintln!("rkat-tui: {line}");
+        eprintln!("rk: {line}");
     }
     for handle in handles {
         handle.task.abort();

@@ -550,7 +550,7 @@ pub fn args_with(root: &Path, extra: &[&str]) -> Args {
     let cfg = cfg.to_str().unwrap();
     let root = root.to_str().unwrap();
     let mut argv = vec![
-        "rkat-tui",
+        "rk",
         "-w",
         root,
         "--user-config-root",

@@ -336,7 +336,7 @@ pub fn files(args: &crate::Args) -> Result<Vec<PathBuf>, crate::TuiError> {
         .collect())
 }
 
-/// `rkat-tui --audit`: print the workspace's audit log files to standard
+/// `rk --audit`: print the workspace's audit log files to standard
 /// output, the rotated generation first (on standard error when there is
 /// none).
 ///

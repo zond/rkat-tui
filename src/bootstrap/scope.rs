@@ -7,7 +7,7 @@
 //! realm's manifest names the workspace's canonical path and is the only
 //! authority for which workspace owns it; nothing in the workspace is read
 //! for it. A workspace that moves needs one explicit re-home
-//! (`/rehome`, `rkat-tui --rehome`). A `.rkat/tui/` in the workspace is
+//! (`/rehome`, `rk --rehome`). A `.rkat/tui/` in the workspace is
 //! never read. A workspace has exactly one realm, its own.
 
 use std::path::{Path, PathBuf};

@@ -9,13 +9,16 @@ authors = ["Martin Bruse"]
 repository = "https://github.com/zond/rkat-tui"
 keywords = ["agent", "llm", "tui", "coding"]
 categories = ["command-line-utilities"]
+# `cargo run` runs the client, `rk`.
+default-run = "rk"
 # Development-only files stay out of the published crate: a registry build
 # reads neither the checkout's cargo config nor its toolchain pin.
 exclude = [".github/", ".cargo/", "rust-toolchain.toml", "CLAUDE.md", "deny.toml"]
 
 # `cargo binstall rkat-tui`: the archives .github/workflows/release.yml
 # attaches to a tag's GitHub release. A target without one is built from
-# source, as `cargo install` does.
+# source, as `cargo install` does. An archive's directory keeps the
+# crate's name; the binaries in it are `rk` and `rkat-tui-mob`.
 [package.metadata.binstall]
 pkg-url = "{ repo }/releases/download/v{ version }/{ name }-{ target }-v{ version }.tgz"
 bin-dir = "{ name }-{ target }-v{ version }/{ bin }{ binary-ext }"
@@ -25,8 +28,10 @@ pkg-fmt = "tgz"
 name = "rkat_tui"
 path = "src/lib.rs"
 
+# The client's command: the crate is rkat-tui, the command a user types is
+# `rk` (no second name).
 [[bin]]
-name = "rkat-tui"
+name = "rk"
 path = "src/main.rs"
 
 # Experimental: the mob daemon (see docs/mob-split.md).
@@ -68,7 +73,7 @@ meerkat-skills = { version = "=0.9.19" }
 # (`MethodRouter`, `RpcServer`, `SessionRuntime`) over loopback TCP. Default
 # features off: no realtime voice and no governed-realm host.
 meerkat-rpc = { version = "=0.9.19", default-features = false, features = ["mob", "mcp", "comms", "schedule"] }
-# The attach client (`rkat-tui --attach`) reads the daemon's replies with the
+# The attach client (`rk --attach`) reads the daemon's replies with the
 # engine's own wire types (`events/list_since`, `events/snapshot`).
 meerkat-contracts = { version = "=0.9.19" }
 

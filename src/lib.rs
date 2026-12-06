@@ -1,6 +1,6 @@
 //! `rkat-tui`: an interactive terminal coding harness built on the Meerkat agent engine.
 //!
-//! The binary is the client of the workspace's `rkat-tui-mob` daemon
+//! The binary `rk` is the client of the workspace's `rkat-tui-mob` daemon
 //! ([`daemon`]), which hosts the agent as a mob member on the engine's
 //! runtime-backed session path: prompts are runtime inputs, messages typed
 //! mid-turn reach the agent at its next step, and conversations persist in
@@ -39,7 +39,7 @@
 //! - `ui` — ratatui application
 //! - `daemon` — the `rkat-tui-mob` daemon: the engine's JSON-RPC router over loopback TCP
 //! - `client` — the TUI against the workspace's daemon (attach, start on demand)
-//! - `acp` — `rkat-tui --acp`: an editor's agent over the Agent Client Protocol, a client of the daemon
+//! - `acp` — `rk --acp`: an editor's agent over the Agent Client Protocol, a client of the daemon
 //! - `workbench` — what the client does on this side of the agent (`!`, `/remember`, `/export`, prices, models)
 
 /// This build: the crate version, plus the git commit when built from the
@@ -47,6 +47,12 @@
 /// version alone, see `build.rs`). `--version` prints it, the daemon names
 /// its own in its attach answer, and a client of another build says so.
 pub const BUILD: &str = env!("RKAT_TUI_BUILD");
+
+/// The client's command, the name a user types (`Cargo.toml`'s `[[bin]]`):
+/// its usage and version lines, its stderr prefix, and the program `/wire
+/// ssh://…` runs on the other machine. The project, its directories and
+/// its daemon (`rkat-tui-mob`) keep the name `rkat-tui`.
+pub const COMMAND: &str = "rk";
 
 // The internal modules: crate-private, public with the `test-support`
 // feature (the crate's integration tests). Without it, an item or re-export
@@ -163,7 +169,7 @@ pub mod client;
 #[cfg(not(feature = "test-support"))]
 pub(crate) mod client;
 
-// `rkat-tui --acp`: an editor's agent over the Agent Client Protocol, one
+// `rk --acp`: an editor's agent over the Agent Client Protocol, one
 // more client of the daemon. Internal like the modules above.
 #[cfg(feature = "test-support")]
 pub mod acp;
@@ -245,7 +251,7 @@ pub async fn run(args: Args) -> Result<(), TuiError> {
         let rehomed =
             client::rehome::pull_here(&args, reference, &client::rehome::default_endpoint_files())
                 .await?;
-        println!("rkat-tui: {rehomed}; rkat-tui -c here continues its latest conversation");
+        println!("{COMMAND}: {rehomed}; {COMMAND} -c here continues its latest conversation");
         return Ok(());
     }
     if let Some(reference) = &args.remove_state {
@@ -255,7 +261,7 @@ pub async fn run(args: Args) -> Result<(), TuiError> {
             &client::rehome::default_endpoint_files(),
         )
         .await?;
-        println!("rkat-tui: {removed}");
+        println!("{COMMAND}: {removed}");
         return Ok(());
     }
     if args.audit {

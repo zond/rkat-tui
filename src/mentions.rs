@@ -409,7 +409,7 @@ fn file_block(mention: &Mention, budget: &mut usize) -> String {
 /// as [`expand_mentions`] attaches a file read from disk: a `<file
 /// path="…" note="…">` block, at most [`MAX_FILE_BYTES`] of it within
 /// what is left of `budget` (a `[truncated]` line says so), or a one-line
-/// note when the budget is used up. `rkat-tui --acp` attaches an embedded
+/// note when the budget is used up. `rk --acp` attaches an embedded
 /// resource of a prompt so.
 #[must_use]
 pub fn editor_block(path: &str, content: &str, budget: &mut usize) -> String {

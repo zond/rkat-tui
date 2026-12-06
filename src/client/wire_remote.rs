@@ -1,4 +1,4 @@
-//! `rkat-tui --wire-remote`: the remote side of a wire over ssh
+//! `rk --wire-remote`: the remote side of a wire over ssh
 //! (`crate::daemon::remote_wire`). The initiating machine's daemon runs it
 //! through `ssh <host>`; it reads one request line on standard input and
 //! answers one line on standard output, and does only what `/wire` on this
@@ -264,7 +264,7 @@ async fn find(target: &str, files: &[PathBuf]) -> Result<(Other, String), String
     let all = cross::candidates(&others);
     let found = cross::resolve(target, &all).map_err(|why| {
         if all.is_empty() {
-            format!("no rkat-tui daemon runs on this machine for `{target}`: start rkat-tui in that workspace there first")
+            format!("no rkat-tui daemon runs on this machine for `{target}`: start rk in that workspace there first")
         } else {
             why
         }
@@ -336,7 +336,7 @@ mod tests {
         .await;
         let why = reply.error.unwrap();
         assert!(
-            why.contains("start rkat-tui in that workspace there first"),
+            why.contains("start rk in that workspace there first"),
             "{why}"
         );
         let list = answer(Request::new(Op::List), &[]).await;

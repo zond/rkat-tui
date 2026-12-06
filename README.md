@@ -9,7 +9,7 @@ and it works with any model you can reach.
 
 - **The agent outlives your terminal.** It runs in a background daemon,
   one per project directory. `/detach` leaves it working, a dropped ssh
-  connection does not stop it, and `rkat-tui -c` brings you back.
+  connection does not stop it, and `rk -c` brings you back.
 - **Auto mode with any model.** Routine actions just run. Risky ones are
   judged by a second model that sees only what you asked for and what the
   agent is about to do, never the agent's own reasoning, so the agent
@@ -21,13 +21,13 @@ and it works with any model you can reach.
 - **A sandboxed shell by default.** The agent's shell sees the project
   and a few directories you grant, and none of your provider keys.
 - **Several agents that cooperate.** The agent hands subtasks to helpers
-  without waiting for them. A second `rkat-tui` in the same directory
+  without waiting for them. A second `rk` in the same directory
   gets its own agent, and the two tell each other which files they are
   changing. `/wire` connects agents in other projects, or on other
   machines over ssh.
 - **Timers and file watches.** An agent can wake itself on a schedule or
   when files change.
-- **In your editor too.** `rkat-tui --acp` is the agent of an editor
+- **In your editor too.** `rk --acp` is the agent of an editor
   that speaks the Agent Client Protocol, such as Zed, on the same daemon
   and approval gate.
 - **Your project stays clean.** Conversations, approvals and logs live
@@ -39,7 +39,7 @@ and it works with any model you can reach.
 cargo install rkat-tui --locked    # or: cargo binstall rkat-tui
 ```
 
-This installs `rkat-tui` and its daemon, `rkat-tui-mob`. It runs on Linux
+This installs the command `rk` and its daemon, `rkat-tui-mob`. It runs on Linux
 and macOS and builds with Rust 1.97 or later. `cargo binstall` fetches a
 prebuilt archive on x86-64 Linux and Apple-silicon macOS.
 
@@ -57,8 +57,8 @@ Export a provider key, then run it in your project:
 
 ```bash
 export ANTHROPIC_API_KEY=…        # or OPENAI_API_KEY or GEMINI_API_KEY
-rkat-tui                          # type a request and press Enter
-rkat-tui "fix the failing test"   # or start with one
+rk                                # type a request and press Enter
+rk "fix the failing test"         # or start with one
 ```
 
 To use a proxy or a local server, name it as an endpoint. You give the
@@ -66,8 +66,8 @@ name of the environment variable that holds its key, never the key:
 
 ```bash
 export WORK_LLM_KEY='sk-…'
-rkat-tui --endpoint-def work=openai=https://litellm.example.com,key_env=WORK_LLM_KEY \
-         --model work:claude-opus-5-5
+rk --endpoint-def work=openai=https://litellm.example.com,key_env=WORK_LLM_KEY \
+   --model work:claude-opus-5-5
 ```
 
 To keep the endpoint, put it in `~/.rkat/tui/tui.toml`:
@@ -85,10 +85,10 @@ the commands.
 | To | Use |
 |---|---|
 | leave the agent working | `/detach` |
-| come back to it | `rkat-tui -c` |
+| come back to it | `rk -c` |
 | finish and retire the agent | `/quit` |
 | pick an earlier conversation | `/resume` |
-| see every running daemon and agent | `rkat-tui --list` |
+| see every running daemon and agent | `rk --list` |
 | change permission mode (manual, accept edits, plan, auto) | Shift+Tab |
 
 ## Documentation

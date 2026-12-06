@@ -1,4 +1,4 @@
-//! `rkat-tui --acp` driven as an editor drives it: the real binary as a
+//! `rk --acp` driven as an editor drives it: the real binary as a
 //! subprocess with pipes, JSON-RPC lines on its standard input, every line
 //! of its standard output read as a protocol frame (a line that is not one
 //! fails the test). The workspace's daemon is the rig's (the real daemon
@@ -65,7 +65,7 @@ struct Editor {
 }
 
 impl Editor {
-    /// `rkat-tui --acp` for the workspace `root` (its config directory the
+    /// `rk --acp` for the workspace `root` (its config directory the
     /// rig's), with `extra` arguments.
     fn spawn(root: &Path, extra: &[&str]) -> Self {
         Self::spawn_with(root, extra, &[])
@@ -76,7 +76,7 @@ impl Editor {
         let cfg = common::config_dir_for(root);
         let base = root.parent().unwrap();
         std::fs::create_dir_all(base.join("home")).unwrap();
-        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_rkat-tui"));
+        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_rk"));
         command
             .arg("--acp")
             .args(["--config-dir", cfg.to_str().unwrap()])
@@ -1255,7 +1255,7 @@ fn chunks(updates: &[Value]) -> String {
         .collect()
 }
 
-/// A conversation of an earlier `rkat-tui --acp` is listed by a new one
+/// A conversation of an earlier `rk --acp` is listed by a new one
 /// and loads under its id: its history replays (the user's words, then
 /// the agent's) before the answer, which carries the modes and options;
 /// a prompt goes on in the same conversation, on the agent that owns it.
@@ -1353,7 +1353,7 @@ async fn an_unknown_session_is_not_found_and_attaches_nothing() {
 }
 
 /// A conversation a TUI works on, loaded in the editor: the editor's
-/// session is one more client of the TUI's agent (as `rkat-tui --resume`
+/// session is one more client of the TUI's agent (as `rk --resume`
 /// joins it), its history replays, and a prompt from the editor runs on
 /// that agent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

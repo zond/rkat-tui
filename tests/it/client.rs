@@ -20,7 +20,7 @@ use rkat_tui::workbench::build_app;
 
 /// The command line's prompt is sent as the UI opens, before the first
 /// attach finished: it is held until the link is up, not failed as "not
-/// attached" (`rkat-tui "fix it"` relies on it).
+/// attached" (`rk "fix it"` relies on it).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_prompt_sent_before_the_attach_finished_is_held_until_it_did() {
     let ws = Workspace::new();
@@ -1285,4 +1285,47 @@ async fn attach_mode_recalls_and_searches_the_shared_input_history() {
     }
     assert!(app.update(key(KeyCode::Enter)).is_empty());
     assert_eq!(app.input.text(), "fix the parser");
+}
+
+/// The client's built command is `rk`, beside the daemon `rkat-tui-mob`
+/// it starts (the client looks for it there): its help, version line and
+/// usage errors name `rk`, and its stderr prefix is `rk:`.
+#[test]
+#[allow(clippy::disallowed_methods)] // test-only process launches of the built binaries
+fn the_client_s_command_is_rk() {
+    let rk = std::path::Path::new(env!("CARGO_BIN_EXE_rk"));
+    assert_eq!(rk.file_stem().and_then(|s| s.to_str()), Some("rk"));
+    let mob = std::path::Path::new(env!("CARGO_BIN_EXE_rkat-tui-mob"));
+    assert_eq!(rk.parent(), mob.parent(), "the daemon is beside the client");
+    let run = |args: &[&str]| {
+        let out = std::process::Command::new(rk)
+            .args(args)
+            .env_remove("RUST_LOG")
+            .output()
+            .unwrap();
+        (
+            out.status.code(),
+            String::from_utf8(out.stdout).unwrap(),
+            String::from_utf8(out.stderr).unwrap(),
+        )
+    };
+    let (code, help, _) = run(&["--help"]);
+    assert_eq!(code, Some(0));
+    assert!(help.contains("\nUsage: rk [OPTIONS] [PROMPT]\n"), "{help}");
+    assert!(
+        help.contains("\n  rk -c\n") || help.contains("\n  rk --resume last\n"),
+        "{help}"
+    );
+    let (code, version, _) = run(&["--version"]);
+    assert_eq!(code, Some(0));
+    assert_eq!(version, format!("rk {}\n", rkat_tui::BUILD));
+    let (code, _, usage) = run(&["--no-such-flag"]);
+    assert_eq!(code, Some(2));
+    assert!(usage.contains("Usage: rk [OPTIONS] [PROMPT]"), "{usage}");
+    // A refusal from the client itself after the parse (an `--mcp-server`
+    // that does not read, refused before anything is read or started):
+    // named `rk:`.
+    let (code, _, refused) = run(&["--acp", "--mcp-server", "= not a table ="]);
+    assert_ne!(code, Some(0));
+    assert!(refused.starts_with("rk: "), "{refused}");
 }

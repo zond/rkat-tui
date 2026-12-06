@@ -152,15 +152,15 @@ pub async fn describe(daemon: &Connection, session: &SessionId) -> Described {
     let mut described = Described::default();
     match report {
         Ok(report) => described.mode = report.mode.mode,
-        Err(err) => eprintln!("rkat-tui: the permission mode was not read: {err}"),
+        Err(err) => eprintln!("rk: the permission mode was not read: {err}"),
     }
     match identity {
         Ok(model) => described.model = Some(model),
-        Err(err) => eprintln!("rkat-tui: the agent's model was not read: {err}"),
+        Err(err) => eprintln!("rk: the agent's model was not read: {err}"),
     }
     match endpoints {
         Ok(list) => described.endpoints = list.endpoints,
-        Err(err) => eprintln!("rkat-tui: the daemon's endpoints were not read: {err}"),
+        Err(err) => eprintln!("rk: the daemon's endpoints were not read: {err}"),
     }
     described
 }
@@ -515,7 +515,7 @@ impl Session {
                 self.send_again();
             }
             Command::Reopened(Err(why)) => {
-                eprintln!("rkat-tui: the agent's event stream could not be opened again: {why}");
+                eprintln!("rk: the agent's event stream could not be opened again: {why}");
                 if let Some(turn) = self.turn.as_ref()
                     && turn.resend.is_some()
                 {
@@ -533,7 +533,7 @@ impl Session {
                 self.update(SessionUpdate::Plan(super::options::plan(&tasks)));
             }
             Command::Tasks(Err(why)) => {
-                eprintln!("rkat-tui: the conversation's tasks were not read: {why}");
+                eprintln!("rk: the conversation's tasks were not read: {why}");
             }
             // A conversation with no model call yet (a new one) is at
             // zero, so the editor stops showing the one it left; a read of
@@ -707,7 +707,7 @@ impl Session {
             let skills = match skills {
                 Ok(list) => list.skills,
                 Err(err) => {
-                    eprintln!("rkat-tui: the skills were not listed: {err}");
+                    eprintln!("rk: the skills were not listed: {err}");
                     Vec::new()
                 }
             };
@@ -756,7 +756,7 @@ impl Session {
                         tokens: usage.context.map(|context| context.tokens),
                     });
                 }
-                Err(err) => eprintln!("rkat-tui: the conversation's usage was not read: {err}"),
+                Err(err) => eprintln!("rk: the conversation's usage was not read: {err}"),
             }
         });
     }
@@ -799,7 +799,7 @@ impl Session {
             .unwrap_or(Err(ClientError::Timeout("setting the mode")))
             .map(|set| {
                 if let Some(warning) = set.warning {
-                    eprintln!("rkat-tui: {warning}");
+                    eprintln!("rk: {warning}");
                 }
                 set.status.mode
             })
@@ -1001,7 +1001,7 @@ impl Session {
                 // The daemon reloaded the agent: its stream is opened again
                 // from the last event taken, then the prompt goes again.
                 eprintln!(
-                    "rkat-tui: session {}: the agent was reloaded; sending the prompt again",
+                    "rk: session {}: the agent was reloaded; sending the prompt again",
                     self.id
                 );
                 turn.resent = true;
@@ -1135,10 +1135,10 @@ impl Session {
                 if runs.none_open() && (returned || (nothing_runs && runs.any_ended())) {
                     self.finish(Ok(StopReason::Cancelled));
                 } else if let protocol::RunInterrupt::Failed { why } = answer.run {
-                    eprintln!("rkat-tui: the interrupt did not stop the run: {why}");
+                    eprintln!("rk: the interrupt did not stop the run: {why}");
                 }
             }
-            Err(why) => eprintln!("rkat-tui: the interrupt was not answered: {why}"),
+            Err(why) => eprintln!("rk: the interrupt was not answered: {why}"),
         }
     }
 
@@ -1157,7 +1157,7 @@ impl Session {
             Some((at, false)) if at <= now => {
                 turn.cancel = Some((now + INTERRUPT_DEADLINE, true));
                 eprintln!(
-                    "rkat-tui: the cancelled run did not stop within {} s; cancelling it at once",
+                    "rk: the cancelled run did not stop within {} s; cancelling it at once",
                     INTERRUPT_DEADLINE.as_secs()
                 );
                 self.send_interrupt(true);
@@ -1168,12 +1168,12 @@ impl Session {
                 // Otherwise the daemon's idle notice ends the turn.
                 if turn.input_settled || turn.answer.runs.any_seen() {
                     eprintln!(
-                        "rkat-tui: the cancelled run has not confirmed its end; the prompt is answered cancelled (the run may still report in the daemon)"
+                        "rk: the cancelled run has not confirmed its end; the prompt is answered cancelled (the run may still report in the daemon)"
                     );
                     self.finish(Ok(StopReason::Cancelled));
                 } else {
                     eprintln!(
-                        "rkat-tui: the cancelled prompt's fate is not known yet; it is answered when the agent is idle"
+                        "rk: the cancelled prompt's fate is not known yet; it is answered when the agent is idle"
                     );
                     // Looked at again in an hour (the idle notice comes first).
                     turn.cancel = Some((now + Duration::from_hours(1), true));
@@ -1188,7 +1188,7 @@ impl Session {
     fn on_gone(&mut self) {
         self.notes = None;
         let why = "the workspace daemon closed the connection (it stopped or died)".to_string();
-        eprintln!("rkat-tui: session {}: {why}", self.id);
+        eprintln!("rk: session {}: {why}", self.id);
         self.gone = Some(why.clone());
         self.drop_questions("the workspace daemon's connection ended");
         if self.turn.is_some() {
@@ -1555,7 +1555,7 @@ impl Session {
                 return;
             }
             Err(why) => {
-                eprintln!("rkat-tui: the editor did not answer a permission question: {why}");
+                eprintln!("rk: the editor did not answer a permission question: {why}");
                 return;
             }
         };
@@ -1587,7 +1587,7 @@ impl Session {
                 Ok(Ok(_)) => {}
                 // Another client answered first: the daemon refuses this one.
                 Ok(Err(err)) => tracing::info!(error = %err, "the editor's answer was not taken"),
-                Err(_) => eprintln!("rkat-tui: the daemon did not confirm the editor's answer"),
+                Err(_) => eprintln!("rk: the daemon did not confirm the editor's answer"),
             }
         });
     }
@@ -1701,7 +1701,7 @@ pub async fn watch(
         Err(err) => format!("the session's task failed ({err})"),
         Ok(()) => "the session's task ended".to_string(),
     };
-    eprintln!("rkat-tui: session {id}: {why}");
+    eprintln!("rk: session {id}: {why}");
     let open = std::mem::take(&mut *open.lock());
     for question in open.questions {
         peer.withdraw(question);

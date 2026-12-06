@@ -53,7 +53,7 @@ use crate::mobs::{HelperKey, HelperTag};
 #[derive(Debug, thiserror::Error)]
 pub enum BindError {
     /// The named agent is not live.
-    #[error("no agent `{0}` works in this workspace (rkat-tui --list shows the agents)")]
+    #[error("no agent `{0}` works in this workspace (rk --list shows the agents)")]
     NoSuchAgent(String),
     #[error("an attach that is no probe names the agent it works with")]
     Unnamed,

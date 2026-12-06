@@ -240,7 +240,7 @@ async fn a_new_agent_is_told_about_the_others_whichever_daemon_it_names() {
     let b_name = b.agent().await;
     assert_ne!(b_name, a_name, "a plain start gets a new agent");
     b.wait_for(|m| matches!(m, Msg::Notice { text, .. } if text == &format!(
-        "started a new agent ({b_name}); 1 other works here, 1 idle without a client: /agents picks one (rkat-tui -c joins the most recently active instead of starting a new one)"
+        "started a new agent ({b_name}); 1 other works here, 1 idle without a client: /agents picks one (rk -c joins the most recently active instead of starting a new one)"
     )))
     .await;
 

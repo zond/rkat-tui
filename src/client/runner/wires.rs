@@ -58,7 +58,7 @@ impl Runner {
         self.notice(
             NoticeLevel::Warn,
             format!(
-                "{what}: wires join daemons of one machine through local sockets, and this daemon is not on this one ({why}); run rkat-tui on the daemon's machine to wire its agents"
+                "{what}: wires join daemons of one machine through local sockets, and this daemon is not on this one ({why}); run rk on the daemon's machine to wire its agents"
             ),
         );
         true
@@ -222,14 +222,14 @@ impl Runner {
 /// How `/wire` names an agent on another machine.
 const SSH_SCHEME: &str = "ssh://";
 
-/// The flag of `/wire ssh://…` that names the remote rkat-tui.
-const REMOTE_PROGRAM_FLAG: &str = "--remote-rkat-tui";
+/// The flag of `/wire ssh://…` that names the remote `rk`.
+const REMOTE_PROGRAM_FLAG: &str = "--remote-rk";
 
 /// How long the daemon may take to make a wire over ssh (a few ssh
 /// calls and the link).
 const SSH_WIRE_BOUND: std::time::Duration = std::time::Duration::from_secs(150);
 
-/// `ssh://<host>[/<workspace>/<agent>] [--remote-rkat-tui <path>]` as the
+/// `ssh://<host>[/<workspace>/<agent>] [--remote-rk <path>]` as the
 /// daemon's parameters (no target: list the agents there).
 fn parse_ssh(text: &str) -> Result<protocol::WireSshParams, String> {
     let mut words = text.split_whitespace();
@@ -296,7 +296,7 @@ async fn wire_over_ssh(say: &Say, connection: &Connection, params: protocol::Wir
     if listing {
         let text = if answer.agents.is_empty() {
             format!(
-                "no rkat-tui daemon runs on {host}: start rkat-tui in the workspace there, then /wire ssh://{host}/<workspace>/<agent>"
+                "no rkat-tui daemon runs on {host}: start rk in the workspace there, then /wire ssh://{host}/<workspace>/<agent>"
             )
         } else {
             let rows: Vec<String> = answer
@@ -346,7 +346,7 @@ async fn wire_with(
         say.notice(
             NoticeLevel::Warn,
             format!(
-                "nothing was wired: the daemon of {} is not running; start rkat-tui there, then /wire again",
+                "nothing was wired: the daemon of {} is not running; start rk there, then /wire again",
                 workspace.display()
             ),
         );
@@ -394,10 +394,11 @@ mod tests {
             (p.host.as_str(), p.target.as_deref(), p.program),
             ("me@box", Some("api/main-ab12"), None)
         );
-        let p =
-            parse_ssh("ssh://box//home/u/api/main-ab12 --remote-rkat-tui /opt/rkat-tui").unwrap();
+        let p = parse_ssh("ssh://box//home/u/api/main-ab12 --remote-rk /opt/rk").unwrap();
         assert_eq!(p.target.as_deref(), Some("/home/u/api/main-ab12"));
-        assert_eq!(p.program.as_deref(), Some("/opt/rkat-tui"));
+        assert_eq!(p.program.as_deref(), Some("/opt/rk"));
+        // The flag's name before the rename is no flag now.
+        assert!(parse_ssh("ssh://box/api/main-ab12 --remote-rkat-tui /opt/rk").is_err());
         for listing in ["ssh://box", "ssh://box/"] {
             let p = parse_ssh(listing).unwrap();
             assert_eq!((p.host.as_str(), p.target), ("box", None));
@@ -410,7 +411,7 @@ mod tests {
         assert!(
             parse_ssh("ssh://box/api --other x")
                 .unwrap_err()
-                .contains("--remote-rkat-tui <path>")
+                .contains("--remote-rk <path>")
         );
     }
 

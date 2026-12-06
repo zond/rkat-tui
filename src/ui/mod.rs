@@ -982,7 +982,7 @@ pub enum Effect {
         discard: String,
     },
     /// The `/rehome` picker's confirmed `d`: delete realm `id` (as
-    /// `rkat-tui --remove-state <id> --yes`), then the picker again.
+    /// `rk --remove-state <id> --yes`), then the picker again.
     RemoveState(String),
     /// `/daemon start`: connect to the workspace's daemon again (starting
     /// it when this client may) after the connect failed or the daemon

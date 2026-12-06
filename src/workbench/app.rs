@@ -125,7 +125,7 @@ pub(crate) async fn drive(
     let ui_result = run_ui(app, channels, effect_tx, mouse, histories, drafts).await;
     match tokio::time::timeout(limit, runner).await {
         Ok(Ok(Some(saved))) => eprintln!(
-            "rkat-tui: {} unsent message(s) saved in {}",
+            "rk: {} unsent message(s) saved in {}",
             saved.count,
             saved.path.display()
         ),

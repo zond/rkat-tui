@@ -136,7 +136,7 @@ pub fn tokens(n: u64) -> String {
 /// `text` safe to show: tabs expand to `tab_width` spaces, carriage
 /// returns are dropped, and every other control character (ESC included)
 /// and every bidirectional control ([`is_bidi_control`]) becomes `�`.
-/// Newlines are kept. The TUI draws with it; `rkat-tui --acp` cleans what
+/// Newlines are kept. The TUI draws with it; `rk --acp` cleans what
 /// an editor shows of an approval question with it.
 #[must_use]
 pub fn sanitize(text: &str, tab_width: usize) -> String {

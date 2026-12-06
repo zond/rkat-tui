@@ -470,7 +470,7 @@ pub fn scope_hint(
     format!(
         "`{}` is outside the project and the directories the user allows. The user can allow \
          it at once with `/permissions` (once, for this session or always), or allow `{dir}` by \
-         starting rkat-tui with `{flag} {dir}`, or with `{key} = [\"{dir}\"]` under \
+         starting `rk` with `{flag} {dir}`, or with `{key} = [\"{dir}\"]` under \
          `[confinement]` in their own tui.toml (`~/.rkat/tui/tui.toml`) and a daemon restart \
          (`/daemon stop`){rule}; or use a directory inside the project{temp} instead",
         path.display()

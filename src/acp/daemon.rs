@@ -1,4 +1,4 @@
-//! The workspace's daemon for `rkat-tui --acp`: found or started, attached
+//! The workspace's daemon for `rk --acp`: found or started, attached
 //! once per session, and left at the end as the process model says.
 //!
 //! - Without `--detach` the agent is visibly this process's: a daemon that
@@ -172,10 +172,10 @@ impl Daemon {
         match launch::decide(launch::probe_any(&place.files).await, AttachMode::Auto) {
             Decision::Attach(endpoint) => {
                 if let Some(text) = launch::unapplied_warning(&place.spawn.argv) {
-                    eprintln!("rkat-tui: {text}");
+                    eprintln!("rk: {text}");
                 }
                 eprintln!(
-                    "rkat-tui: attaching to the workspace's running daemon (pid {}); it keeps running when the editor disconnects",
+                    "rk: attaching to the workspace's running daemon (pid {}); it keeps running when the editor disconnects",
                     endpoint.pid
                 );
                 Ok(Self {
@@ -189,11 +189,11 @@ impl Daemon {
                 let token = crate::daemon::endpoint::new_token()
                     .map_err(|err| ClientError::Protocol(err.to_string()))?;
                 let plan = &place.spawn;
-                let mut warn = |text: String| eprintln!("rkat-tui: {text}");
+                let mut warn = |text: String| eprintln!("rk: {text}");
                 let mut started =
                     launch::start(plan, &place.files, Some(&token), place.launch, &mut warn)?;
                 eprintln!(
-                    "rkat-tui: started rkat-tui-mob (pid {}{}, {}; output in {})",
+                    "rk: started rkat-tui-mob (pid {}{}, {}; output in {})",
                     started.pid,
                     started.scope_words(),
                     match place.launch {
@@ -228,11 +228,11 @@ impl Daemon {
                     // ours, never stopped by it); ours is stopped.
                     Ok(endpoint) => {
                         eprintln!(
-                            "rkat-tui: another rkat-tui-mob (pid {}) came up first for this workspace; attaching to it",
+                            "rk: another rkat-tui-mob (pid {}) came up first for this workspace; attaching to it",
                             endpoint.pid
                         );
                         if child {
-                            eprintln!("rkat-tui: {}", stop_child(pid, exited).await);
+                            eprintln!("rk: {}", stop_child(pid, exited).await);
                         }
                         Ok(Self {
                             place,
@@ -244,7 +244,7 @@ impl Daemon {
                     Err(err) => {
                         // A child that did not come up is not left behind.
                         if child {
-                            eprintln!("rkat-tui: {}", stop_child(pid, exited).await);
+                            eprintln!("rk: {}", stop_child(pid, exited).await);
                         }
                         Err(err)
                     }
@@ -405,7 +405,7 @@ async fn leave_session(leaving: &Leaving, detach: bool) -> (String, bool) {
         return (
             match leave(&leaving.connection, false).await {
                 Ok(_) => format!(
-                    "detached: agent {agent} keeps running in the workspace daemon; rkat-tui -c attaches to it"
+                    "detached: agent {agent} keeps running in the workspace daemon; rk -c attaches to it"
                 ),
                 Err(err) => format!("detached; the daemon was not told ({err}) and keeps running"),
             },
@@ -419,7 +419,7 @@ async fn leave_session(leaving: &Leaving, detach: bool) -> (String, bool) {
             true,
         ),
         Ok(Left::Quit(protocol::QuitOutcome::Retired { .. })) => (
-            format!("agent {agent} retired; its conversation stays (rkat-tui --resume lists it)"),
+            format!("agent {agent} retired; its conversation stays (rk --resume lists it)"),
             false,
         ),
         Ok(Left::Quit(protocol::QuitOutcome::Left { .. })) => (
@@ -429,7 +429,7 @@ async fn leave_session(leaving: &Leaving, detach: bool) -> (String, bool) {
         Ok(Left::Quit(protocol::QuitOutcome::Ask { reason, .. })) => (
             match leave(&leaving.connection, false).await {
                 Ok(_) => format!(
-                    "the workspace daemon keeps running ({reason}): agent {agent} was detached; rkat-tui -c attaches to it"
+                    "the workspace daemon keeps running ({reason}): agent {agent} was detached; rk -c attaches to it"
                 ),
                 Err(err) => format!(
                     "the workspace daemon keeps running ({reason}); the detach was not recorded ({err})"
@@ -440,7 +440,7 @@ async fn leave_session(leaving: &Leaving, detach: bool) -> (String, bool) {
         Ok(Left::Detached) => (format!("agent {agent} detached"), false),
         Err(err) => (
             format!(
-                "agent {agent}: the daemon did not answer the quit ({err}); it may still be running: rkat-tui --list shows it"
+                "agent {agent}: the daemon did not answer the quit ({err}); it may still be running: rk --list shows it"
             ),
             false,
         ),

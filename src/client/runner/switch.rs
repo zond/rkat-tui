@@ -307,7 +307,7 @@ impl Runner {
     }
 
     /// The agent picker's "new agent" row: this client attaches again,
-    /// bound to an agent seated for it, as a plain `rkat-tui` start is; the
+    /// bound to an agent seated for it, as a plain `rk` start is; the
     /// agent left keeps running (detached when this was its last client).
     pub(super) fn new_agent(&mut self) {
         if self.turn.is_open() || self.switches.running {
@@ -371,7 +371,7 @@ impl Runner {
         if self.config.address.is_some() {
             Some("/rehome works on this machine's workspace only; run it there")
         } else if self.config.reroot.is_none() {
-            Some("this client cannot be re-rooted; use rkat-tui --rehome from the shell")
+            Some("this client cannot be re-rooted; use rk --rehome from the shell")
         } else {
             None
         }
@@ -427,7 +427,7 @@ impl Runner {
     }
 
     /// The `/rehome` picker's confirmed `d`: delete realm `id` as
-    /// `rkat-tui --remove-state <id> --yes` does (never this workspace's
+    /// `rk --remove-state <id> --yes` does (never this workspace's
     /// own), then the picker again with the outcome under its rows.
     pub(super) fn remove_state(&mut self, id: String) {
         use crate::bootstrap::realm_home;
@@ -712,7 +712,7 @@ impl Runner {
                             say.notice(
                                 NoticeLevel::Error,
                                 format!(
-                                    "{done}, but this rkat-tui cannot run there: {err}; start rkat-tui in {}",
+                                    "{done}, but this rkat-tui cannot run there: {err}; start rk in {}",
                                     done.home.manifest.path.display()
                                 ),
                             );

@@ -72,7 +72,7 @@ impl Runner {
                     say.farewell(
                     NoticeLevel::Info,
                     format!(
-                        "agent {agent} retired; its conversation stays (rkat-tui --resume lists it){schedules}; the daemon (pid {pid}) keeps running for the other clients"
+                        "agent {agent} retired; its conversation stays (rk --resume lists it){schedules}; the daemon (pid {pid}) keeps running for the other clients"
                     ),
                 );
                     QuitDecision::Retire
@@ -153,7 +153,7 @@ impl Runner {
         match (departure, answered) {
             (Departure::Detach, Ok(())) => self.farewell(
                 NoticeLevel::Info,
-                format!("detached: agent {agent} keeps running in the daemon (pid {pid}); rkat-tui -c reattaches"),
+                format!("detached: agent {agent} keeps running in the daemon (pid {pid}); rk -c reattaches"),
             ),
             (Departure::Detach, Err(err)) => self.farewell(
                 NoticeLevel::Warn,
@@ -239,8 +239,8 @@ impl Runner {
 /// How the user stops the daemon by hand (`pid` when known).
 fn stop_by_hand(pid: Option<u32>) -> String {
     match pid {
-        Some(pid) => format!("rkat-tui --list shows it, `kill {pid}` stops it"),
-        None => "rkat-tui --list shows it and its pid, `kill <pid>` stops it".to_string(),
+        Some(pid) => format!("rk --list shows it, `kill {pid}` stops it"),
+        None => "rk --list shows it and its pid, `kill <pid>` stops it".to_string(),
     }
 }
 

@@ -431,7 +431,7 @@ async fn attach_as_typed(root: &std::path::Path, extra: &[&str]) -> Client {
     .await
 }
 
-/// The start semantics: the first `rkat-tui` takes the daemon's
+/// The start semantics: the first `rk` takes the daemon's
 /// first agent; a second one in the same workspace starts a new agent and
 /// is told so, with the others counted; `-c` joins the most recently active
 /// one.

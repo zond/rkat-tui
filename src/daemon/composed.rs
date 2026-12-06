@@ -3,7 +3,7 @@
 //! the daemon's own notes ([`composed_input`]: the waited note and the
 //! memory-kill note among them), the helpers' endings held before the
 //! user's words ([`split_held`]), the waited note after them
-//! ([`before_waited`]) and `/compact`'s quiet prompt ([`COMPACT_PROMPT`]). Pure; the TUI's transcript and `rkat-tui --acp`'s
+//! ([`before_waited`]) and `/compact`'s quiet prompt ([`COMPACT_PROMPT`]). Pure; the TUI's transcript and `rk --acp`'s
 //! history replay both read stored conversations through these.
 
 /// The prompt of the run `/compact` starts on an idle agent so that its

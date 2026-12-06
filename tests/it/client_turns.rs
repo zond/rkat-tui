@@ -1610,7 +1610,7 @@ async fn status_report_names_the_session_and_the_workspace() {
     let mut rig = Attached::start(&ws.root, &llm).await;
     rig.send(Effect::StatusReport);
     let msg = rig
-        .wait_for(|msg| matches!(msg, Msg::Notice { text, .. } if text.starts_with("rkat-tui ")))
+        .wait_for(|msg| matches!(msg, Msg::Notice { text, .. } if text.starts_with("rk ")))
         .await;
     let Msg::Notice { text, .. } = msg else {
         unreachable!()
@@ -1638,7 +1638,13 @@ async fn status_report_names_the_session_and_the_workspace() {
         text.contains(&format!("workspace: {}", ws.root.display())),
         "{text}"
     );
-    assert!(text.contains("attached to the workspace daemon"), "{text}");
+    assert!(
+        text.starts_with(&format!(
+            "rk {} (attached to the workspace daemon)",
+            rkat_tui::BUILD
+        )),
+        "{text}"
+    );
     assert!(text.contains("approval gate: in the daemon"), "{text}");
     // The daemon's side (`rkat/report`): the realm, the shell's
     // confinement, the permission mode, the realm rules file and the

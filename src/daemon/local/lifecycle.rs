@@ -41,7 +41,7 @@ impl Local {
                     ))
                 }
                 SwitchError::OtherAgent { .. } => Refusal::switch_failed(format!(
-                    "{err}, which has quit: `rkat-tui --resume <id>` seats it again on it"
+                    "{err}, which has quit: `rk --resume <id>` seats it again on it"
                 )),
                 _ => err.into(),
             })?;

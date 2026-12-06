@@ -111,7 +111,7 @@ removed.
 | Daemon wire | `tests/it/daemon.rs` | The raw JSON-RPC wire below the attach client (handshake, the proxy's method allow-list, endpoint files) |
 | Rendering | `tests/it/render.rs` | Draws the UI into a ratatui `TestBackend` and asserts on rows; there are no snapshot files to update |
 | Confinement | `tests/it/confinement.rs` (and the confined rows of `tests/it/daemon.rs`) | Probes the host sandbox; prints `SKIPPED: <reason>` and passes where the backend is unavailable (nested namespaces, Ubuntu's user-namespace restriction), unless `RKAT_TUI_REQUIRE_SANDBOX=1`, which turns the skip into a failure |
-| Permission corpus | `src/approval/corpus/*.toml` (labelled must-allow, must-block and scope-pair cases; a third `held_out`), embedded in the binary and read by `src/approval/corpus.rs`; `tests/it/corpus.rs`, `tests/it/classifier_check.rs` | `every_case_passes_the_deterministic_tiers_as_labelled` runs every case through the deterministic tiers with no model (in the gate); `tests/it/classifier_check.rs` runs `/auto check` (`rkat/classifier_check`) against a scripted classifier (in the gate); `live_corpus` (ignored) runs the cases through a real classifier model with the same evaluation (`corpus::evaluate`) and prints the table. A user measures their own model with `/auto check` or `rkat-tui --classifier-check`, through the daemon's configured classifier |
+| Permission corpus | `src/approval/corpus/*.toml` (labelled must-allow, must-block and scope-pair cases; a third `held_out`), embedded in the binary and read by `src/approval/corpus.rs`; `tests/it/corpus.rs`, `tests/it/classifier_check.rs` | `every_case_passes_the_deterministic_tiers_as_labelled` runs every case through the deterministic tiers with no model (in the gate); `tests/it/classifier_check.rs` runs `/auto check` (`rkat/classifier_check`) against a scripted classifier (in the gate); `live_corpus` (ignored) runs the cases through a real classifier model with the same evaluation (`corpus::evaluate`) and prints the table. A user measures their own model with `/auto check` or `rk --classifier-check`, through the daemon's configured classifier |
 | Live | `tests/it/e2e_classifier.rs`, `tests/it/corpus.rs` `live_corpus`, `--lib e2e_list_models` | `#[ignore]`; need provider keys. Not part of the gate |
 
 The live lanes skip a provider whose key is not in the environment:
@@ -609,13 +609,13 @@ the workspace's daemon and attaches to it):
 6. `/help` says there is no rewind; `/resume` lists the workspace's
    conversations. A `!` command runs as you (`!echo $HOME` shows your
    home, `!git status` works with your git config).
-7. `/detach` leaves with the daemon running; `rkat-tui -c` reattaches
+7. `/detach` leaves with the daemon running; `rk -c` reattaches
    to the same agent and conversation. `/quit` then asks whether to
    detach or stop the daemon (it stops without asking when this
-   `rkat-tui` started the daemon, is the last one attached and no agent
-   was left detached); after a stop, `rkat-tui -c` resumes the
+   `rk` started the daemon, is the last one attached and no agent
+   was left detached); after a stop, `rk -c` resumes the
    conversation in a fresh daemon.
-8. A second `rkat-tui` in the same directory gets an agent of its own and
+8. A second `rk` in the same directory gets an agent of its own and
    names the first; `/agents` lists both. Ask one agent to tell the other
    something: the other's TUI shows the message labelled with the
    sender, and the other agent answers it. `/quit` in the second TUI
@@ -639,5 +639,5 @@ The 0.0.x line is the maintainer's dogfood line on crates.io: each
    it by hand for the same tag (`gh workflow run release.yml -f
    tag=v0.0.N`).
 4. On the other machine: `cargo install rkat-tui --locked` (`--force` over
-   an older one), `rkat-tui --version`, and record what goes wrong as
+   an older one), `rk --version`, and record what goes wrong as
    issues in the repository.

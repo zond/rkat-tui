@@ -9,7 +9,7 @@
 //! message does (a turn, or steered into the running one at its next
 //! step); the transcript shows what the user typed ([`typed`]), live,
 //! queued, from another client and restored alike. The TUI and
-//! `rkat-tui --acp` both call skills through this one module.
+//! `rk --acp` both call skills through this one module.
 
 use crate::bootstrap::skills::CallableSkill;
 

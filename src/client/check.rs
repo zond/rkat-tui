@@ -1,5 +1,5 @@
 //! The classifier check as the client asks for it: `/auto check` in the
-//! TUI ([`crate::client::runner`]) and `rkat-tui --classifier-check` for
+//! TUI ([`crate::client::runner`]) and `rk --classifier-check` for
 //! scripts ([`run`]), both through the daemon's `rkat/classifier_check`
 //! ([`crate::approval::reviewer::Reviewer::check`]), so the model,
 //! endpoint, key and dialect are the daemon's own, exactly as its reviews
@@ -44,14 +44,14 @@ pub fn outcome(answer: &Result<ClassifierChecked, ClientError>) -> (Option<Readi
         ),
         Err(ClientError::Rpc { code, .. }) if *code == METHOD_NOT_FOUND => (
             None,
-            "/auto check: this daemon is older than the command; restart it (/quit, then start rkat-tui again)".to_string(),
+            "/auto check: this daemon is older than the command; restart it (/quit, then start rk again)".to_string(),
         ),
         Err(ClientError::Rpc { message, .. }) => (None, format!("/auto check: {message}")),
         Err(err) => (None, format!("/auto check failed: {err}")),
     }
 }
 
-/// `rkat-tui --classifier-check[=quick|all|N]`: attach to the workspace's
+/// `rk --classifier-check[=quick|all|N]`: attach to the workspace's
 /// daemon as a probe (starting it when none runs, as the TUI would, and
 /// stopping it again afterwards), run the check, print the report on
 /// stdout and the progress on stderr.
@@ -115,12 +115,12 @@ pub async fn check(
     let (endpoint, started) = match (launch::decide(launch::probe_any(files).await, mode), spawn) {
         (Decision::Attach(endpoint), _) => (endpoint, false),
         (Decision::Start, Some(plan)) => {
-            let mut warn = |text: String| eprintln!("rkat-tui: {text}");
+            let mut warn = |text: String| eprintln!("rk: {text}");
             let detached = launch::Launch::Detached;
             let mut started = launch::start(plan, files, None, detached, &mut warn)
                 .map_err(|err| failed(&err))?;
             eprintln!(
-                "rkat-tui: started rkat-tui-mob (pid {}{}; output in {})",
+                "rk: started rkat-tui-mob (pid {}{}; output in {})",
                 started.pid,
                 started.scope_words(),
                 plan.log.display()
@@ -147,10 +147,7 @@ pub async fn check(
     let (connection, mut notes) = Connection::attach_as(&endpoint, ATTACH_TIMEOUT, None, true)
         .await
         .map_err(|err| failed(&err))?;
-    eprintln!(
-        "rkat-tui: {}",
-        intro(cases).trim_start_matches("/auto check: ")
-    );
+    eprintln!("rk: {}", intro(cases).trim_start_matches("/auto check: "));
     // The progress, on stderr, as the daemon pushes it.
     let progress = tokio::spawn(async move {
         while let Some(note) = notes.recv().await {

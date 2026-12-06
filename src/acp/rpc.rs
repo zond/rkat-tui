@@ -512,7 +512,7 @@ impl Rpc {
                 Frame::Answer { id, result } => {
                     if !self.peer.answered(&id, result) {
                         eprintln!(
-                            "rkat-tui: the editor answered request {id}, which this agent did not send (or was answered already); ignored"
+                            "rk: the editor answered request {id}, which this agent did not send (or was answered already); ignored"
                         );
                     }
                 }

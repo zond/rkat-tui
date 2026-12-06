@@ -53,7 +53,7 @@ impl Markers {
 }
 
 /// The stand-in for `ssh`: control calls answered as the remote's
-/// `rkat-tui --wire-remote` would, links forwarded in this process.
+/// `rk --wire-remote` would, links forwarded in this process.
 pub struct FakeSsh {
     /// The remote machine's daemons' endpoint files.
     remote: Vec<PathBuf>,
@@ -69,6 +69,8 @@ pub struct FakeSsh {
     unnoticed: Arc<Mutex<Vec<HeldForward>>>,
     /// The ops called, in order.
     pub ops: Mutex<Vec<String>>,
+    /// The remote program each call and link ran, in order.
+    pub programs: Mutex<Vec<String>>,
 }
 
 impl FakeSsh {
@@ -80,6 +82,7 @@ impl FakeSsh {
             late: Arc::new(AtomicBool::new(false)),
             unnoticed: Arc::new(Mutex::new(Vec::new())),
             ops: Mutex::new(Vec::new()),
+            programs: Mutex::new(Vec::new()),
         })
     }
 
@@ -126,7 +129,7 @@ fn forward(listen: &Path, target: PathBuf) -> tokio::task::JoinHandle<()> {
 }
 
 /// A link: its `-L` socket here goes with it (ssh's own), its `-R` socket
-/// there with the end of its hold there (`rkat-tui --wire-remote`'s
+/// there with the end of its hold there (`rk --wire-remote`'s
 /// [`HeldForward`]), at once or, `late`, after the next link is up.
 struct FakeLink {
     cut: tokio::sync::oneshot::Receiver<()>,
@@ -169,10 +172,11 @@ impl Transport for FakeSsh {
     fn call(
         &self,
         host: &SshHost,
-        _program: &str,
+        program: &str,
         request: Request,
     ) -> BoxFuture<'_, Result<Reply, RemoteError>> {
         let host = host.clone();
+        self.programs.lock().push(program.to_string());
         Box::pin(async move {
             let op = serde_json::to_value(&request).unwrap()["op"]
                 .as_str()
@@ -193,6 +197,7 @@ impl Transport for FakeSsh {
     ) -> BoxFuture<'_, Result<Box<dyn LinkRun>, RemoteError>> {
         Box::pin(async move {
             self.ops.lock().push("link".into());
+            self.programs.lock().push(spec.program.clone());
             if !self.up.load(Ordering::SeqCst) {
                 return Err(Self::unreachable(&spec.host));
             }
@@ -529,6 +534,11 @@ async fn an_ssh_wire_carries_messages_both_ways_and_survives_drops_and_restarts(
         ["list", "card", "link", "wire"],
         "the card exchange and one link"
     );
+    assert_eq!(
+        *ssh.programs.lock(),
+        ["rk"; 4],
+        "with no program named, the remote command is `rk`"
+    );
 
     // A to B, and back.
     *to_beta.lock() = {
@@ -607,9 +617,17 @@ async fn an_ssh_wire_carries_messages_both_ways_and_survives_drops_and_restarts(
     c.quit().await;
     ssh.notice_late(true);
     a.stop().await;
+    ssh.programs.lock().clear();
     let llm = ScriptedLlmClient::new(script(&to_beta, "from A2"));
     let a = start_with_ssh(&root, &llm, &ssh).await;
     link_is(&a, "up").await;
+    // The stored wire names no program: its link runs `rk` there, the
+    // command decided at use, not one recorded when it was made.
+    let programs = ssh.programs.lock().clone();
+    assert!(
+        !programs.is_empty() && programs.iter().all(|p| p == "rk"),
+        "{programs:?}"
+    );
     let result = turn(&a, &llm, "SEND afterrestart").await;
     assert!(result.contains("\"acked\""), "{result}");
     markers.set("b.restarted", "");
@@ -645,7 +663,7 @@ async fn an_ssh_wire_carries_messages_both_ways_and_survives_drops_and_restarts(
 }
 
 /// A host that cannot be reached: nothing is wired, and the words say to
-/// make `ssh <host> true` work; no daemon there says to start rkat-tui
+/// make `ssh <host> true` work; no daemon there says to start rk
 /// there; a host ssh could read as an option is refused before any launch.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_ssh_wire_that_cannot_be_made_says_why() {
@@ -660,7 +678,7 @@ async fn an_ssh_wire_that_cannot_be_made_says_why() {
     let (level, text) = notice(&mut c, "nothing was wired").await;
     assert_eq!(level, NoticeLevel::Warn);
     assert!(
-        text.contains("start rkat-tui in that workspace there first"),
+        text.contains("start rk in that workspace there first"),
         "{text}"
     );
     // The host down.
@@ -687,8 +705,8 @@ async fn an_ssh_wire_that_cannot_be_made_says_why() {
 const STATE: &str = "RKAT_TUI_SSH_WIRE_STATE";
 
 /// The real-ssh run's remote side: a daemon whose endpoint file is in the
-/// state home the private sshd's sessions get, so `rkat-tui
-/// --wire-remote` there finds it.
+/// state home the private sshd's sessions get, so `rk --wire-remote`
+/// there finds it.
 async fn real_remote_side(markers: Markers, state: PathBuf) {
     let (_ws, root) = workspace("beta");
     let to_alpha = Arc::new(Mutex::new(String::new()));
@@ -765,7 +783,7 @@ fn run(program: &str, args: &[&str]) {
 /// A real `ssh` to a private `sshd` of this user on a loopback port (its
 /// own host key, `authorized_keys` and client key, all in a temporary
 /// directory; `~/.ssh` is never read or written): `/wire ssh://box/…`
-/// with `--remote-rkat-tui` naming this build's binary, a message each
+/// with `--remote-rk` naming this build's binary, a message each
 /// way, the link killed here while the other machine notices it only
 /// after the next link is up (both ways work after), the wire removed from
 /// the `/wire` picker. Ignored: it needs `/usr/sbin/sshd` and `ssh-keygen`.
@@ -873,9 +891,9 @@ async fn a_real_ssh_wire_carries_messages_both_ways() {
     let options = Running::options(&root, &llm).with_transport(Arc::new(ssh));
     let a = Running::start_with(&args_for(&root), options).await;
     let mut c = client(&root).await;
-    let bin = env!("CARGO_BIN_EXE_rkat-tui");
+    let bin = env!("CARGO_BIN_EXE_rk");
     c.send(Effect::Wire(Some(format!(
-        "ssh://box/beta/{b_agent} --remote-rkat-tui {bin}"
+        "ssh://box/beta/{b_agent} --remote-rk {bin}"
     ))));
     let (level, text) = notice(&mut c, "wired").await;
     assert_eq!(

@@ -137,7 +137,7 @@ mod tests {
             let handled = parsed(spec.name).into_iter().any(|c| editor(c).is_some());
             assert_eq!(
                 handled, spec.editor,
-                "/{}: marked for editors {}, handled by rkat-tui --acp {handled}",
+                "/{}: marked for editors {}, handled by rk --acp {handled}",
                 spec.name, spec.editor
             );
         }

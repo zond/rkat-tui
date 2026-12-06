@@ -124,7 +124,8 @@ impl Runner {
 
     pub(super) fn status_report(&self) {
         let mut lines = vec![format!(
-            "rkat-tui {} (attached to the workspace daemon)",
+            "{} {} (attached to the workspace daemon)",
+            crate::COMMAND,
             crate::BUILD
         )];
         match self.conn.link() {
@@ -1030,7 +1031,7 @@ pub fn others_notice(agents: &[protocol::AgentRow], mine: &str, new: bool) -> Op
         let verb = if count == 1 { "works" } else { "work" };
         let noun = if count == 1 { "other" } else { "others" };
         return Some(format!(
-            "started a new agent ({mine}); {count} {noun} {verb} here{idle}: /agents picks one (rkat-tui -c joins the most recently active instead of starting a new one)"
+            "started a new agent ({mine}); {count} {noun} {verb} here{idle}: /agents picks one (rk -c joins the most recently active instead of starting a new one)"
         ));
     }
     let states: Vec<String> = others

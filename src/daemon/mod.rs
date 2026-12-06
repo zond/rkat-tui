@@ -107,7 +107,7 @@ pub const ENDPOINT_NAME: &str = "mob.endpoint";
 pub const DEFAULT_LISTEN: &str = "127.0.0.1:0";
 
 /// Command-line arguments of `rkat-tui-mob`: its own flags, then every
-/// `rkat-tui` flag that shapes the engine (realm, model, endpoints,
+/// `rk` flag that shapes the engine (realm, model, endpoints,
 /// confinement, trust, `--set`). The UI-only ones (`--resume`, `-c`, a
 /// prompt, mouse) are refused.
 #[derive(Parser, Debug, Clone)]
@@ -129,13 +129,13 @@ pub struct DaemonCli {
     #[arg(long, value_name = "PATH")]
     pub endpoint_file: Option<PathBuf>,
 
-    /// The engine flags shared with `rkat-tui`.
+    /// The engine flags shared with `rk`.
     #[command(flatten)]
     pub tui: Args,
 }
 
 impl DaemonCli {
-    /// Refuse the `rkat-tui` flags that mean nothing to a daemon.
+    /// Refuse the `rk` flags that mean nothing to a daemon.
     ///
     /// # Errors
     ///

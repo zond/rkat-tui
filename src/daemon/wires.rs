@@ -412,7 +412,7 @@ impl Wires {
     }
 
     /// The agents of the daemons running on `host` (`program`: the
-    /// remote rkat-tui).
+    /// remote `rk`).
     ///
     /// # Errors
     ///
@@ -1393,7 +1393,7 @@ mod tests {
         card.address = "uds:///r/wire/s-0123456789abcdef.sock".into();
         card.via = Some(Via {
             host: "me@box".into(),
-            program: Some("/opt/rkat-tui".into()),
+            program: Some("/opt/rk".into()),
             remote_target: "/b/r/wire/main-cd34.sock".into(),
             remote_forward: "/b/r/wire/s-0123456789abcdef.sock".into(),
             remote_limit: 103,
@@ -1401,5 +1401,43 @@ mod tests {
         });
         std::fs::write(&file, serde_json::to_vec(&records).unwrap()).unwrap();
         assert_eq!(Records::read(&file).unwrap(), records);
+    }
+
+    /// An ssh wire stored by a release from before the client's rename
+    /// (0.1.15, whose remote command was `rkat-tui`) records no program
+    /// when the user named none: its link, made again from the record,
+    /// runs `rk --wire-remote` there. A program the user named stays theirs.
+    #[test]
+    fn a_stored_ssh_wire_runs_rk_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(RECORDS_FILE);
+        std::fs::write(
+            &file,
+            br#"{"agents":{"main-ab12":[{"workspace":"/w/other","agent":"main-cd34","peer_id":"p","pubkey":"ed25519:x","address":"uds:///h/r/wire/s-0123456789abcdef.sock","via":{"host":"me@box","remote_target":"/b/r/wire/main-cd34.sock","remote_forward":"/b/r/wire/s-fedcba9876543210.sock","remote_limit":103,"sent_key":"ed25519:y"}}]}}"#,
+        )
+        .unwrap();
+        let records = Records::read(&file).unwrap();
+        let card = &records.agents["main-ab12"][0];
+        let via = card.via.as_ref().unwrap();
+        assert_eq!(via.program, None);
+        // As `spec_of` makes the link's spec from the record.
+        let spec = LinkSpec {
+            host: SshHost::parse(&via.host).unwrap(),
+            program: remote_program(via.program.as_deref()).unwrap(),
+            local_forward: card.address.strip_prefix("uds://").unwrap().into(),
+            remote_target: via.remote_target.clone(),
+            remote_forward: via.remote_forward.clone(),
+            local_target: "/h/r/wire/main-ab12.sock".into(),
+        };
+        let argv = link_argv(&spec, &[], via.remote_limit).unwrap();
+        assert_eq!(argv[argv.len() - 3..], ["me@box", "rk", "--wire-remote"]);
+        let named = Via {
+            program: Some("/opt/rkat-tui".into()),
+            ..via.clone()
+        };
+        assert_eq!(
+            remote_program(named.program.as_deref()).unwrap(),
+            "/opt/rkat-tui"
+        );
     }
 }

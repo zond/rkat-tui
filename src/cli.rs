@@ -1,14 +1,15 @@
-//! Command-line arguments for `rkat-tui`.
+//! Command-line arguments for `rk`, rkat-tui's client.
 
 use clap::{Parser, ValueEnum};
 use std::path::PathBuf;
 
 /// Interactive coding harness for Meerkat.
 #[derive(Parser, Debug, Clone)]
-#[command(name = "rkat-tui", version = crate::BUILD)]
+// `bin_name`: the usage names the command, not whatever path started it.
+#[command(name = crate::COMMAND, bin_name = crate::COMMAND, version = crate::BUILD)]
 #[command(about = "Interactive terminal coding harness for Meerkat")]
 #[command(
-    after_help = "Examples:\n  rkat-tui\n  rkat-tui \"fix the failing test\"\n  rkat-tui --resume last\n  rkat-tui --attach=~/src/other -c\n  rkat-tui --attach=~/src/other\n  rkat-tui --model claude-sonnet-4-6 --classifier-model anthropic:claude-haiku-5-5\n  rkat-tui --endpoint-def litellm=openai=http://localhost:4000,key_env=LITELLM_KEY --model litellm:gpt-5.5\n  rkat-tui --allow 'shell=cargo nextest run*' --set auto.compact=auto\n\nEvery tui.toml setting can be given with --set <dotted.key>=<value> (TOML value; bare words are strings).\n--replace <dotted.key>=<value> sets a key to exactly that value: the files' values of it (and a --set of it) are dropped, lists included, and /set or a file edit do not change it while the daemon runs.\n  rkat-tui --endpoint-def gateway=openai=https://llm.example.net,key_env=GATEWAY_KEY --replace 'endpoints.gateway.models=[\"model-a\", \"model-b\"]'\nCommand-line settings apply after the global and realm tui.toml, before the project file's deny rules.\n\nWhich daemon and which agent are two separate choices: --attach picks the daemon (default: this workspace's), -c or --resume picks an agent in it to join; with neither, you get a new agent."
+    after_help = "Examples:\n  rk\n  rk \"fix the failing test\"\n  rk --resume last\n  rk --attach=~/src/other -c\n  rk --attach=~/src/other\n  rk --model claude-sonnet-4-6 --classifier-model anthropic:claude-haiku-5-5\n  rk --endpoint-def litellm=openai=http://localhost:4000,key_env=LITELLM_KEY --model litellm:gpt-5.5\n  rk --allow 'shell=cargo nextest run*' --set auto.compact=auto\n\nEvery tui.toml setting can be given with --set <dotted.key>=<value> (TOML value; bare words are strings).\n--replace <dotted.key>=<value> sets a key to exactly that value: the files' values of it (and a --set of it) are dropped, lists included, and /set or a file edit do not change it while the daemon runs.\n  rk --endpoint-def gateway=openai=https://llm.example.net,key_env=GATEWAY_KEY --replace 'endpoints.gateway.models=[\"model-a\", \"model-b\"]'\nCommand-line settings apply after the global and realm tui.toml, before the project file's deny rules.\n\nWhich daemon and which agent are two separate choices: --attach picks the daemon (default: this workspace's), -c or --resume picks an agent in it to join; with neither, you get a new agent."
 )]
 pub struct Args {
     /// Optional initial prompt to send as the first turn.
@@ -252,7 +253,7 @@ pub struct Args {
 
     /// Run as an editor's agent: speak the Agent Client Protocol (JSON-RPC)
     /// on standard input and output instead of drawing the terminal UI. An
-    /// editor such as Zed starts `rkat-tui --acp` itself; each of its
+    /// editor such as Zed starts `rk --acp` itself; each of its
     /// sessions is a new agent of the session's workspace's daemon, which
     /// is attached to when it runs and else started as a child of this
     /// process and stopped when the editor disconnects. The engine flags
@@ -444,6 +445,60 @@ mod tests {
         }
     }
 
+    /// The client's command is `rk`: no source line, test or current
+    /// user document tells anyone to run the old name followed by a flag
+    /// or by a format argument before one. The crate's name after `cargo
+    /// install` and the daemon's `rkat-tui-mob` are other words and stay;
+    /// the changelog's released sections and the evidence record are
+    /// history and are not read.
+    #[test]
+    fn nothing_tells_the_user_to_run_the_old_command() {
+        fn rust_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    rust_files(&path, out);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    out.push(path);
+                }
+            }
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut files = Vec::new();
+        rust_files(&root.join("src"), &mut files);
+        rust_files(&root.join("tests"), &mut files);
+        files.extend(["README.md", "docs/manual.md"].map(|f| root.join(f)));
+        // Built so this file does not match itself.
+        let old = ["rkat", "-tui"].concat();
+        let mut found = Vec::new();
+        for file in &files {
+            let text = std::fs::read_to_string(file).unwrap();
+            for (n, line) in text.lines().enumerate() {
+                for (at, _) in line.match_indices(&old) {
+                    let before = &line[..at];
+                    if before
+                        .chars()
+                        .next_back()
+                        .is_some_and(|c| c.is_ascii_alphanumeric())
+                        || before.ends_with("install ")
+                    {
+                        continue; // `meerkat-tui`, the crate in `cargo install`
+                    }
+                    let after = &line[at + old.len()..];
+                    if after.starts_with(" -") || after.starts_with('{') {
+                        found.push(format!("{}:{}: {line}", file.display(), n + 1));
+                    }
+                }
+            }
+        }
+        assert!(files.len() > 100, "{} files read", files.len());
+        assert!(
+            found.is_empty(),
+            "the old command, run:\n{}",
+            found.join("\n")
+        );
+    }
+
     /// `--version` of both binaries prints the build id the attach
     /// handshake compares: the crate version, plus the commit in a checkout.
     #[test]
@@ -457,7 +512,7 @@ mod tests {
         );
         assert_eq!(
             Args::command().render_version(),
-            format!("rkat-tui {}\n", crate::BUILD)
+            format!("rk {}\n", crate::BUILD)
         );
         assert_eq!(
             crate::daemon::DaemonCli::command().render_version(),
@@ -684,5 +739,22 @@ mod tests {
     fn help_renders_without_terminal() {
         let err = Args::try_parse_from(["rkat-tui", "--help"]).unwrap_err();
         assert_eq!(err.kind(), clap::error::ErrorKind::DisplayHelp);
+    }
+
+    /// The usage line and every example name the command `rk`, whatever
+    /// the process was started as.
+    #[test]
+    fn help_names_the_command_rk() {
+        let help = Args::try_parse_from(["/some/path/rkat-tui", "--help"])
+            .unwrap_err()
+            .to_string();
+        assert!(help.contains("Usage: rk [OPTIONS]"), "{help}");
+        assert!(help.contains("\n  rk --resume last\n"), "{help}");
+        let old = ["rkat", "-tui "].concat();
+        assert!(
+            !help.lines().any(|line| line.trim_start().starts_with(&old)),
+            "{help}"
+        );
+        assert!(!help.contains(&format!("{old}-")), "{help}");
     }
 }

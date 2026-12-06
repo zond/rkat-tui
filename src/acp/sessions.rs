@@ -2,11 +2,11 @@
 //! `session/resume` and `session/list`.
 //!
 //! An ACP session id is the id of the conversation the session opened
-//! (the daemon's `SessionId`, a UUID): what `/resume` and `rkat-tui
-//! --resume` name, stored in the realm for as long as the conversation is,
-//! so an id from an earlier `rkat-tui --acp` (or a TUI's conversation)
+//! (the daemon's `SessionId`, a UUID): what `/resume` and `rk --resume`
+//! name, stored in the realm for as long as the conversation is,
+//! so an id from an earlier `rk --acp` (or a TUI's conversation)
 //! still loads. A new session is a new agent's fresh conversation; a
-//! loaded or resumed one is attached as `rkat-tui --resume <id>` attaches:
+//! loaded or resumed one is attached as `rk --resume <id>` attaches:
 //! to the agent that owns the conversation, seated again on it when that
 //! agent retired, and switched back to it (`rkat/resume`) when that agent
 //! moved on to another one. When the owner is live with other clients
@@ -77,17 +77,17 @@ pub fn ignored(mcp_servers: &[Value], system_prompt: bool, directories: bool) {
             })
             .collect();
         eprintln!(
-            "rkat-tui: ignoring the {} MCP server(s) the editor passed ({}): they would run unreviewed; configure MCP servers in tui.toml or .mcp.json instead",
+            "rk: ignoring the {} MCP server(s) the editor passed ({}): they would run unreviewed; configure MCP servers in tui.toml or .mcp.json instead",
             names.len(),
             names.join(", ")
         );
     }
     if system_prompt {
-        eprintln!("rkat-tui: ignoring the editor's system prompt (not offered)");
+        eprintln!("rk: ignoring the editor's system prompt (not offered)");
     }
     if directories {
         eprintln!(
-            "rkat-tui: ignoring the editor's additional directories (not offered): the agent works in its workspace"
+            "rk: ignoring the editor's additional directories (not offered): the agent works in its workspace"
         );
     }
 }
@@ -265,7 +265,7 @@ impl Shared {
                 setting.daemon = setting.spare.take().map(|(_, spare)| spare);
             } else {
                 for line in setting.depart_spare(&self.child).await {
-                    eprintln!("rkat-tui: {line}");
+                    eprintln!("rk: {line}");
                 }
             }
         }
@@ -279,9 +279,11 @@ impl Shared {
             };
             match config.await {
                 Ok(config) => setting.config = Some(Arc::new(config)),
-                Err(err) => eprintln!(
-                    "rkat-tui: the realm config was not read ({err}): no context usage is sent"
-                ),
+                Err(err) => {
+                    eprintln!(
+                        "rk: the realm config was not read ({err}): no context usage is sent"
+                    );
+                }
             }
         }
         let config = setting.config.clone();
@@ -309,7 +311,7 @@ impl Shared {
                         handle.task.abort();
                     }
                     eprintln!(
-                        "rkat-tui: session {id}: its connection to the daemon was gone; attaching again"
+                        "rk: session {id}: its connection to the daemon was gone; attaching again"
                     );
                 }
                 sessions.open.get(id).map(|handle| Here {
@@ -383,7 +385,7 @@ impl Shared {
                 let ours = self.sessions.lock().opening.remove(&number).is_some();
                 if ours {
                     let said = daemon::depart_one(&leaving, self.detach).await;
-                    eprintln!("rkat-tui: {said}");
+                    eprintln!("rk: {said}");
                 }
                 return Err(err);
             }
@@ -421,7 +423,7 @@ impl Shared {
             );
         }
         eprintln!(
-            "rkat-tui: session {id}: agent {agent} of the workspace daemon{}",
+            "rk: session {id}: agent {agent} of the workspace daemon{}",
             match opening {
                 Opening::New => "",
                 Opening::Stored { replay: true, .. } => " (loaded)",
@@ -493,7 +495,7 @@ impl Shared {
                     .is_some_and(|(root, _)| root != &workspace.root)
                 {
                     for line in setting.depart_spare(&self.child).await {
-                        eprintln!("rkat-tui: {line}");
+                        eprintln!("rk: {line}");
                     }
                 }
                 if setting.spare.is_none() {

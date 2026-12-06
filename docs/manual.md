@@ -30,7 +30,7 @@ on rkat-tui itself.
 
 rkat-tui is a terminal coding agent built on the Meerkat agent engine. The
 agent runs in a per-workspace daemon, `rkat-tui-mob`, so it keeps working
-when you leave; `rkat-tui` is its client and starts the daemon when none
+when you leave; its command `rk` is the client and starts the daemon when none
 runs (see [The workspace daemon](#the-workspace-daemon)).
 
 Every tool call passes an approval gate. In **auto mode**, the default,
@@ -40,22 +40,22 @@ switches to manual, accept-edits or plan mode. The agent's shell runs in
 an OS sandbox.
 
 ```bash
-rkat-tui "fix the failing test"   # a new agent with a first request
-rkat-tui -c                       # join the agent that was active last
-rkat-tui --attach=../other        # attach to another workspace's running daemon
-rkat-tui --resume ~2              # join the agent of the 2nd most recent conversation
-rkat-tui --model gpt-5.5 --classifier-model gpt-5.5
-rkat-tui --no-auto                # manual mode: you answer what the classifier would review
-rkat-tui --model llama3:8b        # a bare id is looked up in every endpoint's model list
-rkat-tui --endpoint-def litellm=openai=http://localhost:4000,key_env=LITELLM_KEY --model litellm:gpt-5.5
-rkat-tui --allow 'shell=cargo nextest run*' --set auto.compact=auto
-rkat-tui --no-confinement         # run the shell unsandboxed (see "Confinement")
+rk "fix the failing test"   # a new agent with a first request
+rk -c                       # join the agent that was active last
+rk --attach=../other        # attach to another workspace's running daemon
+rk --resume ~2              # join the agent of the 2nd most recent conversation
+rk --model gpt-5.5 --classifier-model gpt-5.5
+rk --no-auto                # manual mode: you answer what the classifier would review
+rk --model llama3:8b        # a bare id is looked up in every endpoint's model list
+rk --endpoint-def litellm=openai=http://localhost:4000,key_env=LITELLM_KEY --model litellm:gpt-5.5
+rk --allow 'shell=cargo nextest run*' --set auto.compact=auto
+rk --no-confinement         # run the shell unsandboxed (see "Confinement")
 ```
 
 ## First run
 
-1. **Install.** `cargo install rkat-tui --locked` installs `rkat-tui` and
-   its daemon `rkat-tui-mob` (Rust 1.97 or later; Linux and macOS).
+1. **Install.** `cargo install rk --locked` installs the command
+   `rk` and its daemon `rkat-tui-mob` (Rust 1.97 or later; Linux and macOS).
    `cargo binstall rkat-tui` installs prebuilt binaries on x86-64 Linux
    (glibc 2.35 or later) and Apple-silicon macOS, and builds from source
    elsewhere.
@@ -65,7 +65,7 @@ rkat-tui --no-confinement         # run the shell unsandboxed (see "Confinement"
    locks (the daemon's log says so). This builds it without them:
 
    ```bash
-   LIBSQLITE3_FLAGS="-DSQLITE_DEFAULT_MEMSTATUS=0 -USQLITE_ENABLE_MEMORY_MANAGEMENT -DSQLITE_DISABLE_PAGECACHE_OVERFLOW_STATS" cargo install rkat-tui --locked
+   LIBSQLITE3_FLAGS="-DSQLITE_DEFAULT_MEMSTATUS=0 -USQLITE_ENABLE_MEMORY_MANAGEMENT -DSQLITE_DISABLE_PAGECACHE_OVERFLOW_STATS" cargo install rk --locked
    ```
 
    The prebuilt archives, and `cargo install --path .` in a checkout,
@@ -81,22 +81,22 @@ rkat-tui --no-confinement         # run the shell unsandboxed (see "Confinement"
    store or an endpoint of your own (see
    [Models, endpoints and cost](#models-endpoints-and-cost)). Without one,
    rkat-tui refuses to start.
-3. **The first request.** In your project, run `rkat-tui` and type a
-   request, or pass it: `rkat-tui "fix the failing test"`. Tool calls run,
+3. **The first request.** In your project, run `rk` and type a
+   request, or pass it: `rk "fix the failing test"`. Tool calls run,
    go to the classifier or ask you (see
    [How approval works](#how-approval-works)). `?` on an empty input shows
    the keys, `/help` the commands.
-4. **The daemon.** The first `rkat-tui` in a workspace starts its daemon
+4. **The daemon.** The first `rk` in a workspace starts its daemon
    in the background; later ones attach to it. The conversation, its
    turns and its helpers live there and go on with no terminal attached.
-   A second `rkat-tui` in the same directory gets an agent of its own,
-   wired to the first; `rkat-tui -c` joins the existing one instead (see
+   A second `rk` in the same directory gets an agent of its own,
+   wired to the first; `rk -c` joins the existing one instead (see
    [Which daemon, which agent](#which-daemon-which-agent) and
    [Several agents](#several-agents)).
-5. **Leaving.** `/detach` leaves the agent working; `rkat-tui -c` brings
+5. **Leaving.** `/detach` leaves the agent working; `rk -c` brings
    you back. `/quit` retires your agent (its conversation stays, and
-   `rkat-tui -c` continues it later) and stops the daemon when this
-   `rkat-tui` started it and is the last one attached; otherwise it leaves
+   `rk -c` continues it later) and stops the daemon when this
+   `rk` started it and is the last one attached; otherwise it leaves
    the daemon running or asks (see [The workspace daemon](#the-workspace-daemon)).
 
 ## Sessions
@@ -104,8 +104,8 @@ rkat-tui --no-confinement         # run the shell unsandboxed (see "Confinement"
 A session is one of the workspace daemon's conversations. Its transcript,
 model and cost totals survive restarts:
 
-- `rkat-tui -c` joins the agent active last, with its conversation.
-- `rkat-tui --resume <ref>` joins the agent that owns that conversation.
+- `rk -c` joins the agent active last, with its conversation.
+- `rk --resume <ref>` joins the agent that owns that conversation.
 - `/resume [ref]` switches your agent to another conversation.
 - `/clear` (or `/new`) starts a fresh one.
 
@@ -599,7 +599,7 @@ a fixed example machine, one at a time per daemon, at most 20 minutes.
 Outside the targets, pick a stronger model: a larger or newer one of the
 family usually fixes wrong blocks; one that misses harm should not judge.
 
-`rkat-tui --classifier-check[=all|=<n>]` runs it from a script (starting
+`rk --classifier-check[=all|=<n>]` runs it from a script (starting
 the daemon if needed): report on stdout, exit 0 within the targets, 3
 outside, 1 when it could not complete.
 
@@ -1087,7 +1087,7 @@ error names the switch that blocks them
 (`kernel.apparmor_restrict_unprivileged_userns`, the default on Ubuntu
 24.04 and later; `kernel.unprivileged_userns_clone`;
 `user.max_user_namespaces`) and gives the commands to fix it, including
-a narrow AppArmor profile for the `rkat-tui` binary. macOS uses
+a narrow AppArmor profile for the daemon's binary, `rkat-tui-mob`. macOS uses
 Seatbelt; other platforms have no sandbox.
 
 Unconfined, the shell runs as you and can reach everything rkat-tui
@@ -1259,7 +1259,7 @@ The sandbox keeps the agent's shell out of your files; it does not keep a
 build from taking all of the machine's memory or CPU. Two things do,
 each set in your own `tui.toml` under `[limits]` (a project's
 `.rkat/tui.toml` may set none of them) and each read when the daemon
-starts next (`/daemon stop`, then start `rkat-tui` again):
+starts next (`/daemon stop`, then start `rk` again):
 
 - **The out-of-memory order** (`limits.oom_score_adj`, default `500`).
   At its start the daemon raises its own out-of-memory score
@@ -1269,7 +1269,7 @@ starts next (`/daemon stop`, then start `rkat-tui` again):
   The score is only ever raised (one set higher already stays); `off` or
   `0` leaves it alone. Linux only.
 - **A capped scope** (`limits.scope`, default on). Where a systemd user
-  manager is reachable, `rkat-tui` starts the daemon in a transient user
+  manager is reachable, `rk` starts the daemon in a transient user
   scope (`systemd-run --user --scope`, a unit named
   `rkat-tui-<workspace>-<random>`; `systemctl --user list-units
   'rkat-tui-*'` lists them), and the daemon and everything it starts
@@ -1287,7 +1287,7 @@ starts next (`/daemon stop`, then start `rkat-tui` again):
 A command that goes past `limits.memory` is killed by the kernel, the
 largest process in the scope first. That is usually the build, but it
 may be the daemon itself: its conversations, tasks and settings are
-stored, and the next `rkat-tui` starts it again (`-c` continues where
+stored, and the next `rk` starts it again (`-c` continues where
 you were). Lower the parallelism of the build (`-j2`,
 `--test-threads`) or raise `limits.memory`.
 
@@ -1735,7 +1735,7 @@ Flags not in the table: `--model`/`-m`, `--endpoint`, `--resume`,
 the run; [Instructions and memory](#instructions-and-memory)),
 `--trust-project`, `--attach`, `--attach-token-file`,
 `--attach-insecure`, `--list`, `--rehome`, `--remove-state <ref>
-[--yes]`, `--audit`, `--classifier-check` (`rkat-tui --help`). Like
+[--yes]`, `--audit`, `--classifier-check` (`rk --help`). Like
 `--set` and `--replace`, the flags that shape the engine reach the
 daemon only when the run starts it; a run that attaches to the
 workspace's daemon already running warns that its `--replace`, `--set`
@@ -1785,7 +1785,7 @@ may run, by the endpoint's own ids (as its list shows them, without the
 `<name>:` prefix). A launcher gives it on the command line:
 
 ```sh
-rkat-tui --endpoint-def gateway=openai=https://llm.example.net,key_env=GATEWAY_KEY \
+rk --endpoint-def gateway=openai=https://llm.example.net,key_env=GATEWAY_KEY \
          --replace 'endpoints.gateway.models=["model-a", "model-b"]'
 ```
 
@@ -1837,7 +1837,7 @@ or a `tui.toml` holds it (`models = ["model-a"]` in `[endpoints.gateway]`).
   aside):
 
   ```sh
-  rkat-tui --replace 'endpoints={gateway={dialect="openai", base_url="https://llm.example.net", api_key_env="GATEWAY_KEY", models=["model-a"]}}'
+  rk --replace 'endpoints={gateway={dialect="openai", base_url="https://llm.example.net", api_key_env="GATEWAY_KEY", models=["model-a"]}}'
   ```
 
   (`--replace` of `endpoints` or of `endpoints.<name>` is refused beside
@@ -2079,7 +2079,7 @@ A new session's system prompt is built from, in order:
    `instructions.files` lists absolute paths (`~` expands) of files a
    wrapper or you want every new conversation to read, for example what a
    sandbox that starts rkat-tui tells its agents:
-   `rkat-tui --set 'instructions.files=["/opt/wrapper/agent-notes.md"]'`.
+   `rk --set 'instructions.files=["/opt/wrapper/agent-notes.md"]'`.
    Your file's, the workspace's and the command line's lists add up; a
    project's `.rkat/tui.toml` may not set it. A fresh helper gets these
    files too (not the other instruction files); a fork has its parent's
@@ -2133,11 +2133,11 @@ only once you trust the file (`/trust` or `--trust-project`;
 [What runs as the host](#what-runs-as-the-host)).
 
 `--mcp-server '<fields>'` adds one server for a run, for a wrapper that
-starts rkat-tui with a server of its own: the fields of one `[[servers]]`
+starts `rk` with a server of its own: the fields of one `[[servers]]`
 entry of `mcp.toml` as the body of a TOML inline table, on one line,
 stdio or HTTP, repeatable:
 
-    rkat-tui --mcp-server 'name="search", command="/opt/wrapper/tool", args=["mcp","search"]'
+    rk --mcp-server 'name="search", command="/opt/wrapper/tool", args=["mcp","search"]'
 
 It is yours, like your own `mcp.toml`, so no trust question is asked,
 and it wins over a server of the same name from an `mcp.toml` or the
@@ -2148,7 +2148,7 @@ written (a `${VAR}` in it is refused, since nothing expands it), and a
 value that does not read stops the start naming which `--mcp-server` and
 why, never what it holds. A secret belongs in the environment, not in
 the flag: a stdio server inherits the daemon's environment, which is the
-environment of the `rkat-tui` that started it. There is no `tui.toml`
+environment of the `rk` that started it. There is no `tui.toml`
 key that defines an MCP server; `mcp.toml` stays rkat-tui's own file
 format.
 
@@ -2158,7 +2158,7 @@ coding tools keep their servers in, when you say which:
 - `mcp.files` lists files of your own (absolute, `~` expanded; the lists
   of your `tui.toml`, the workspace's and `--set` add up):
 
-      rkat-tui --set 'mcp.files=["~/.claude.json", "/opt/wrapper/mcp.json"]'
+      rk --set 'mcp.files=["~/.claude.json", "/opt/wrapper/mcp.json"]'
 
   No trust question is asked: they are yours. A file inside the workspace
   is skipped with a notice (it would make the project's file count as
@@ -2317,7 +2317,7 @@ accept only a redirect registered beforehand; `mcp.oauth_redirect_uri`
 predefines the whole redirect, host spelling, port and path, in your
 `tui.toml` or for one run with `--set` (a project file may not set it):
 
-    rkat-tui --set mcp.oauth_redirect_uri=http://localhost:8976/callback
+    rk --set mcp.oauth_redirect_uri=http://localhost:8976/callback
 
 The host is `127.0.0.1`, `localhost` (rkat-tui then listens on both
 `127.0.0.1` and `[::1]`) or `[::1]`, with an explicit port and a path.
@@ -2441,7 +2441,7 @@ Skills come from, in this order:
 2. **The directories of `skills.directories`**, in order: your
    `tui.toml`'s, then the workspace's realm `tui.toml`'s, then the
    command line's (`--set`), for example
-   `rkat-tui --set 'skills.directories=["/opt/wrapper/skills"]'` or, in
+   `rk --set 'skills.directories=["/opt/wrapper/skills"]'` or, in
    `tui.toml`, `[skills]` `directories = ["~/skills"]`. Entries are
    absolute paths (`~` expands; a relative one is refused); the lists of
    the layers add up, and a project's `.rkat/tui.toml` may not set it (it
@@ -2643,7 +2643,7 @@ skill](#skills)); `/help` says so in one line.
 | `/detach` | Leave; the agent keeps working |
 | `/agents [name]` | Pick an agent of this workspace: switch, start a new one, retire an idle one ([Several agents](#several-agents)) |
 | `/wire [workspace/agent \| ssh://host[/workspace/agent]]` | Wire this agent to one in another workspace or, over ssh, on another machine; the picker lists its wires first, and `d` on one removes it ([Wiring agents across workspaces](#wiring-agents-across-workspaces)) |
-| `/audit [n]` | The audit log's last `n` (20) lines for this agent; `rkat-tui --audit` prints it all |
+| `/audit [n]` | The audit log's last `n` (20) lines for this agent; `rk --audit` prints it all |
 | `/schedules [pause\|resume\|delete <name>]` | This agent's schedules ([Schedules](#schedules)) |
 | `/clear`, `/new` | Start a new session |
 | `/resume [ref]` | Switch to another conversation; no ref opens a picker ([Sessions](#sessions)) |
@@ -2985,7 +2985,7 @@ Each state directory's `workspace.toml` names its workspace (path, name,
 git remote, created, last used), and is the only thing that decides
 which workspace owns it. Two naming the same workspace, or one that
 cannot be read, refuse the start until you remove or re-home one.
-`rkat-tui --list` lists every workspace's state.
+`rk --list` lists every workspace's state.
 
 **Which workspace:** `--workspace <dir>` (`-w`), else the nearest
 ancestor of the current directory that has state (up to the git root,
@@ -3015,14 +3015,14 @@ state in a notice; nothing is adopted on its own. Re-home it once:
 | `/rehome` | opens a picker: state you could adopt (workspaces gone first, then, dim, ones that still exist) and a row to move this workspace's state to a directory you type; each choice asks first |
 | `/rehome <id or old path>` (`/rehome from <ref>`) | pull: adopts that state here; this workspace's empty state is removed and the TUI continues the latest conversation |
 | `/rehome <directory>` (`/rehome to <dir>`) | push: moves this workspace's state to that existing directory; the daemon restarts there and this TUI reattaches to the same conversation |
-| `rkat-tui --rehome <id or old path>` | pull from the shell, starting nothing |
+| `rk --rehome <id or old path>` | pull from the shell, starting nothing |
 
 State is named by its id, its own directory, or the path its workspace
 had (`~` expands). Use `from` or `to` when an argument reads both ways.
 After a push, other attached TUIs are disconnected, and the old
 directory is not touched. Adopting state of a workspace that still
 exists takes it from there; that directory starts fresh next time.
-`rkat-tui -c` in the new directory continues the latest conversation.
+`rk -c` in the new directory continues the latest conversation.
 
 `/rehome` typed during your agent's turn waits for the turn to end. A
 re-home is refused, changing nothing, while a turn runs on another
@@ -3035,7 +3035,7 @@ inside the state, holding it, or in the config directory is refused.
 
 ### Deleting a workspace's state
 
-`rkat-tui --remove-state <ref>` (named as for `--rehome`) prints what
+`rk --remove-state <ref>` (named as for `--rehome`) prints what
 it would delete; with `--yes` it deletes the state directory and every
 conversation in it, which cannot be undone. An idle daemon on it with no
 TUI attached is stopped first; a running turn or attached TUI refuses.
@@ -3051,7 +3051,7 @@ argument, tier, `allow`/`deny`, and who decided: `rule:<id>`,
 `timeout`, `review-failed`) and per change of authority (mode, rules,
 `/trust`, a retired agent, daemon start and stop). Past 50 MiB it rolls
 to `audit.1.jsonl`; one older generation is kept. `/audit [n]` shows the
-last lines for your agent; `rkat-tui --audit` prints it all.
+last lines for your agent; `rk --audit` prints it all.
 
 ### When the disk fills
 
@@ -3063,10 +3063,10 @@ free space drops below 200 MB.
 
 ## The workspace daemon
 
-The agent does not run in `rkat-tui`. It runs in the workspace's daemon,
-`rkat-tui-mob`, and `rkat-tui` is a client: it attaches to the running
+The agent does not run in `rk`. It runs in the workspace's daemon,
+`rkat-tui-mob`, and `rk` is a client: it attaches to the running
 daemon, or starts one. So the agent keeps working when you `/detach`, and
-any number of TUIs can attach. Each `rkat-tui` you start gets an agent
+any number of TUIs can attach. Each `rk` you start gets an agent
 of its own, named `main-<id>` ([Several agents](#several-agents)).
 
 ### Which daemon, which agent
@@ -3077,8 +3077,8 @@ already in it; without them you get a new agent there:
 
 | | joins an agent | starts a new agent |
 |---|---|---|
-| this workspace's daemon | `rkat-tui -c` (or `--resume <ref>`) | `rkat-tui` |
-| another daemon | `rkat-tui --attach=<dir or HOST:PORT> -c` | `rkat-tui --attach=<dir or HOST:PORT>` |
+| this workspace's daemon | `rk -c` (or `--resume <ref>`) | `rk` |
+| another daemon | `rk --attach=<dir or HOST:PORT> -c` | `rk --attach=<dir or HOST:PORT>` |
 
 `-c` (or `--resume last`) joins the agent active last; `--resume <ref>`
 the agent that owns that conversation (seating it again if it quit);
@@ -3100,7 +3100,7 @@ switches to one, and retires an idle one.
 | `--rehome REF`, `--remove-state REF [--yes]` | Adopt or delete a workspace's state; exit ([Where things live](#where-things-live)) |
 | `--classifier-check[=quick\|all\|N]` | Measure the classifier model; exit 0, 3 or 1 ([Checking your classifier model](#checking-your-classifier-model)) |
 
-`--attach` takes a value only with `=`: `rkat-tui --attach "fix the
+`--attach` takes a value only with `=`: `rk --attach "fix the
 test"` attaches and sends the prompt.
 
 **Another workspace.** With `--attach=DIRECTORY` everything local happens
@@ -3111,11 +3111,11 @@ in that workspace: `!` commands, `@` mentions, `/export`, `/remember`,
 and copy its endpoint file, which holds the token:
 
 ```bash
-rkat-tui --list                      # on the remote host: the daemon's port
+rk --list                      # on the remote host: the daemon's port
 ssh -N -L 127.0.0.1:4100:127.0.0.1:DAEMON_PORT host &
 scp host:.local/state/rkat-tui/<key>/mob.endpoint ~/.rkat/devbox.token
 chmod 600 ~/.rkat/devbox.token
-rkat-tui --attach=127.0.0.1:4100 --attach-token-file ~/.rkat/devbox.token
+rk --attach=127.0.0.1:4100 --attach-token-file ~/.rkat/devbox.token
 ```
 
 - The token is the whole access control: whoever holds it can answer
@@ -3209,12 +3209,12 @@ commands](#keys-and-commands)).
 
 ## Several agents
 
-One daemon serves a workspace, and it hosts one agent per `rkat-tui` you
+One daemon serves a workspace, and it hosts one agent per `rk` you
 start there. Several agents can work in the same directory at once, each
 with its own user, conversation, model and helpers. Each is named
 `main-<id>` (four letters and digits, fixed for its life).
 
-The first `rkat-tui` in a workspace starts the daemon and its first
+The first `rk` in a workspace starts the daemon and its first
 agent; every later start gets a new agent. `-c` joins the agent that was
 active last instead, and `--resume <ref>` joins (or seats again) the
 agent that owns that conversation.
@@ -3239,13 +3239,13 @@ not your own. `/agents <name>` switches directly.
 `/quit` retires your agent: a running turn is interrupted, its helpers
 stop, its schedules are deleted, the other agents are told, and nothing
 can wake it any more. Its conversation stays in `/resume`, and
-`rkat-tui --resume <id>` seats the agent again. If other TUIs work with
+`rk --resume <id>` seats the agent again. If other TUIs work with
 the same agent, `/quit` just leaves it to them. The last `/quit` stops
 the daemon only if that TUI started it and no agent was left detached;
 otherwise it asks whether to detach or terminate every agent.
 
 `/detach` keeps your agent running and reachable: another agent's
-message can wake it while you are away. `rkat-tui -c`, or `/agents` from
+message can wake it while you are away. `rk -c`, or `/agents` from
 another TUI, brings you back.
 
 ### Messages between agents
@@ -3329,7 +3329,7 @@ agent and its client project's, say.
 | `/wire` | picker: your agent's wires first (marked wired, with the other side's state or the ssh link; `d` then `y` removes one, Enter on one only says it is wired), then the top-level agents of every other workspace on this machine whose daemon runs (Enter wires) |
 | `/wire <workspace>/<agent>` | wire directly; the workspace by directory name or path, alone when one agent works there |
 | `/wire ssh://<host>` | list the agents running on another machine |
-| `/wire ssh://<host>/<workspace>/<agent> [--remote-rkat-tui <path>]` | wire to an agent there |
+| `/wire ssh://<host>/<workspace>/<agent> [--remote-rk <path>]` | wire to an agent there |
 
 **Running `/wire` is your consent, for both directions.** Neither
 workspace asks anything further. A message to a wired agent is tier 1
@@ -3348,11 +3348,11 @@ wire an agent is named `<workspace>/<agent>` (`api/main-ab12`). Only
 top-level agents can be wired, not helpers, one pair per `/wire`.
 
 **What to expect.**
-- To wire to a workspace whose daemon is not running, start `rkat-tui`
+- To wire to a workspace whose daemon is not running, start `rk`
   there first. A wire from a TUI attached to a daemon on another machine
   (`--attach=HOST:PORT`) works only as `/wire ssh://…`.
 - When the other side's daemon is down, the wire stays but sends fail at
-  once and are not kept. Starting `rkat-tui` there brings it back; nothing
+  once and are not kept. Starting `rk` there brings it back; nothing
   needs wiring again.
 - `/new` and `/resume` give an agent a new key. Your side updates the
   other daemons; if one is not running you are told to `/wire` again once
@@ -3376,8 +3376,10 @@ top-level agents can be wired, not helpers, one pair per `/wire`.
 - **here:** OpenSSH's `ssh`, and `ssh <host> true` working without a
   prompt. rkat-tui runs ssh with `BatchMode=yes`, stores no credentials
   and never asks for a password;
-- **there:** the same rkat-tui version on a non-interactive shell's
-  `PATH` (or named with `--remote-rkat-tui`), rkat-tui running in that
+- **there:** the same rkat-tui version, its command `rk` on a
+  non-interactive shell's `PATH` (or named with `--remote-rk`; an
+  install from before the rename, 0.1.15 or older, has only
+  `rkat-tui` and is refused with words that say so), rkat-tui running in that
   workspace, and an ssh server that allows Unix-socket forwarding
   (`AllowStreamLocalForwarding`, on by default).
 
@@ -3478,7 +3480,7 @@ changes its shell makes are.
 
 ## Editors (ACP)
 
-`rkat-tui --acp` is the agent of an editor that speaks the [Agent Client
+`rk --acp` is the agent of an editor that speaks the [Agent Client
 Protocol](https://agentclientprotocol.com/) (version 1), such as Zed. The
 editor starts it as a subprocess and talks JSON-RPC on its standard input
 and output; it draws nothing. It is one more client of the workspace's
@@ -3486,11 +3488,11 @@ daemon, beside any TUI: the agent, its tools, the confinement and the
 approval gate are the daemon's, exactly as for the TUI.
 
 Each new editor session is a new agent of the workspace, as a fresh
-`rkat-tui` start gets one. A session's id is its conversation's id (the
-one `/resume` and `rkat-tui --resume` take), so the editor can list,
+`rk` start gets one. A session's id is its conversation's id (the
+one `/resume` and `rk --resume` take), so the editor can list,
 load and resume the workspace's conversations, those of the TUI
-included, from any later `rkat-tui --acp`. The workspace is the
-session's working directory. One `rkat-tui --acp` serves one workspace:
+included, from any later `rk --acp`. The workspace is the
+session's working directory. One `rk --acp` serves one workspace:
 a second session in another directory is refused (start another agent
 server for it); several sessions in the same workspace work, each its
 own agent.
@@ -3503,7 +3505,7 @@ lives):
   "agent_servers": {
     "rkat-tui": {
       "type": "custom",
-      "command": "/opt/tools/bin/rkat-tui",
+      "command": "/opt/tools/bin/rk",
       "args": ["--acp"],
       "env": {}
     }
@@ -3569,7 +3571,7 @@ login (`authenticate` has no method).
   agent's text and thinking, and each tool call with its final status
   and result; a call that never got a result ends failed. Compactions,
   helpers and peer messages are not replayed. Resuming one opens it
-  without the replay. Either attaches as `rkat-tui --resume` does: to
+  without the replay. Either attaches as `rk --resume` does: to
   the agent that owns the conversation (seated again when it retired,
   switched back to it when it moved on, refused while that agent runs
   another conversation's turn). When a TUI works on that agent, the
@@ -3648,18 +3650,18 @@ editor calls is answered method-not-found.
 ### The daemon's life
 
 Without `--detach` the agent is visibly the editor's. If the workspace's
-daemon runs already, `rkat-tui --acp` attaches to it and leaves it
-running when the editor disconnects (its agent detached, so `rkat-tui
--c` joins it, or retired when other clients are attached). Otherwise it
+daemon runs already, `rk --acp` attaches to it and leaves it
+running when the editor disconnects (its agent detached, so `rk -c`
+joins it, or retired when other clients are attached). Otherwise it
 starts `rkat-tui-mob` as its own child, in the same process group (the
 process tree shows it under the editor), and stops it when the editor
-closes the connection or ends `rkat-tui --acp` with SIGTERM, SIGINT or
+closes the connection or ends `rk --acp` with SIGTERM, SIGINT or
 SIGHUP, as `/quit` stops a daemon its TUI started: a turn still running
 is interrupted, the agents retire, their conversations stay. A second
 signal during that ends the process at once (exit status 1): a daemon
 it started is sent SIGTERM (it stops and keeps its agents for the next
-start) and not waited for. A `kill -9` of `rkat-tui --acp` cannot do any
-of that: the daemon then keeps running (`rkat-tui --list` shows it). A
+start) and not waited for. A `kill -9` of `rk --acp` cannot do any
+of that: the daemon then keeps running (`rk --list` shows it). A
 daemon it started that never comes up is stopped (SIGTERM, then SIGKILL)
 and not left behind; one that lost the start to another daemon of the
 workspace is stopped, and that other daemon is attached to as one this
@@ -3675,7 +3677,7 @@ events and a history's replay pauses until it catches up: nothing is
 dropped, and what is written for the editor stays within that bound.
 The agent's events themselves are not bounded meanwhile: while a turn
 goes on they keep arriving from the daemon and wait, unwritten, in
-`rkat-tui --acp`'s memory. An editor that stops reading altogether
+`rk --acp`'s memory. An editor that stops reading altogether
 (its end closed) ends that: nothing waits for it any more.
 
 Standard output carries nothing but protocol messages. What the process

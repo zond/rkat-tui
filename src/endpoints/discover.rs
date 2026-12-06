@@ -35,7 +35,7 @@ fn only_models(section: &EndpointSection) -> bool {
 
 impl EndpointRegistry {
     /// A registry over exactly these endpoints (tests, or a caller that
-    /// resolved them itself: `rkat-tui --acp` over the daemon's).
+    /// resolved them itself: `rk --acp` over the daemon's).
     #[must_use]
     pub fn from_endpoints(endpoints: Vec<Endpoint>) -> Self {
         Self {
