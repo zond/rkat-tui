@@ -175,6 +175,8 @@ mod state_fixtures;
 
 /// The `rkat-tui-mob` daemon's command line and entry point.
 pub use daemon::DaemonCli;
+/// The read-ahead of the daemon's own binary its `main` starts.
+pub use daemon::read_ahead;
 
 /// Run the `rkat-tui-mob` daemon (`daemon::run`), or with `--list`, list
 /// this user's live daemons (`client::list`: a client of each).

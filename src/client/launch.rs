@@ -36,8 +36,11 @@ pub const START_TIMEOUT: Duration = Duration::from_mins(1);
 /// How long the liveness probe waits for the address to accept.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(1);
 
-/// How often the endpoint file is polled while the daemon starts.
-pub const POLL: Duration = Duration::from_millis(100);
+/// How often the endpoint file is polled while the daemon starts: a read
+/// of a small file that is usually absent, so often enough that the
+/// client attaches within a few milliseconds of the daemon serving (a warm
+/// start serves in about 0.1 s).
+pub const POLL: Duration = Duration::from_millis(10);
 
 /// What the endpoint file says about a daemon.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -841,6 +844,42 @@ mod tests {
             let out = std::fs::read_to_string(&log).unwrap();
             assert_eq!(out.trim(), expected);
         }
+    }
+
+    /// The wait for a starting daemon finds its endpoint within one short
+    /// poll of the file appearing (here 110 ms in: found at 120 ms, where a
+    /// 100 ms poll found it at 200 ms).
+    #[tokio::test(start_paused = true)]
+    async fn the_wait_finds_the_endpoint_soon_after_it_appears() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("mob.endpoint");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let live = endpoint(listener.local_addr().unwrap());
+        let (_exit_tx, mut exited) = tokio::sync::oneshot::channel::<DaemonExit>();
+        let started = tokio::time::Instant::now();
+        let writer = {
+            let (file, live) = (file.clone(), live.clone());
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(110)).await;
+                live.write(&file).unwrap();
+            })
+        };
+        let found = wait_for_endpoint(
+            std::slice::from_ref(&file),
+            Duration::from_secs(10),
+            &mut exited,
+            &dir.path().join("log"),
+        )
+        .await
+        .unwrap();
+        let waited = started.elapsed();
+        writer.await.unwrap();
+        assert_eq!(found, live);
+        assert!(
+            waited >= Duration::from_millis(110) && waited <= Duration::from_millis(130),
+            "{waited:?}"
+        );
+        drop(listener);
     }
 
     #[tokio::test]

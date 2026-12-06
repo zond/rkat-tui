@@ -63,7 +63,9 @@ use crate::endpoints::{
     check_catalogued, check_ref, ensure_aliases, needs_lookup, plan_startup, project_endpoints,
 };
 use crate::error::TuiError;
-use crate::models::{ModelCache, ModelLister, fetch_lists, live_lister};
+use crate::models::{
+    ModelCache, ModelLister, START_LIST_BOUND, fetch_lists, fetch_lists_within, live_lister,
+};
 use crate::thinking::ThinkingTable;
 use meerkat_core::lifecycle::run_primitive::AnthropicThinkingConfig;
 
@@ -348,6 +350,9 @@ pub struct Assembled {
     /// The client every session uses instead of resolving credentials
     /// ([`BootstrapOptions::llm_override`]).
     pub llm_override: Option<Arc<dyn LlmClient>>,
+    /// The start-up model's endpoint list this start did without, to read
+    /// once the daemon serves.
+    pub later_listing: Option<LaterListing>,
 }
 
 impl Assembled {
@@ -371,24 +376,10 @@ async fn register_start_model(
     models: Option<&ModelCache>,
     settings: &crate::config::AutoSettings,
 ) -> Result<(), TuiError> {
-    let listed = models.and_then(|cache| cache.entry(choice.endpoint.as_str(), &choice.model));
     match endpoints.get(choice.endpoint.as_str()) {
         Some(endpoint) if endpoint.is_self_hosted() => {
             let classifier = approval::classifier_model(settings, &choice.model);
-            let mut wanted: Vec<(&str, Option<&crate::models::ModelEntry>)> =
-                vec![(choice.model.as_str(), listed)];
-            if classifier != choice.model {
-                let entry = models.and_then(|cache| cache.entry(&endpoint.name, &classifier));
-                wanted.push((classifier.as_str(), entry));
-            }
-            if let Some(Ok(list)) = models.and_then(|cache| cache.get(&endpoint.name)) {
-                for entry in list {
-                    if !wanted.iter().any(|(id, _)| *id == entry.id) {
-                        wanted.push((entry.id.as_str(), Some(entry)));
-                    }
-                }
-            }
-            ensure_aliases(realm_config.runtime(), endpoint, &wanted).await?;
+            self_hosted_aliases(realm_config, endpoint, &choice.model, &classifier, models).await?;
         }
         Some(endpoint) => {
             let config = realm_config
@@ -400,6 +391,109 @@ async fn register_start_model(
         None => {}
     }
     Ok(())
+}
+
+/// The aliases [`register_start_model`] gives a self-hosted `endpoint`:
+/// `model`, the `classifier`'s and every model `models` lists for it, each
+/// with what the list says of it. Returns whether the document changed.
+async fn self_hosted_aliases(
+    realm_config: &RealmConfigStore,
+    endpoint: &crate::endpoints::Endpoint,
+    model: &str,
+    classifier: &str,
+    models: Option<&ModelCache>,
+) -> Result<bool, EndpointError> {
+    let listed = models.and_then(|cache| cache.entry(&endpoint.name, model));
+    let mut wanted: Vec<(&str, Option<&crate::models::ModelEntry>)> = vec![(model, listed)];
+    if classifier != model {
+        let entry = models.and_then(|cache| cache.entry(&endpoint.name, classifier));
+        wanted.push((classifier, entry));
+    }
+    if let Some(Ok(list)) = models.and_then(|cache| cache.get(&endpoint.name)) {
+        for entry in list {
+            if !wanted.iter().any(|(id, _)| *id == entry.id) {
+                wanted.push((entry.id.as_str(), Some(entry)));
+            }
+        }
+    }
+    ensure_aliases(realm_config.runtime(), endpoint, &wanted).await
+}
+
+/// Whether the realm document holds what `endpoint`'s last list said of
+/// `model`: a self-hosted endpoint's alias of it with a context window. A
+/// start on such a model need not wait for the list ([`LaterListing`]).
+fn listed_before(config: &Config, endpoint: &crate::endpoints::Endpoint, model: &str) -> bool {
+    endpoint.is_self_hosted()
+        && config
+            .self_hosted
+            .models
+            .get(&endpoint.engine_model(model))
+            .is_some_and(|alias| alias.context_window.is_some())
+}
+
+/// The start-up model's endpoint list a start did without, because the
+/// realm document holds what the last one said ([`listed_before`]): read
+/// once the daemon serves ([`LaterListing::run`]), and the aliases written
+/// from it as the start would have. Until then the start-up model runs on
+/// the stored alias: its context window (and so the compaction thresholds,
+/// computed at start), output limit and capabilities as the last list gave
+/// them.
+pub struct LaterListing {
+    realm_config: Arc<RealmConfigStore>,
+    endpoint: crate::endpoints::Endpoint,
+    model: String,
+    classifier: String,
+    lister: ModelLister,
+    /// The window the start took from the stored alias.
+    window: Option<u64>,
+}
+
+impl LaterListing {
+    /// Read the list (each request bounded by the lister's own timeout) and
+    /// write the aliases it gives: every session built from then on (a new
+    /// agent or conversation, a helper) gets the new figures, as the
+    /// factory reads the realm document on every build. A list that fails
+    /// changes nothing. A window that changed for the start-up model is
+    /// said in the log: the agents seated at start keep the stored figures
+    /// until they are built again, and the compaction thresholds, computed
+    /// at start, until the daemon starts again.
+    pub async fn run(self) {
+        let results = fetch_lists(&self.lister, vec![self.endpoint.clone()]).await;
+        let (cache, _) = ModelCache::from_results(results);
+        if let Some(Err(err)) = cache.get(&self.endpoint.name) {
+            tracing::warn!(endpoint = %self.endpoint.name, error = %err, "the model list read after the start failed; the stored aliases stay");
+            return;
+        }
+        let window = cache
+            .entry(&self.endpoint.name, &self.model)
+            .and_then(|entry| entry.context_window);
+        match self_hosted_aliases(
+            &self.realm_config,
+            &self.endpoint,
+            &self.model,
+            &self.classifier,
+            Some(&cache),
+        )
+        .await
+        {
+            Ok(changed) => {
+                tracing::info!(endpoint = %self.endpoint.name, changed, "read the model list after the start");
+            }
+            Err(err) => {
+                tracing::warn!(endpoint = %self.endpoint.name, error = %err, "the aliases of the model list read after the start were not written");
+                return;
+            }
+        }
+        if window.is_some() && window != self.window {
+            tracing::warn!(
+                endpoint = %self.endpoint.name,
+                model = %self.model,
+                was = ?self.window,
+                now = ?window,
+                "the start-up model's context window changed; the compaction thresholds follow it at the next start"
+            );
+        }
+    }
 }
 
 /// Open the workspace realm's persistence and take its lease (one daemon
@@ -474,14 +568,30 @@ pub async fn assemble(
         ThinkingTable::validate(std::mem::take(&mut layered.thinking), endpoints.as_slice());
     let (choice, mut models) = plan_model(args, &config, &endpoints, &lister).await?;
     // A configured endpoint is the authority for its models' facts: its
-    // list is read at start even when the model was named explicitly.
+    // list is read even when the model was named explicitly. When the
+    // realm document holds what its last list said of the model, after
+    // the daemon serves; else now, for at most [`START_LIST_BOUND`].
+    let mut list_later = None;
+    let mut list_notices = Vec::new();
     if models.is_none()
         && let Some(endpoint) = endpoints
             .get(choice.endpoint.as_str())
             .filter(|e| !e.is_builtin() && e.has_key())
     {
-        models =
-            Some(ModelCache::from_results(fetch_lists(&lister, vec![endpoint.clone()]).await).0);
+        if listed_before(&config, endpoint, &choice.model) {
+            list_later = Some(endpoint.clone());
+        } else {
+            let results =
+                fetch_lists_within(&lister, vec![endpoint.clone()], START_LIST_BOUND).await;
+            let cache = ModelCache::from_results(results).0;
+            if let Some(Err(err)) = cache.get(&endpoint.name) {
+                list_notices.push(format!(
+                    "endpoint `{}` did not list its models at start ({err}): the model's context window and limits are unknown until a start that reads them",
+                    endpoint.name
+                ));
+            }
+            models = Some(cache);
+        }
     }
     let choice = choice.with_thinking(&thinking);
 
@@ -552,6 +662,14 @@ pub async fn assemble(
         .await
         .map_err(EndpointError::ConfigRead)?;
     let context_window = model_window(&effective, &endpoints, &choice, listed);
+    let later_listing = list_later.map(|endpoint| LaterListing {
+        realm_config: Arc::clone(&realm_config),
+        endpoint,
+        model: choice.model.clone(),
+        classifier: approval::classifier_model(&layered.settings, &choice.model),
+        lister: lister.clone(),
+        window: context_window,
+    });
 
     let host_paths = options.host_paths.clone().unwrap_or_else(HostPaths::detect);
     let realm_root = realm_paths_in(&scope.realms_root, &scope.realm_id).root;
@@ -607,7 +725,7 @@ pub async fn assemble(
         .store_path()
         .map_or_else(|| realm_root.clone(), PathBuf::from);
 
-    let mut notices: Vec<String> = Vec::new();
+    let mut notices: Vec<String> = list_notices;
     let memory = memory_probe(&store_path, manifest.backend, &mut notices);
     let tasks_db = tasks_db(&store_path);
     let factory = build_factory(
@@ -715,6 +833,7 @@ pub async fn assemble(
         daemon_principal,
         notices,
         llm_override: options.llm_override,
+        later_listing,
     })
 }
 
@@ -965,7 +1084,7 @@ pub async fn plan_model(
     };
     let fetch = || async {
         let listable = endpoints.iter().filter(|e| e.has_key()).cloned().collect();
-        ModelCache::from_results(fetch_lists(lister, listable).await).0
+        ModelCache::from_results(fetch_lists_within(lister, listable, START_LIST_BOUND).await).0
     };
     let mut cache = None;
     if request.endpoint.is_none()

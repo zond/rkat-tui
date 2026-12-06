@@ -566,8 +566,9 @@ impl Daemon {
             .project_root
             .clone()
             .with_secret_roots(places.secret_roots());
-        let parts =
+        let mut parts =
             bootstrap::assemble(layers, config, args, options.bootstrap, LEASE_SURFACE).await?;
+        let later_listing = parts.later_listing.take();
         let file = places.choose(&parts.confinement)?;
         let (mut composed, deliveries) = engine::compose(parts, options.policy)?;
         let audit = composed.audit.clone();
@@ -711,6 +712,24 @@ impl Daemon {
             session = %first_agent.session_id,
             "rkat-tui-mob serving"
         );
+        // The start-up model's list the start did without, now that
+        // clients can attach.
+        let later_listing = later_listing.map(|listing| tokio::spawn(listing.run()));
+        // The realm's last use (`--list`, the re-home offers), written now
+        // that the start no longer waits on it.
+        let record_use = {
+            let (realms, workspace) = (
+                composed.scope.realms_root.clone(),
+                composed.scope.context_root.clone(),
+            );
+            tokio::task::spawn_blocking(move || {
+                if let Err(err) = bootstrap::realm_home::record_use(&realms, &workspace) {
+                    // The last use is for people; a manifest that cannot
+                    // be rewritten still names the workspace.
+                    tracing::warn!(error = %err, "the realm manifest's last use was not recorded");
+                }
+            })
+        };
         Ok(Self {
             runtime: composed.runtime,
             config_store: composed.config_store,
@@ -738,6 +757,8 @@ impl Daemon {
                 core.settings.watched(),
             ))
             .chain(composed.tasks)
+            .chain(later_listing)
+            .chain([record_use])
             .collect(),
             local,
         })
@@ -1118,21 +1139,21 @@ async fn start_agents(
     if let Some(gate) = before_catalogs {
         gate.notified().await;
     }
-    for (agent, session) in agents.live() {
+    let reads = agents.live().into_iter().map(|(agent, session)| {
         let origins = Arc::clone(&composed.origins);
-        let read = tokio::spawn(async move {
+        async move {
             if !origins.refresh(&session).await {
                 tracing::info!(
                     %agent,
                     "the agent's tool catalog is read after its first run; until then only rkat-tui's own tools are known to the gate"
                 );
             }
-        });
-        if tokio::time::timeout(CATALOG_AT_START, read).await.is_err() {
-            tracing::info!(
-                "an agent's run is in a turn; its tool catalog is read when the turn allows"
-            );
         }
+    });
+    if !all_within(reads, CATALOG_AT_START).await {
+        tracing::info!(
+            "an agent's run is in a turn; its tool catalog is read when the turn allows"
+        );
     }
     Ok(FirstAgent {
         mob_id: meerkat_mob::MobId::from(MOB_ID),
@@ -1406,10 +1427,23 @@ const ENDINGS_SETTLE: std::time::Duration = std::time::Duration::from_secs(10);
 /// How long the managed mobs get to shut down at exit.
 const MOB_SHUTDOWN: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// How long the start waits for an agent's tool catalog before it serves
+/// How long the start waits for the agents' tool catalogs before it serves
 /// (an idle agent's is read well within it; a read behind a running turn
 /// goes on in the background).
 const CATALOG_AT_START: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Run each of `tasks` on a task of its own, all at once, and wait at most
+/// `bound` for them together; one still running then goes on in the
+/// background. Whether every one ended within it.
+async fn all_within<F>(tasks: impl IntoIterator<Item = F>, bound: std::time::Duration) -> bool
+where
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
+    let running: Vec<_> = tasks.into_iter().map(tokio::spawn).collect();
+    tokio::time::timeout(bound, futures::future::join_all(running))
+        .await
+        .is_ok()
+}
 
 /// Shut the managed mobs down, as the engine asks of a host before the
 /// runtime's own shutdown (which stands the mob state down but "does not
@@ -1494,6 +1528,34 @@ fn is_a_stop_that_met_a_retire(reason: &str) -> bool {
     reason.contains("`lifecycle_target_validation`: stop durable persist target Stopped ")
         && reason.ends_with("disagreed with generated lifecycle commit Retired")
 }
+
+/// Read the file at `path` from start to end on a thread of its own,
+/// discarding what it reads, so its pages are in the page cache when they
+/// are wanted: the daemon's `main` does it for its own binary, whose
+/// several hundred megabytes a start after the cache lost them would
+/// otherwise fault in a few pages at a time. Any error ends the read
+/// quietly. The thread yields how many bytes it read.
+#[must_use]
+pub fn read_ahead(path: PathBuf) -> std::thread::JoinHandle<usize> {
+    std::thread::spawn(move || {
+        use std::io::Read as _;
+        let Ok(mut file) = std::fs::File::open(path) else {
+            return 0;
+        };
+        let mut buf = vec![0_u8; READ_AHEAD_CHUNK];
+        let mut read = 0_usize;
+        while let Ok(n) = file.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            read = read.saturating_add(n);
+        }
+        read
+    })
+}
+
+/// The size of each read of [`read_ahead`].
+const READ_AHEAD_CHUNK: usize = 4 * 1024 * 1024;
 
 /// Run the daemon in the foreground until SIGTERM or an interrupt.
 pub async fn run(cli: DaemonCli) -> Result<(), DaemonError> {
@@ -1686,6 +1748,41 @@ mod tests {
         assert!(started.elapsed() >= std::time::Duration::from_millis(100));
         assert_eq!(open_databases(&root), Some(Vec::new()));
         closer.await.unwrap();
+    }
+
+    /// The read-ahead reads a file whole, and a file it cannot open ends
+    /// it quietly.
+    #[test]
+    fn the_read_ahead_reads_the_whole_file_and_never_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("binary");
+        let size = READ_AHEAD_CHUNK * 2 + 123;
+        std::fs::write(&file, vec![7_u8; size]).unwrap();
+        assert_eq!(read_ahead(file).join().unwrap(), size);
+        assert_eq!(read_ahead(dir.path().join("missing")).join().unwrap(), 0);
+    }
+
+    /// The start's catalog reads share one bound: two reads held behind
+    /// running turns keep the start 3 s, not 3 s each; reads that end are
+    /// all waited for.
+    #[tokio::test(start_paused = true)]
+    async fn the_catalog_reads_at_start_share_one_bound() {
+        let started = tokio::time::Instant::now();
+        let held = (0..2).map(|_| std::future::pending::<()>());
+        assert!(!all_within(held, CATALOG_AT_START).await);
+        assert_eq!(started.elapsed(), CATALOG_AT_START);
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let reads = (0..3).map(|_| {
+            let done = std::sync::Arc::clone(&done);
+            async move {
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                done.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        });
+        let started = tokio::time::Instant::now();
+        assert!(all_within(reads, CATALOG_AT_START).await);
+        assert_eq!(done.load(std::sync::atomic::Ordering::SeqCst), 3);
+        assert_eq!(started.elapsed(), std::time::Duration::from_secs(1));
     }
 
     /// A daemon whose stderr is the launching client's log file writes it

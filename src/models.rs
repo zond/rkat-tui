@@ -100,6 +100,9 @@ pub enum ListModelsError {
     /// cannot be fetched.
     #[error("no API key to list models with (the credential is resolved by the engine)")]
     NoKey,
+    /// No list arrived within the bound a start waits ([`fetch_lists_within`]).
+    #[error("no list within {} s", .0.as_secs())]
+    TimedOut(Duration),
 }
 
 impl From<reqwest::Error> for ListModelsError {
@@ -207,7 +210,18 @@ pub async fn list_endpoint(
         return Err(ListModelsError::NoKey);
     }
     let creds = endpoint.credentials();
-    let mut models = list_models(&creds, timeout).await?;
+    // The list and LiteLLM's model info are asked at once: a start that
+    // waits for them waits one round trip, not two.
+    let info = async {
+        match (&endpoint.dialect, &endpoint.base_url) {
+            (WireDialect::OpenAi, Some(base)) => {
+                Some(litellm_model_info(base, &creds.api_key, timeout).await)
+            }
+            _ => None,
+        }
+    };
+    let (models, info) = futures::join!(list_models(&creds, timeout), info);
+    let mut models = models?;
     if endpoint.is_builtin() && endpoint.dialect == WireDialect::OpenAi {
         models = openai_chat_only(models);
     }
@@ -215,15 +229,12 @@ pub async fn list_endpoint(
         models,
         prices: Vec::new(),
     };
-    if endpoint.dialect == WireDialect::OpenAi
-        && let Some(base) = &endpoint.base_url
-    {
-        match litellm_model_info(base, &creds.api_key, timeout).await {
-            Ok(info) => apply_litellm_info(&mut listing, info),
-            Err(err) => {
-                tracing::debug!(endpoint = %endpoint.name, error = %err, "no LiteLLM /model/info");
-            }
+    match info {
+        Some(Ok(info)) => apply_litellm_info(&mut listing, info),
+        Some(Err(err)) => {
+            tracing::debug!(endpoint = %endpoint.name, error = %err, "no LiteLLM /model/info");
         }
+        None => {}
     }
     Ok(listing)
 }
@@ -650,6 +661,28 @@ pub fn live_lister() -> ModelLister {
 pub async fn fetch_lists(lister: &ModelLister, endpoints: Vec<Endpoint>) -> FetchResults {
     let results = lister(endpoints.clone()).await;
     restricted(&endpoints, results)
+}
+
+/// How long a daemon's start waits for the model lists it cannot start
+/// without ([`fetch_lists_within`]); a list it can do without is read after
+/// the daemon serves, with [`LIST_MODELS_TIMEOUT`].
+pub const START_LIST_BOUND: Duration = Duration::from_secs(3);
+
+/// [`fetch_lists`], waiting at most `bound`: an endpoint whose list has
+/// not arrived by then is listed as failed ([`ListModelsError::TimedOut`]).
+pub async fn fetch_lists_within(
+    lister: &ModelLister,
+    endpoints: Vec<Endpoint>,
+    bound: Duration,
+) -> FetchResults {
+    let names: Vec<String> = endpoints.iter().map(|e| e.name.clone()).collect();
+    match tokio::time::timeout(bound, fetch_lists(lister, endpoints)).await {
+        Ok(results) => results,
+        Err(_) => names
+            .into_iter()
+            .map(|name| (name, Err(ListModelsError::TimedOut(bound))))
+            .collect(),
+    }
 }
 
 /// `results` with each endpoint of `endpoints` that has
@@ -1094,6 +1127,122 @@ mod tests {
         (format!("http://{addr}/"), handle)
     }
 
+    /// Serve `requests` requests at once, each answered by the first route
+    /// whose path its request line names (`GET <path>`) after `delay`;
+    /// return the base URL and a handle yielding the request heads in the
+    /// order they arrived.
+    async fn routed_server(
+        routes: Vec<(&'static str, u16, &'static str)>,
+        requests: usize,
+        delay: Duration,
+    ) -> (String, tokio::task::JoinHandle<Vec<String>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let routes = Arc::new(routes);
+        let handle = tokio::spawn(async move {
+            let mut served = Vec::new();
+            for _ in 0..requests {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let routes = Arc::clone(&routes);
+                served.push(tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut chunk = [0u8; 4096];
+                    while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                        let n = socket.read(&mut chunk).await.unwrap();
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                    }
+                    let head = String::from_utf8_lossy(&buf).to_string();
+                    let (status, body) = routes
+                        .iter()
+                        .find(|(path, _, _)| head.starts_with(&format!("GET {path}")))
+                        .map_or((404, "{}"), |(_, status, body)| (*status, *body));
+                    tokio::time::sleep(delay).await;
+                    let response = format!(
+                        "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    socket.write_all(response.as_bytes()).await.unwrap();
+                    socket.shutdown().await.unwrap();
+                    head
+                }));
+            }
+            let mut heads = Vec::new();
+            for task in served {
+                heads.push(task.await.unwrap());
+            }
+            heads
+        });
+        (format!("http://{addr}/"), handle)
+    }
+
+    /// An OpenAI-dialect endpoint's list and LiteLLM's model info are asked
+    /// at once: two answers that each take 600 ms arrive in well under the
+    /// 1.2 s they would take one after the other.
+    #[tokio::test]
+    async fn the_list_and_the_model_info_are_asked_at_once() {
+        let (base, server) = routed_server(
+            vec![
+                (
+                    "/v1/models",
+                    200,
+                    r#"{"object":"list","data":[{"id":"m","object":"model","created":1}]}"#,
+                ),
+                (
+                    "/model/info",
+                    200,
+                    r#"{"data":[{"model_name":"m","model_info":{"max_input_tokens":50000}}]}"#,
+                ),
+            ],
+            2,
+            Duration::from_millis(600),
+        )
+        .await;
+        let endpoint = Endpoint::configured(
+            "litellm",
+            WireDialect::OpenAi,
+            Some(base.trim_end_matches('/').to_string()),
+            SecretString::new("k"),
+            "PROXY_KEY",
+            0,
+            crate::endpoints::ApiStyle::default(),
+        );
+        let started = std::time::Instant::now();
+        let listing = list_endpoint(&endpoint, Duration::from_secs(5))
+            .await
+            .unwrap();
+        let took = started.elapsed();
+        server.await.unwrap();
+        assert_eq!(listing.models[0].context_window, Some(50_000));
+        assert!(took < Duration::from_millis(1_100), "{took:?}");
+    }
+
+    /// A start's bounded wait lists an endpoint that has not answered in
+    /// time as failed, with the bound named.
+    #[tokio::test(start_paused = true)]
+    async fn a_list_that_does_not_arrive_in_the_bound_is_a_failure() {
+        let pending: ModelLister =
+            Arc::new(|_endpoints: Vec<Endpoint>| Box::pin(std::future::pending()));
+        let endpoint = Endpoint::configured(
+            "litellm",
+            WireDialect::OpenAi,
+            Some("http://127.0.0.1:9".to_string()),
+            SecretString::new("k"),
+            "PROXY_KEY",
+            0,
+            crate::endpoints::ApiStyle::default(),
+        );
+        let results = fetch_lists_within(&pending, vec![endpoint], START_LIST_BOUND).await;
+        assert_eq!(results.len(), 1);
+        let (name, result) = &results[0];
+        assert_eq!(name, "litellm");
+        let err = result.as_ref().unwrap_err();
+        assert!(matches!(err, ListModelsError::TimedOut(_)), "{err}");
+        assert_eq!(err.to_string(), "no list within 3 s");
+    }
+
     /// A proxy's own model names are never filtered as OpenAI families:
     /// only the built-in `openai` endpoint drops embeddings, speech and the
     /// like.
@@ -1103,8 +1252,9 @@ mod tests {
             {"id":"text-large","object":"model","created":2,"owned_by":"me"},
             {"id":"fast-tts-free","object":"model","created":1,"owned_by":"me"}
         ]}"#;
-        // The list, then LiteLLM's `/model/info` (not LiteLLM: 404).
-        let (base, server) = stub_server(vec![(200, body), (404, "{}")]).await;
+        // The list and LiteLLM's `/model/info` (not LiteLLM: 404).
+        let (base, server) =
+            routed_server(vec![("/v1/models", 200, body)], 2, Duration::ZERO).await;
         let endpoint = crate::endpoints::Endpoint::configured(
             "proxy",
             WireDialect::OpenAi,
@@ -1160,19 +1310,25 @@ mod tests {
     /// listing; a flag that is not a boolean is "not reported".
     #[tokio::test]
     async fn litellm_model_info_fills_the_listing_with_its_flags() {
-        let (base, server) = stub_server(vec![
-            (
-                200,
-                r#"{"object":"list","data":[{"id":"claude-opus-5-5","object":"model","created":1},{"id":"plain","object":"model","created":0}]}"#,
-            ),
-            (
-                200,
-                r#"{"data":[
+        let (base, server) = routed_server(
+            vec![
+                (
+                    "/v1/models",
+                    200,
+                    r#"{"object":"list","data":[{"id":"claude-opus-5-5","object":"model","created":1},{"id":"plain","object":"model","created":0}]}"#,
+                ),
+                (
+                    "/model/info",
+                    200,
+                    r#"{"data":[
                     {"model_name":"claude-opus-5-5","model_info":{"max_input_tokens":50000,"max_output_tokens":4096,"input_cost_per_token":3e-06,"output_cost_per_token":1.5e-05,"supports_reasoning":true,"supports_vision":false,"supports_function_calling":true}},
                     {"model_name":"plain","model_info":{"supports_reasoning":null,"supports_vision":"yes"}}
                 ]}"#,
-            ),
-        ])
+                ),
+            ],
+            2,
+            Duration::ZERO,
+        )
         .await;
         let endpoint = Endpoint::configured(
             "litellm",
@@ -1187,7 +1343,12 @@ mod tests {
             .await
             .unwrap();
         let heads = server.await.unwrap();
-        assert!(heads[1].starts_with("GET /model/info "), "{}", heads[1]);
+        assert!(
+            heads
+                .iter()
+                .any(|head| head.starts_with("GET /model/info ")),
+            "{heads:?}"
+        );
         let opus = &listing.models[0];
         assert_eq!(opus.id, "claude-opus-5-5");
         assert_eq!(opus.context_window, Some(50_000));

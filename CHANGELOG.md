@@ -4,6 +4,19 @@
 
 ### Changed
 
+- The daemon starts faster. A start on a model of an `openai`-dialect
+  endpoint (a LiteLLM proxy, say) whose figures the workspace already
+  holds no longer waits for the endpoint's model list: it reads the list
+  once it serves (a slow or unreachable proxy held every start for up to
+  10 seconds). A first start waits at most 3 seconds for the list, and
+  a start-up warning says when it did not come. The list and LiteLLM's
+  `/model/info` are asked at once. The client attaches within about
+  10 ms of the daemon serving (it looked every 100 ms), a start after
+  the page cache lost the daemon's binary reads it ahead in one pass
+  (0.37 s down to 0.19 s, measured here), and a start no longer waits
+  on rewriting `workspace.toml`'s last use, which the daemon now records
+  once it serves.
+
 - An empty answer from the model says what the last reply held: on a run
   you started the error line reads, for example, `the model returned an
   empty answer 4 times (last reply: only reasoning, no visible output;

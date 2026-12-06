@@ -650,3 +650,151 @@ async fn a_restored_agent_switches_models_before_its_first_turn() {
     assert_eq!(llm.recorded()[0].model, "claude-opus-4-8");
     rig.quit().await;
 }
+
+/// The model of the self-hosted (OpenAI-dialect) endpoint the start-up
+/// tests run on.
+const CODER: &str = "coder";
+
+/// The self-hosted endpoint `local` at `fake` (the engine's own clients:
+/// the scripted client cannot stand in for a self-hosted model), the
+/// start on its [`CODER`] in auto compaction, and `lister`. The key is
+/// read from `CARGO_MANIFEST_DIR`, which Cargo sets for every test.
+fn self_hosted_options(fake: &crate::fake::FakeEndpoint, lister: ModelLister) -> Setup {
+    Setup {
+        args: vec![
+            "--endpoint-def".to_string(),
+            format!("local={}", openai_def(&fake.base_url)),
+            "--model".to_string(),
+            "local:coder".to_string(),
+            "--set".to_string(),
+            "auto.compact=auto".to_string(),
+        ],
+        lister: Some(lister),
+        engine_clients: true,
+        ..Setup::default()
+    }
+}
+
+/// The `--endpoint-def` body of an OpenAI-dialect endpoint at `url`.
+fn openai_def(url: &str) -> String {
+    format!("openai={url},key_env=CARGO_MANIFEST_DIR")
+}
+
+/// A lister of `local` with [`CODER`] in a `window` that answers only
+/// once `gate` gives it a permit (each answer takes one back).
+fn gated_lister(window: u64, gate: Arc<tokio::sync::Semaphore>) -> ModelLister {
+    Arc::new(move |endpoints: Vec<Endpoint>| {
+        let gate = Arc::clone(&gate);
+        Box::pin(async move {
+            gate.acquire().await.unwrap().forget();
+            endpoints
+                .into_iter()
+                .map(|e| {
+                    let models = vec![ModelEntry {
+                        id: CODER.into(),
+                        display_name: None,
+                        source: ModelSource::Provider,
+                        context_window: Some(window),
+                        max_output_tokens: Some(4_096),
+                        capabilities: rkat_tui::models::ModelCapabilities::default(),
+                    }];
+                    (
+                        e.name,
+                        Ok(EndpointListing {
+                            models,
+                            prices: Vec::new(),
+                        }),
+                    )
+                })
+                .collect()
+        })
+    })
+}
+
+/// The realm document of the workspace `setup` starts on.
+fn realm_document(ws: &Workspace, setup: &Setup) -> String {
+    let realm = bootstrap::resolve_scope(&setup.command_line(&ws.root))
+        .unwrap()
+        .realm_root();
+    std::fs::read_to_string(realm.join("config.toml")).unwrap_or_default()
+}
+
+/// A start on a self-hosted model whose alias the realm document holds
+/// from the last list does not wait for the endpoint's list: it serves on
+/// the stored alias (its 50k window decides the threshold) while the list
+/// is held, and the list read after the start writes what it says (a 60k
+/// window) into the alias.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stored_alias_starts_without_waiting_for_the_list() {
+    let fake = crate::fake::FakeEndpoint::start(Vec::new(), Vec::new()).await;
+    let ws = Workspace::new();
+    let llm = ScriptedLlmClient::new(vec![]);
+    let open = Arc::new(tokio::sync::Semaphore::new(64));
+    let setup = self_hosted_options(&fake, gated_lister(50_000, open));
+    let policy = bootstrap::read_layers(&setup.command_line(&ws.root))
+        .unwrap()
+        .layered
+        .settings
+        .compaction_policy(None);
+    let threshold = |window| policy.trigger(Some(window)).threshold_override();
+    assert_ne!(threshold(50_000), threshold(60_000));
+    let mut rig = Attached::start_with(&ws.root, &llm, setup).await;
+    rig.saw(|m| is_model(m, "local", CODER)).await;
+    assert_eq!(rig.daemon.compact_threshold, threshold(50_000));
+    rig.quit().await;
+
+    let held = Arc::new(tokio::sync::Semaphore::new(0));
+    let setup = self_hosted_options(&fake, gated_lister(60_000, Arc::clone(&held)));
+    let document = || realm_document(&ws, &self_hosted_options(&fake, common::no_lists()));
+    assert!(
+        document().contains("context_window = 50000"),
+        "{}",
+        document()
+    );
+    let started = tokio::time::timeout(
+        std::time::Duration::from_mins(1),
+        Attached::start_with(&ws.root, &llm, setup),
+    )
+    .await;
+    let Ok(mut rig) = started else {
+        panic!("the start waited for the held list");
+    };
+    rig.saw(|m| is_model(m, "local", CODER)).await;
+    assert_eq!(rig.daemon.compact_threshold, threshold(50_000));
+    assert!(
+        document().contains("context_window = 50000"),
+        "{}",
+        document()
+    );
+    held.add_permits(1);
+    common::until(|| document().contains("context_window = 60000")).await;
+    rig.quit().await;
+}
+
+/// A first start (no alias stored) waits for the endpoint's list for at
+/// most [`rkat_tui::models::START_LIST_BOUND`], then starts and says so
+/// plainly.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_list_that_does_not_come_holds_a_first_start_briefly() {
+    let fake = crate::fake::FakeEndpoint::start(Vec::new(), Vec::new()).await;
+    let ws = Workspace::new();
+    let llm = ScriptedLlmClient::new(vec![]);
+    let held = Arc::new(tokio::sync::Semaphore::new(0));
+    let setup = self_hosted_options(&fake, gated_lister(50_000, held));
+    let started_at = std::time::Instant::now();
+    let started = tokio::time::timeout(
+        std::time::Duration::from_mins(1),
+        Attached::start_with(&ws.root, &llm, setup),
+    )
+    .await;
+    let Ok(mut rig) = started else {
+        panic!("the start waited for the held list past its bound");
+    };
+    assert!(started_at.elapsed() >= rkat_tui::models::START_LIST_BOUND);
+    rig.saw(|m| {
+        matches!(m, Msg::Notice { text, .. } if text.contains("endpoint `local` did not list its models at start (no list within 3 s)"))
+    })
+    .await;
+    rig.saw(|m| is_model(m, "local", CODER)).await;
+    rig.quit().await;
+}

@@ -937,3 +937,39 @@ async fn an_idle_daemon_uses_next_to_no_cpu() {
     assert!(used < 75, "the idle daemon used {used} ticks of CPU in 3 s");
     daemon.stop().await;
 }
+
+/// The realm's last use (what `--list` and the re-home offers show) is
+/// recorded by the daemon once it serves, in the manifest's own format.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_daemon_records_the_realms_last_use_once_it_serves() {
+    let ws = Workspace::new();
+    let manifest = common::realm_of(&ws.root).join("workspace.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    let stale: String = text
+        .lines()
+        .map(|line| {
+            if line.starts_with("last_used = ") {
+                "last_used = \"2020-01-01T00:00:00Z\"".to_string()
+            } else {
+                line.to_string()
+            }
+        })
+        .map(|line| line + "\n")
+        .collect();
+    std::fs::write(&manifest, &stale).unwrap();
+    let llm = ScriptedLlmClient::new(vec![]);
+    let daemon = Running::start(&ws.root, &llm).await;
+    let read = || std::fs::read_to_string(&manifest).unwrap();
+    common::until(|| !read().contains("2020-01-01")).await;
+    let recorded = read();
+    let line = |text: &str, key: &str| {
+        text.lines()
+            .find(|line| line.starts_with(key))
+            .map(str::to_string)
+    };
+    for key in ["path = ", "name = ", "created = "] {
+        assert_eq!(line(&recorded, key), line(&stale, key), "{recorded}");
+    }
+    assert!(line(&recorded, "last_used = \"20").is_some(), "{recorded}");
+    daemon.stop().await;
+}

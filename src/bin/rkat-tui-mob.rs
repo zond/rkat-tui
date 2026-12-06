@@ -13,6 +13,12 @@ fn main() -> ExitCode {
     #[allow(unsafe_code)]
     let _ = unsafe { meerkat_sqlite::disable_memory_statistics_at_process_start() };
     let cli = DaemonCli::parse();
+    // The binary's pages, read ahead in one sequential pass on a thread of
+    // its own: the start's page faults then find them in memory instead of
+    // reading them one at a time (a start after the page cache lost them).
+    if let Ok(exe) = std::env::current_exe() {
+        drop(rkat_tui::read_ahead(exe));
+    }
     match meerkat_runtime::host_stack::run_host(BINARY_NAME, || async move {
         match run_daemon(cli).await {
             Ok(()) => ExitCode::SUCCESS,

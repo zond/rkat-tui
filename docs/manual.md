@@ -1665,6 +1665,15 @@ gets the proxy's window and prices and plain OpenAI requests (no
 Anthropic thinking field or beta headers), while the same id on the
 built-in `anthropic` endpoint uses the catalog.
 
+What the server reported is kept in the realm's `config.toml`. So the
+daemon's first start on a model waits for the list (at most 3 seconds:
+a server that has not answered by then starts it with the model's
+figures unknown, and a start-up warning says so). A later start on the
+same model does not wait: it runs on what the last list said and reads
+the list again once it serves. Figures that changed apply to new
+conversations and helpers; the compaction thresholds follow a changed
+window at the next start.
+
 - `api_style` is `responses` (default) or `chat_completions`; it is
   refused on other dialects.
 - Tool schemas are rewritten into a form every provider accepts, so a

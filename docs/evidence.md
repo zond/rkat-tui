@@ -46,7 +46,8 @@ the `##` section named after it):
   the P1–P4 review"; "P4b: attach-mode polish"; "The attach client and
   daemon after the senior review"; "The daemon's stop waits for the realm's
   databases to close"; "The daemon's proxy serves an allow-list of engine
-  methods"; "The proxy forwards only what it parsed".
+  methods"; "The proxy forwards only what it parsed"; "Where a daemon
+  start's time went".
 - **Helpers and mobs:** "P5 — Mobs (helpers as mob members)"; "Fork — the
   TUI's `fork` tool"; "Helper depth limit"; "P4: helpers, conversations and
   detach in attach mode"; "A team outlives a SIGKILL of its daemon".
@@ -7126,3 +7127,79 @@ another_turn_s_empty_reply_is_not_the_run_s}`,
 (`Observed` added), and on the rig
 `agents::an_empty_answer_to_a_peer_s_message_is_one_quiet_line` (the
 user's run's line now carries the scripted reply's facts).
+
+## Where a daemon start's time went (owner, 2026-12-06)
+
+A user found the daemon slow to start. Measured on release builds
+(0.1.15 against this change, both default release profile), each run
+in a fresh `HOME`/XDG tree with the workspace and realm on the same ext4
+disk as the user's, the daemon started directly (`--endpoint-file`,
+timed until the file is written and its port accepts) or by the client
+in tmux (timed until "working with agent" shows); medians of 5 to 7,
+old and new interleaved.
+
+What a start did not wait for: no process launch (no `git`; the
+confinement check is one in-process namespace clone, about 4 ms), MCP
+servers (a stdio server sleeping 5 s changed nothing), the classifier's
+start-up check (background). What it waited for:
+
+- **The model list** of a configured endpoint (`bootstrap::assemble`),
+  for an OpenAI-dialect one `/v1/models` then `/model/info` in sequence,
+  10 s each at most. Against a loopback fake answering in 1 s: 2.11 s
+  for every start; one that never answers: 10.1 s. Now the two requests
+  go at once (`models::list_endpoint`); a start on a self-hosted model
+  whose alias in the realm document has a context window
+  (`bootstrap::listed_before`) does not list at all and reads the list
+  once the daemon serves (`bootstrap::LaterListing`, spawned after
+  `Listener::bind`); any other start-time list waits at most
+  `models::START_LIST_BOUND` (3 s), with a start-up notice when none came.
+  After: first start 1.35 s (was 2.36), later starts 0.10 s (was 2.11);
+  the never-answering endpoint 3.1 s (was 10.1; its alias has no window,
+  so every start waits the bound). A start on a stored alias uses its
+  window, output limit and capabilities as the last list gave them: the
+  compaction thresholds (computed at start) keep that window until the
+  next start, the agents seated at start until they are built again; the
+  list read after the start rewrites the aliases for every later build
+  and logs a changed window. Anthropic- and Gemini-dialect gateways keep
+  the bounded start-time list (their window comes only from it).
+- **fsync**, 2.3 to 4.5 ms each here: 18 before the listener on a
+  restore, 33 when a new agent is seated, 133 for a new realm. One of
+  ours: the manifest's `last_used`, rewritten (and synced, under the
+  realms' lock) by client and daemon on every start; now only the daemon
+  writes it, after it serves (`realm_home::record_use`). The others are
+  the engine's (asks below).
+- **Paging in the 418 MB binary** after the page cache lost it: one
+  start makes 136 MB of it resident a fault at a time, while one
+  sequential read of the whole file takes 0.08 s. The daemon's `main` now
+  reads its own binary on a thread of its own (`daemon::read_ahead`).
+  Binary evicted with `posix_fadvise(DONTNEED)`: 0.37 s before, 0.19 s
+  after (warm: 0.10 s, 0.09 s).
+- **The client's 100 ms poll** of the endpoint file: attach waited 30 or
+  130 ms after the daemon served. Now 10 ms (`client::launch::POLL`):
+  client start to agent shown on an existing workspace 0.248 s before,
+  0.209 s after.
+- The start's tool-catalog reads were awaited one agent after another,
+  each up to 3 s behind a running turn; now one bound for all
+  (`daemon::all_within`).
+
+Not changed: a warm restore's own CPU (about 70 ms, the engine's SQLite
+schema checks), restore cost growing with a session's history (the
+engine re-serialises and hashes it: +160 ms for an 8 MB session), and
+the release profile (the loader takes 0.2 ms; LTO would shrink the cold
+page-in that the read-ahead already removes).
+
+Tests: `models::tests::{the_list_and_the_model_info_are_asked_at_once,
+a_list_that_does_not_arrive_in_the_bound_is_a_failure}`,
+`daemon::tests::{the_catalog_reads_at_start_share_one_bound,
+the_read_ahead_reads_the_whole_file_and_never_fails}`,
+`client::launch::tests::the_wait_finds_the_endpoint_soon_after_it_appears`,
+`bootstrap::realm_home::tests::opening_writes_nothing_and_the_use_is_recorded_on_its_own`,
+and on the rig `models::{a_stored_alias_starts_without_waiting_for_the_list,
+a_list_that_does_not_come_holds_a_first_start_briefly}` and
+`daemon::the_daemon_records_the_realms_last_use_once_it_serves`.
+
+Asks (drafted, not filed): the approval store's open fsyncs every
+ancestor directory up to `/` on every open
+(`FileApprovalStore::establish_parent_chain`, about 7 syncs, 20 to 30 ms
+a start); the syncs of seating an agent (about 15, 90 ms) and of making
+a realm (about 130); restore cost linear in history.

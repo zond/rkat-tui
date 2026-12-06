@@ -556,8 +556,8 @@ pub struct Opened {
 }
 
 /// The realm of `workspace` (canonical) under `root`: the one whose
-/// manifest names it (its last use recorded now), else a new one, under the
-/// lock.
+/// manifest names it (read only: its last use is recorded by the daemon
+/// once it serves, [`record_use`]), else a new one, under the lock.
 ///
 /// # Errors
 ///
@@ -567,15 +567,8 @@ pub fn open_or_create(root: &Path, workspace: &Path) -> Result<Opened, HomeError
     let _lock = Lock::take(root)?;
     let homes = scan(root)?;
     if let Some(home) = find_in(&homes, workspace)? {
-        let mut home = home.clone();
-        home.manifest.last_used = now();
-        if let Err(err) = home.write() {
-            // The last use is for people; a manifest that cannot be
-            // rewritten still names the workspace.
-            tracing::warn!(error = %err, "the realm manifest's last use was not recorded");
-        }
         return Ok(Opened {
-            home,
+            home: home.clone(),
             created: false,
             orphans: Vec::new(),
         });
@@ -605,6 +598,26 @@ pub fn open_or_create(root: &Path, workspace: &Path) -> Result<Opened, HomeError
         created: true,
         orphans,
     })
+}
+
+/// Record now as the last use of `workspace`'s (canonical) realm under
+/// `root`, under the lock: the daemon does once it serves, off its start's
+/// path. Whether there was a realm to record it in (none is made).
+///
+/// # Errors
+///
+/// See [`scan`] and [`find_in`]; [`HomeError::Io`] when the manifest cannot
+/// be written.
+pub fn record_use(root: &Path, workspace: &Path) -> Result<bool, HomeError> {
+    let _lock = Lock::take(root)?;
+    let homes = scan(root)?;
+    let Some(home) = find_in(&homes, workspace)? else {
+        return Ok(false);
+    };
+    let mut home = home.clone();
+    home.manifest.last_used = now();
+    home.write()?;
+    Ok(true)
 }
 
 /// The start-up notice offering `orphans` to a workspace that got a new
@@ -1317,6 +1330,50 @@ mod tests {
             open_or_create(&root, &other).unwrap().home.id,
             opened.home.id
         );
+    }
+
+    /// Opening a workspace's realm writes nothing (a start does not wait on
+    /// the manifest's write and its sync); its last use is recorded on its
+    /// own ([`record_use`], the daemon once it serves), in the manifest's
+    /// own format, and `--list`'s description shows it.
+    #[test]
+    fn opening_writes_nothing_and_the_use_is_recorded_on_its_own() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("workspaces");
+        let ws = tmp.path().join("project");
+        std::fs::create_dir_all(&ws).unwrap();
+        let opened = open_or_create(&root, &ws).unwrap();
+        let file = opened.home.dir.join(MANIFEST_FILE);
+        let mut stale = opened.home.manifest.clone();
+        stale.last_used = "2020-01-01T00:00:00Z".to_string();
+        write_manifest(&opened.home.dir, &stale).unwrap();
+        let before = std::fs::read_to_string(&file).unwrap();
+        let again = open_or_create(&root, &ws).unwrap();
+        assert!(!again.created);
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            before,
+            "opening rewrote it"
+        );
+        assert!(record_use(&root, &ws).unwrap());
+        let recorded = find(&root, &ws).unwrap().unwrap();
+        assert_ne!(recorded.manifest.last_used, stale.last_used);
+        assert!(
+            recorded
+                .describe()
+                .contains(&format!("last used {}", recorded.manifest.last_used)),
+            "{}",
+            recorded.describe()
+        );
+        // Only the last use moved.
+        let mut expected = stale;
+        expected.last_used.clone_from(&recorded.manifest.last_used);
+        assert_eq!(recorded.manifest, expected);
+        // A workspace with no realm records nothing and makes none.
+        let other = tmp.path().join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        assert!(!record_use(&root, &other).unwrap());
+        assert!(find(&root, &other).unwrap().is_none());
     }
 
     #[test]
