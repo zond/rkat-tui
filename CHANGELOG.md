@@ -151,6 +151,15 @@
 
 ### Fixed
 
+- A compaction whose result the engine's runtime refused to save is told
+  in plain words instead of the engine's (`runtime refused the durable
+  compaction projection handoff (RuntimeBindingAbsent, …)`): "compaction
+  not saved", that nothing was lost and the conversation goes on
+  uncompacted (or, when it no longer fits the model's window, that the
+  agent cannot go on until a compaction is saved), and what to do: try
+  `/compact` again, and if it fails again `/daemon stop`, `/daemon start`
+  and `/compact`. The engine's words stay in the daemon's log.
+
 - `rk --acp`: after the agent moves to another conversation (a
   TUI's `/new` or `/resume` on it), the editor's context usage shows the
   new conversation's at once (zero for a new one, its stored figure for

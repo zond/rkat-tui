@@ -2423,6 +2423,17 @@ so `/compact` with any other text is refused with the usage (a typo such
 as `/compact stauts` does not compact). `/compact status` shows the policy, the threshold and the prepare
 instruction.
 
+A compaction can fail. When the summary was made but the engine's
+runtime refused to store it, the line reads `✗ compaction not saved: …`:
+nothing was lost, the conversation goes on as it was (uncompacted), and
+the engine tries again at a later model call. Try `/compact` again; if
+it fails again, `/daemon stop` then `/daemon start` (the conversation is
+kept; the agent comes back with a fresh runtime at its next run) and
+`/compact`. If the line says the conversation no longer fits the model's
+window, the agent cannot go on until a compaction is saved. The
+daemon's log (`<realm>/logs/rkat-tui-mob.stderr.log`) has the engine's
+words.
+
 Each compaction is one folded line, `✓ compacted: 379 → 68 messages (3.2k summary tokens) ▸`;
 a click or Ctrl-O shows the summary the agent goes on from, and `/export`
 includes it. Nothing is added to the conversation afterwards: the agent's

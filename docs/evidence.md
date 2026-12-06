@@ -6823,3 +6823,64 @@ enter_in_a_helper_s_view_sends_to_it_and_shows_the_message,
 a_direct_message_from_elsewhere_shows_as_the_user_s,
 an_ended_helper_s_view_shows_a_dim_line_and_no_input}`,
 `ui::tests::sidebar::the_helper_tab_has_an_input_that_takes_keys_while_focused`.
+
+## A compaction the runtime refused to save, said plainly (coordinator, 2026-12-06)
+
+A user of 0.1.15 (Meerkat 0.9.19) saw, at every automatic compaction:
+`✗ compaction failed: runtime refused the durable compaction projection
+handoff (RuntimeBindingAbsent, 965 entries attempted, preserved history
+Unclassified): compaction projection coordinator rejected the handoff:
+session has no authoritative runtime binding for compaction commit`.
+
+What the engine does: after the summary call, the agent asks the
+runtime's `RuntimeCompactionCommitCoordinator`
+(`meerkat-runtime/src/meerkat_machine/dispatch_session.rs`, `authorize`)
+to stage the rewrite. It samples the session's live binding
+(`handles/mod.rs` `current_runtime_binding`): the session id and epoch
+matched, but the machine state's `active_runtime_id` was `None`
+(`PlacementAbsent` → `CompactionHandoffRefusal::RuntimeBindingAbsent`).
+Only finalizing an already committed row is allowed without a placement.
+The placement is set only by `PrepareBindings`, which for a mob member is
+the routed `RequestRuntimeBinding` of four mob transitions
+(`CommitSpawnMembershipFresh`, `ResolveRecreatedMemberSessionSucceededRunningLocal`,
+`ResolveMemberRevivalBoundRunning`, `ResolveMemberRevivalSessionCreatedRunning`,
+`meerkat-machine-schema/src/catalog/dsl/mob_machine.rs`); it is cleared
+by `RegisterSessionResumesStopped`, `EnsureSessionWithExecutorStopped`
+(a stopped executor re-admitted: "the next PrepareBindings re-places the
+session"), the missing-live normalization
+(`session_management.rs` `normalize_missing_live_session_materialization`)
+and `Recycle` (`meerkat_machine.rs`). The agent keeps its history (the
+refusal preserves it), and the engine tries again at later model calls,
+each a summary call, so a session left unplaced pays for a refused
+summary at every attempt while its context grows.
+
+Not reproduced on the rig. Each of these compacted and the summary was
+applied (scratch tests, not kept): a daemon restart then the first run
+(also `compact::a_changed_compaction_policy_reaches_an_existing_realms_agent`),
+a restart then a daemon note as the first run, a run stopped inside a
+shell call and resumed by the next daemon (it compacted in the resumed
+run), `/new` then `/resume` of a long conversation then `/compact`, a
+model switch (reconfigure) then `/compact`, Esc then `/compact`, a storage
+reload (`degrade_for_test`) then `/compact` and then an automatic
+compaction, `mob_stop` + `mob_resume` in place and `mob_stop` + a restart
+(the start's `mob_resume`), then an automatic compaction, and an `assign`
+helper and a fork compacting in their first run (engine default
+threshold). `/compact` right after a restart, before the agent's first
+run, is refused differently (no live session actor; known, `compact_now`).
+
+What changed: the transcript says a refused projection handoff plainly
+(`ui::transcript::notices::compaction_failed`): "compaction not saved",
+nothing lost, the conversation goes on uncompacted (or, with
+`OverWindow`, that the agent cannot go on until a compaction is saved),
+and what to do: `/compact` again, then `/daemon stop`, `/daemon start`
+and `/compact`. The restart is the action the engine's code says
+re-places a member (its next run revives it through
+`ResolveMemberRevival*Running`); that it clears this state is read from
+the code, not seen, since the state was not reproduced. Other failures
+keep the engine's reason. Test:
+`ui::transcript::notices::tests::a_refused_compaction_is_said_plainly_with_what_to_do`.
+
+Open: the user's daemon log around the failure (`<realm>/logs/rkat-tui-mob.stderr.log`,
+the engine's warning "runtime refused the durable compaction projection
+handoff" and the lines before the first one: a storage failure, a reload,
+"runtime executor exited", "stopped session re-admitted", "missing-live").

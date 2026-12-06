@@ -1929,7 +1929,7 @@ impl Transcript {
                 });
             }
             AgentEvent::CompactionFailed { reason } => {
-                self.push_notice(NoticeLevel::Warn, format!("✗ compaction failed: {reason}"));
+                self.push_notice(NoticeLevel::Warn, notices::compaction_failed(reason));
             }
             AgentEvent::RequestedCompactionSkipped { reason, .. } => {
                 self.push_notice(NoticeLevel::Info, compaction_skipped(*reason));
