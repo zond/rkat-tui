@@ -25,6 +25,10 @@
 //!   (`ForkJobTerminal`), from which a restart delivers it again; the
 //!   follower wires the child to its parent once it is seated
 //!   ([`crate::mobs`]). A fork runs on its caller's model.
+//! - **Who it is from.** The helper reads its task under a header naming
+//!   its caller ([`crate::daemon::composed::caller_task`]; a fork's inside
+//!   the engine's own wrapping); a task that carries a line marking the
+//!   user's own words is refused ([`crate::daemon::composed::user_mark_in`]).
 //! - **When it ends.** A single-use helper's parent is told when it
 //!   finishes (its run ended and the runtime holds no unfinished input of
 //!   it), with its answer, and it is retired then; a kept one's parent is
@@ -250,6 +254,9 @@ impl Assigner {
                     .to_string(),
             );
         }
+        if let Some(mark) = crate::daemon::composed::user_mark_in(&task) {
+            return Err(crate::daemon::composed::user_mark_refusal("a task", mark));
+        }
         if start == HelperStart::Fork && model.is_some() {
             return Err(FORK_MODEL_REFUSAL.to_string());
         }
@@ -289,6 +296,9 @@ impl Assigner {
         let key = HelperKey::new(parent.mob.clone(), AgentIdentity::from(name.as_str()));
         // Its binding keeps the task's first line (`contacts` shows it).
         let given = task.clone();
+        // What the helper reads: its caller named over the task, so it
+        // never takes the caller's words for the user's.
+        let task = crate::daemon::composed::caller_task(parent.member.as_str(), &task);
         // The name and a slot under the caller's limit, held until the
         // spawn is done (or dropped with a call cancelled meanwhile).
         let held = crate::mobs::held_by(

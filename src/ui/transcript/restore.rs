@@ -87,6 +87,23 @@ fn restored_user(text: String) -> Vec<Block> {
     if let Some(note) = restored_note(&text) {
         return vec![note];
     }
+    // A helper's first task (a fork's inside the engine's wrapping) is its
+    // caller's, named by the daemon's header: never the user's band.
+    let task = super::helpers::fork_task(&text).unwrap_or(&text);
+    if let Some((caller, task)) = crate::daemon::composed::from_caller(task) {
+        return vec![Block::Task {
+            label: format!("task from {caller}"),
+            text: task.to_string(),
+        }];
+    }
+    // The user's words to a helper sent by text: the marker taken off (by
+    // the typed route they are the message itself, the engine's label row
+    // apart and not shown).
+    if let Some(words) = crate::daemon::composed::direct_words(&text) {
+        return vec![Block::User {
+            text: words.to_string(),
+        }];
+    }
     // The daemon's own words, as one dim line: never the user's band.
     if let Some(line) = super::composed_input(&text) {
         return vec![Block::Notice {
@@ -677,6 +694,48 @@ mod tests {
             users,
             ["in flight", "first held\n\nsecond held"],
             "{restored:?}"
+        );
+    }
+
+    /// A helper's stored conversation: its task (fresh, and a fork's inside
+    /// the engine's wrapping) restores under its caller, never as the
+    /// user's; the user's typed words as his, the engine's label row not
+    /// shown; his words sent by text without their marker. A task stored
+    /// before the header (an older build) restores as it did.
+    #[test]
+    fn a_helper_s_conversation_restores_the_caller_s_task_and_the_user_s_words() {
+        use crate::daemon::composed::{USER_SENDER_LABEL, caller_task, direct_message};
+        let label = {
+            let mut row = UserMessage::text(USER_SENDER_LABEL.to_string());
+            row.transcript_role = TranscriptUserRole::InjectedContext;
+            row
+        };
+        let fork = format!(
+            "DELEGATED DURABLE FORK\n\nTask:\n{}\n\nExpected output guidance:\nx",
+            caller_task("main-ab12", "fork task")
+        );
+        let restored = blocks_from_messages(&[
+            Message::User(UserMessage::text(caller_task("main-ab12", "look around"))),
+            Message::User(label),
+            Message::User(UserMessage::text("typed words".to_string())),
+            Message::User(UserMessage::text(direct_message("text words"))),
+            Message::User(UserMessage::text(fork)),
+            Message::User(UserMessage::text("an older task".to_string())),
+        ]);
+        let task = |label: &str, text: &str| Block::Task {
+            label: label.into(),
+            text: text.into(),
+        };
+        let user = |text: &str| Block::User { text: text.into() };
+        assert_eq!(
+            restored,
+            [
+                task("task from main-ab12", "look around"),
+                user("typed words"),
+                user("text words"),
+                task("task from main-ab12", "fork task"),
+                user("an older task"),
+            ]
         );
     }
 

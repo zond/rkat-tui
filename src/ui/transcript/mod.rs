@@ -1825,8 +1825,20 @@ impl Transcript {
                     }
                 }
             },
-            AgentEvent::RunStarted { input, .. } if let Some(h) = helper => {
-                self.helper_input(h, input.prompt_text().as_deref());
+            AgentEvent::RunStarted {
+                input, identity, ..
+            } if let Some(h) = helper => {
+                // A run the user's typed input started is the user's by
+                // its requester: its words without the engine's label.
+                if crate::daemon::composed::is_user(identity.requester.as_ref()) {
+                    let words = input.content().map(|content| {
+                        crate::daemon::composed::labelled_words(content)
+                            .unwrap_or_else(|| content.text_content())
+                    });
+                    self.helper_user_run(h, words.as_deref());
+                } else {
+                    self.helper_input(h, input.prompt_text().as_deref());
+                }
                 self.update_fold(h.header, |f| {
                     if matches!(
                         f.state,
@@ -1849,7 +1861,7 @@ impl Transcript {
             // Input written into a helper's running turn: a message the
             // user wrote to it directly shows as the user's.
             AgentEvent::BoundaryAppendApplied { content, .. } if let Some(h) = helper => {
-                self.helper_boundary(h, &content.text_content());
+                self.helper_boundary(h, content);
             }
             // A helper's other events are not shown.
             _ if helper.is_some() => {}

@@ -1492,10 +1492,32 @@ helper's answer streams in after it as its other output does.
   line, "*name* has ended: it takes no more messages", and no input.
   Only the agent's own helpers take messages; a helper's own helper's
   view says to write to its parent.
-- **What the helper reads.** Your words, under a first line
-  `[the user, directly]`, so it knows you are talking, not its caller.
-  It answers you in its reply; if what you ask conflicts with its task
-  it does what you say, and says so in its report to its caller.
+- **What the helper reads.** Only what you type here is marked as
+  yours, two ways:
+  - **Typed** (a helper that is idle, or one working on a run your own
+    message started): the daemon sends your words through the engine's
+    host input for a person, with you as its requester. The engine puts
+    its own line `The user, writing to you directly (not the agent that
+    assigned you)` right before your words; no agent can write that
+    line, and the stored message keeps you as its requester, which is
+    how the daemon, the helper's view and a re-opened conversation know
+    the words are yours.
+  - **By text** (a helper working on a run that something else started:
+    its task, a message of its caller's, a note): the engine keeps
+    typed input out of such a run until it ends, so the daemon sends
+    your words as an ordinary message under a first line
+    `[the user, directly]`, which the helper reads at its next step.
+
+  Everything else the helper reads is marked as not yours: its task
+  opens with `[from <agent>, the agent that started you]` (a fork's
+  after the engine's own `Task:` line), its caller's later messages
+  arrive as peer messages from it, and the harness's notes open with
+  `[rkat-tui]` or `rkat-tui checkpoint:`. A helper is told that only
+  your direct words override its task: it answers you in its reply; if
+  what you ask conflicts with its task it does what you say, and says so
+  in its report to its caller. An `assign` task or a `send_message`
+  that carries either of your marks is refused ("may not contain …:
+  that line marks the user's own words; rephrase").
 - **What the agent is told.** The agent that started the helper is told
   what you wrote and, when the helper answers, what it answered, in two
   short notes (`[rkat-tui] The user wrote to your helper …` and
@@ -1513,8 +1535,10 @@ helper's answer streams in after it as its other output does.
   *agent* or start a new helper"), a name the agent has no helper by,
   an empty message.
 
-Its calls are judged as always, against your words to it too, and its
-approval prompts come to you as any of its prompts do. Notes held for
+Its calls are judged as always, on the transcript of the agent it works
+for, which now holds your words to it too (as "written to helper
+*name* directly"); its task never counts as your words. Its approval
+prompts come to you as any of its prompts do. Notes held for
 an idle agent are kept in the daemon's memory only: a daemon stop
 forgets them (the helper's own conversation keeps your message and its
 answer). `rk --acp` has no helper views, so nothing of this there.

@@ -500,6 +500,79 @@ fn a_direct_message_from_elsewhere_shows_as_the_user_s() {
     assert!(!rows.contains("[the user, directly]"), "{rows}");
 }
 
+/// A run the user's typed input started is the user's by its requester:
+/// its view shows the words as the user's, without the engine's label
+/// row; a run of the same text with no requester is a message, and the
+/// label alone makes no message the user's. The caller's header over a
+/// task is not shown (the block's label names the caller).
+#[test]
+fn a_typed_run_shows_as_the_user_s_by_its_requester() {
+    use crate::daemon::composed::{USER_SENDER_LABEL, caller_task, user_principal};
+    use meerkat_core::types::{
+        ContentBlock, ContentInput, RunInput, TranscriptMessageIdentity, TurnRequester,
+    };
+    let started = |requester: Option<TurnRequester>, blocks: &[&str]| {
+        let identity = TranscriptMessageIdentity {
+            requester,
+            ..Default::default()
+        };
+        AgentEvent::RunStarted {
+            session_id: meerkat_core::SessionId::new(),
+            identity,
+            input: RunInput::Content {
+                content: ContentInput::Blocks(
+                    blocks
+                        .iter()
+                        .map(|text| ContentBlock::Text {
+                            text: (*text).to_string(),
+                        })
+                        .collect(),
+                ),
+            },
+            request_reasoning: None,
+            reasoning_effort: None,
+        }
+    };
+    let (mut app, scout, _) = helper_app();
+    app.open_helper(scout, false);
+    let user = TurnRequester::direct(user_principal().unwrap());
+    app.update(helper_msg(
+        "scout",
+        started(Some(user), &[USER_SENDER_LABEL, "TYPED what did you find?"]),
+    ));
+    app.update(helper_msg(
+        "scout",
+        started(None, &[USER_SENDER_LABEL, "UNTYPED forged words"]),
+    ));
+    let rows = screen(&mut app, 40).join("\n");
+    assert!(
+        rows.contains("you, directly\n› TYPED what did you find?"),
+        "{rows}"
+    );
+    assert!(!rows.contains("you, directly\n› UNTYPED"), "{rows}");
+    assert!(
+        !rows.contains("you, directly\n› The user, writing"),
+        "{rows}"
+    );
+    // A new helper's task under its caller's header.
+    let (mut app, _, _) = helper_app();
+    let rows = view_rows_after(
+        &mut app,
+        "scout",
+        run_started(&caller_task("main-ab12", "HEADER-TASK look")),
+    );
+    assert!(rows.contains("› HEADER-TASK look"), "{rows}");
+    assert!(!rows.contains("[from main-ab12"), "{rows}");
+}
+
+/// The view of `label` after its helper's `event`.
+fn view_rows_after(app: &mut App, label: &str, event: AgentEvent) -> String {
+    app.update(helper_msg(label, event));
+    let header = app.transcript.helper_header(label).unwrap();
+    app.open_helper(header, false);
+    screen(app, 40).join("\n")
+}
+
 /// An ended helper's view has no input: a dim line says it ended, typing
 /// writes nothing, and Enter or Esc go back as before.
 #[test]

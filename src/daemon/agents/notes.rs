@@ -195,6 +195,68 @@ pub(crate) async fn steer_member_as(
     Ok(receipt.admission.map(|admission| admission.input_id))
 }
 
+/// How long the engine may take to admit the user's typed input.
+const USER_INPUT_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The user's own `text` to member `member` of `mob` (a helper written to
+/// from its view), by the engine's typed route: host human input whose
+/// requester is the user ([`crate::daemon::composed::user_principal`]) and
+/// whose sender label ([`crate::daemon::composed::USER_SENDER_LABEL`]) the
+/// engine writes as its own row right before the words, steered: it
+/// starts a run of an idle member, joins an open run the user's input
+/// started at its next boundary, and waits for a run of its own behind an
+/// open run anything else started (the engine never batches inputs of
+/// different requesters, so the caller sends by text there,
+/// [`steer_member_as`]). One delivery identity, so a retry after a reload
+/// (as [`steer_member`]) is the same input. It returns at admission.
+///
+/// # Errors
+///
+/// The engine's refusal (or of the reload it needed).
+pub(crate) async fn send_user_input(
+    core: &Core,
+    mob: &MobId,
+    member: AgentIdentity,
+    text: &str,
+) -> Result<(), meerkat_mob::MobError> {
+    static SENT: AtomicU64 = AtomicU64::new(0);
+    let requester = crate::daemon::composed::user_principal()
+        .ok_or_else(|| meerkat_mob::MobError::Internal("the user's principal is invalid".into()))?;
+    let label = meerkat_mob::SenderLabel::new(crate::daemon::composed::USER_SENDER_LABEL)
+        .ok_or_else(|| meerkat_mob::MobError::Internal("the sender label is blank".into()))?;
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_nanos());
+    let id = format!(
+        "rkat-user:{mob}:{member}:{}-{nanos}-{}",
+        std::process::id(),
+        SENT.fetch_add(1, Ordering::Relaxed)
+    );
+    let uuid = uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, id.as_bytes()).to_string();
+    let delivery = meerkat_mob::MobDeliveryIdentity::new(id, uuid)
+        .map_err(|err| meerkat_mob::MobError::Internal(err.to_string()))?;
+    let handle = core.state.handle_for(mob).await?;
+    let send = || {
+        let spec = meerkat_mob::WorkSpec::new(text, meerkat_mob::WorkOrigin::External)
+            .with_requester(requester.clone())
+            .with_sender_label(label.clone());
+        handle.submit_host_human_input_for_identity_bounded(
+            member.clone(),
+            spec,
+            meerkat_core::types::HandlingMode::Steer,
+            delivery.clone(),
+            std::time::Instant::now() + USER_INPUT_WAIT,
+        )
+    };
+    match send().await {
+        Err(meerkat_mob::MobError::MemberReloadRequired { reason, .. }) => {
+            crate::daemon::storage::reload(core, mob, &member, &reason, None).await?;
+            send().await.map(drop)
+        }
+        other => other.map(drop),
+    }
+}
+
 /// A note of the daemon's own to the workspace's agent `agent`, steered
 /// at once ([`steer_member`]): into its open run, whose next model request
 /// takes it with every other steer waiting then (Meerkat 0.9.18), so it

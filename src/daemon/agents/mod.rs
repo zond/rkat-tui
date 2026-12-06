@@ -33,7 +33,9 @@ mod triggers;
 pub use names::is_agent;
 use names::new_name;
 pub use notes::{APPROVED_LABEL, Leave};
-pub(crate) use notes::{append_note, append_note_to, steer_agent, steer_member, steer_member_as};
+pub(crate) use notes::{
+    append_note, append_note_to, send_user_input, steer_agent, steer_member, steer_member_as,
+};
 pub use triggers::READ_ONLY_COMMS_NOTE;
 pub use triggers::{HELPER_ENDED_LABEL, HELPER_IDLE_LABEL};
 

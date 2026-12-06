@@ -14,10 +14,12 @@ fn ended(name: &str, caller: &str) -> Refusal {
 
 impl Local {
     /// `rkat/helper_send` for `caller`: `text` into the helper at `path`
-    /// of the caller's agent's conversation, as the user's message
-    /// ([`crate::daemon::composed::direct_message`]): a steer, read at
-    /// its open run's next boundary, or the start of a run of a kept
-    /// helper that is idle. Sent while no ending of it is being decided
+    /// of the caller's agent's conversation, as the user's message: by the
+    /// engine's typed route (the user's requester and the engine's label
+    /// row) to an idle helper, which starts its run, and into a run the
+    /// user's typed input started; by text
+    /// ([`crate::daemon::composed::direct_message`]) into any other open
+    /// run, read at its next boundary ([`Self::deliver_direct`]). Sent while no ending of it is being decided
     /// ([`crate::mobs::endings::HelperEndings::while_unsettled`]), so it
     /// never lands in a helper being retired. Once admitted, the agent is
     /// told what the user wrote ([`super::super::agents::Agents::tell_direct`])
@@ -79,19 +81,15 @@ impl Local {
         if endings.settled(&key) {
             return Err(ended(name, &agent));
         }
-        let message = crate::daemon::composed::direct_message(text);
+        // Typed, unless a run the user's input did not start is open: the
+        // engine keeps typed input out of such a run until it ends, so the
+        // message goes by text there and is read at its next boundary.
+        let running = registry.activity(&key).is_some_and(|(running, _)| running);
+        let typed = !running || registry.direct().in_user_run(&key);
         // Followed before the send: the run it starts may come first.
         registry.direct().sending(&key, &tag);
         let sent = endings
-            .while_unsettled(
-                &key,
-                super::super::agents::steer_member_as(
-                    &self.core,
-                    &key.mob,
-                    key.member.clone(),
-                    message,
-                ),
-            )
+            .while_unsettled(&key, self.deliver_direct(&key, text, typed))
             .await;
         let input = match sent {
             Some(Ok(input)) => input,
@@ -107,14 +105,14 @@ impl Local {
             }
         };
         registry.direct().sent(&key, input);
-        // The user's own words for the reviews of the helper's calls.
-        if let Some(helper_session) = registry.member_session(&key) {
-            let n = self.inputs.fetch_add(1, Ordering::Relaxed);
-            let input_key = InputKey::new(format!("rkat-helper:{}:{n}", std::process::id()));
-            self.core
-                .engine
-                .record_user_input(&helper_session, input_key, text);
-        }
+        // The user's own words for the reviews of the helper's calls,
+        // which read the transcript of the conversation it works for
+        // (`crate::approval::admission`), named as words to the helper.
+        let n = self.inputs.fetch_add(1, Ordering::Relaxed);
+        let input_key = InputKey::new(format!("rkat-helper:{}:{n}", std::process::id()));
+        self.core
+            .engine
+            .record_user_input(&tag.owner, input_key, &direct_review_words(name, text));
         tracing::info!(helper = %key, %agent, "the user wrote to a helper directly");
         self.audit(
             crate::daemon::audit::Line::event("helper_message", key.to_string()).of_agent(&agent),
@@ -124,4 +122,48 @@ impl Local {
         tokio::spawn(async move { agents.tell_direct(&agent, &session, note).await });
         Ok(Empty {})
     }
+
+    /// Send the user's `text` to the helper `key`: by the engine's typed
+    /// route when `typed` ([`super::super::agents::send_user_input`]),
+    /// else, or when the engine refuses the typed route for the member's
+    /// mode, as an operator steer with the marker line
+    /// ([`crate::daemon::composed::direct_message`]). Answers the input a
+    /// text steer was admitted as (`None` for the typed route: the engine
+    /// names none).
+    async fn deliver_direct(
+        &self,
+        key: &crate::mobs::HelperKey,
+        text: &str,
+        typed: bool,
+    ) -> Result<Option<meerkat_core::lifecycle::InputId>, meerkat_mob::MobError> {
+        if typed {
+            match super::super::agents::send_user_input(
+                &self.core,
+                &key.mob,
+                key.member.clone(),
+                text,
+            )
+            .await
+            {
+                Ok(()) => return Ok(None),
+                Err(meerkat_mob::MobError::UnsupportedForMode { reason, .. }) => {
+                    tracing::info!(helper = %key, %reason, "the user's message goes by text: the typed route is refused for this member");
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        super::super::agents::steer_member_as(
+            &self.core,
+            &key.mob,
+            key.member.clone(),
+            crate::daemon::composed::direct_message(text),
+        )
+        .await
+    }
+}
+
+/// The user's `text` to the helper `name`, as the reviews of its calls
+/// (and its caller's) read it among the user's words.
+fn direct_review_words(name: &str, text: &str) -> String {
+    format!("(written to helper `{name}` directly) {text}")
 }

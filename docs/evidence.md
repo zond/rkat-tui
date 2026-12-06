@@ -164,6 +164,11 @@ the mob split are numbered in `docs/mob-split.md`, "Open engine asks"):
   rkat-tui overrides each agent's profile at start instead (c7b0d54):
   "The agents follow each start's profile (A8 of senior review 3)".
 
+- A host human input with a requester joining an open run that
+  requester-less input started, and `render_metadata` on a member-send
+  steer stored and batched as a plain steer: "Only the user's words are
+  the user's in a helper" (drafts, not filed).
+
 Withdrawn 2026-11-10, kept in their sections as a record: the governed
 realm (#2122; one daemon per workspace, one owner, a tunnel for remote
 use) and ask 7, seating a member on a session made outside the mob (no
@@ -6884,3 +6889,136 @@ Open: the user's daemon log around the failure (`<realm>/logs/rkat-tui-mob.stder
 the engine's warning "runtime refused the durable compaction projection
 handoff" and the lines before the first one: a storage failure, a reload,
 "runtime executor exited", "stopped session re-admitted", "missing-live").
+
+## Only the user's words are the user's in a helper (owner, 2026-12-06)
+
+The owner's decision: in a helper's conversation only what the human
+typed into its view is identified as the user's; the task and
+everything else from the orchestrator (the agent that started it) is
+marked as the orchestrator's; the engine's typed support carries it
+where it can, not text alone. Before this, every input of a helper came
+by `mob_member_send` (`InputOrigin::Operator`, no requester): the
+user's words, the caller's task and the daemon's notes were the same
+type, told apart by the `[the user, directly]` line alone, and the
+caller writes its task's text itself.
+
+**Probes** (rig, scripted LLM, Meerkat 0.9.19; a scratch module, not
+kept). Host human input through `MobMcpState::handle_for` →
+`MobHandle::submit_host_human_input_for_identity_bounded`
+(`WorkSpec::with_requester` a qualified `PrincipalKind::Human` `user`
+in trust domain `rkat-tui`, `with_sender_label`, a delivery identity
+with a v5 UUID correlation):
+
+- *1a, an idle kept helper.* Steer and Queue both admit
+  (`IngressAccepted`) and start a run of it. The model's request holds,
+  after the earlier conversation, a user message with
+  `transcript_role: InjectedContext` whose text is the label, then the
+  user's words as a plain conversational user message, no marker; both
+  carry `identity.requester = TurnRequester { principal: user@rkat-tui,
+  carried: false }`, and the stored transcript the same.
+  `RunStarted.identity.requester` is the user's, and its `input` is two
+  text blocks, the label then the words. `turn_input` and
+  `render_metadata` stay `None`.
+- *1b, an open run.* A kept helper in a run an operator steer started,
+  held mid tool call: the typed Steer is admitted but does not join that
+  run at its next boundary (the request answering the tool call lacks
+  it); it waits and runs in a run of its own once that run ends (a new
+  run id), label row before it. A single-use helper in its first run
+  (its task): the same, and it is delivered: two typed messages ran in
+  two runs of their own after its task's run, then it was retired. The
+  engine's rule (`runtime_loop.rs` `RequesterConsensus`; upstream test
+  `different_person_steer_turn_carries_its_sender_label`): inputs of
+  different requesters, none being one, never share a run.
+- *1c, kickoff.* No refusal: the refusal "host human Steer cannot be
+  changed to Queue during unresolved kickoff" (`UnsupportedForMode`)
+  is reached only for `MobRuntimeMode::AutonomousHost` members
+  (`normalize_submit_work_handling_mode_during_kickoff`); ours are
+  `TurnDriven`. The send still falls back to text on an
+  `UnsupportedForMode` refusal.
+- *4, render metadata on the daemon's notes.* `mob_member_send` with
+  `RenderMetadata { class: SystemNotice }` as a Steer: the stored user
+  message has `render_metadata: None` (into an idle agent and into an
+  open run), and into an open run the note did not join the run's next
+  boundary (a plain steer sent after it did): it ran in a run of its own
+  after the run ended. So the metadata changes what the model receives
+  (an extra run, the note after the run's answer instead of in it) and
+  types nothing in storage. Not shipped; the daemon's notes stay text,
+  read by `composed_input` as before. Ask below.
+
+**What is typed, what is text.** Typed (host human input, the user's
+requester and the engine's label): a message to an idle helper (it
+starts a run), and one to a helper whose open run the user's typed
+input started (it joins that run at its next boundary;
+`DirectTalk::in_user_run`, set from `RunStarted`'s requester, cleared at
+the run's terminal). Text (operator steer under `[the user, directly]`,
+as before): a message to a helper whose open run anything else started
+(its task, a caller's message, a note), so that a running single-use
+helper still reads it in that run; also any send the engine refuses
+typed with `UnsupportedForMode`. The race: a run that starts between
+the look and the typed send makes the message wait for that run's end.
+`daemon::local::direct` (`deliver_direct`), `agents::send_user_input`
+(one delivery identity, retried after a storage reload as
+`steer_member` is).
+
+**Recognising the user.** `mobs::direct` takes a run as the user's by
+`RunStarted.identity.requester` (`composed::is_user`), or, by text, a
+line of its input that opens with the marker; a typed message joining at
+a boundary is placed by the engine's label row in the appended content
+(the engine names the daemon no input id for host human input). The
+helper's live view shows a typed run's words without the label
+(`composed::labelled_words`, `Transcript::helper_user_run`); a stored
+helper conversation restores the words as the user's (the label row is
+injected context, never shown), a text-route message without its
+marker, and a task under its caller's header as `task from <caller>`;
+a task stored before the header restores as before.
+
+**The orchestrator's words.** `assign` puts
+`[from <caller>, the agent that started you]` over the task
+(`composed::caller_task`); for a fork the engine wraps it after `Task:`
+("DELEGATED DURABLE FORK\n\nTask:\n[from main-…]\n<task>\n\nExpected
+output guidance: …"), which reads as one header inside the engine's;
+the views strip it (the block's label names the caller already). A
+caller's later message arrives as the engine's peer message, a
+`SystemNotice` "Peer message from <caller>:" (seen in
+`assign::a_message_is_answered_to_the_sender_it_names`, whose helper
+answers the agent's message by the name the envelope gives); no route
+of ours sends the caller's words to a helper as an operator prompt.
+`HELPER_PERSONA` says who writes and how each is marked, and that only
+the user's direct words override the task; the bullet grew by about
+480 bytes, nothing else cut (no bound is set on it).
+
+**Hardening.** `assign` refuses a task carrying the marker or the
+label's text ("a task may not contain `…`: that line marks the user's
+own words; rephrase"); the approval gate refuses a `send_message`
+whose body carries either (`approval::admission::forged_user_mark`,
+`ToolError::InvalidArguments`), for agents and helpers alike, before
+it is decided. The typed label cannot be forged at all: only host human
+input carries one.
+
+**Reviews.** A helper's calls are judged on the transcript of the
+session it works for (`ApprovalGate::for_helper`, `Caller::helper`),
+yet the user's words to it were recorded in the helper's own session,
+which no review of it read. They are now recorded in its owner's
+transcript, as `(written to helper `<name>` directly) <words>`. The
+caller's task was never recorded as user words, and is not now.
+
+Asks (drafts, not filed): (1) a host human input with a requester able
+to join an open run that requester-less input started (a host opt-in on
+the steer, such as "join the open run, its requester stamped on its own
+rows"), so the text route goes; (2) `render_metadata` on a
+`mob_member_send` steer stored on the user message and not keeping the
+input out of the open run's boundary batch, so the daemon's notes can be
+typed `SystemNotice` without a prompt change.
+
+Tests: `helper_talk::{a_message_to_a_running_helper_reaches_its_next_request_as_the_user_s_words,
+a_message_to_an_idle_kept_helper_starts_its_run_and_the_caller_hears_after_the_user,
+a_message_into_the_user_s_own_open_run_joins_it_typed,
+a_helper_s_first_task_names_its_caller,
+assign_refuses_a_task_with_the_user_s_mark}`,
+`mobs::direct::tests::a_run_is_the_user_s_by_its_requester`,
+`daemon::composed::tests::{the_user_s_typed_words_are_known_by_requester_and_label,
+a_caller_s_task_names_it_and_the_user_s_marks_are_found}`,
+`approval::admission::tests::a_message_carrying_the_user_s_mark_is_refused`,
+`ui::tests::helpers::a_typed_run_shows_as_the_user_s_by_its_requester`,
+`ui::transcript::restore::tests::a_helper_s_conversation_restores_the_caller_s_task_and_the_user_s_words`,
+`bootstrap::persona::tests::the_persona_restates_no_tool_contract`.

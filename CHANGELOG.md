@@ -11,10 +11,20 @@
   touched. A running helper reads your message at its next step; a kept
   helper that is idle starts a run with it; a single-use helper that
   ended takes none (its view says so in a dim line, and a late send is
-  refused in plain words). The helper reads your words under a
-  `[the user, directly]` line, answers you in its reply (it shows in its
-  view), and follows you over its task when they conflict, saying so to
-  its caller. The agent that started it is told what you wrote and what
+  refused in plain words). Only what you type there is marked as yours:
+  to an idle helper, or into a run your own message started, it goes by
+  the engine's typed input for a person (you as its requester, the
+  engine's own line "The user, writing to you directly (not the agent
+  that assigned you)" before it, which no agent can write); into a run
+  something else started, which the engine keeps typed input out of,
+  under a `[the user, directly]` line. Everything from the agent that
+  started the helper is marked as its: the task opens with
+  `[from <agent>, the agent that started you]`, later messages are its
+  peer messages; `assign` and `send_message` refuse a text carrying
+  either of your marks. The helper answers you in its reply (it shows in
+  its view), and follows you over its task when they conflict, saying so
+  to its caller. Your words to it count as yours in the reviews of its
+  calls (they were recorded where no review read them). The agent that started it is told what you wrote and what
   the helper answered, in two short notes that never start a run of it:
   a working agent reads them at its next step, an idle one with your
   next message to it, after your words. A kept helper's run you started

@@ -104,8 +104,15 @@ const FORK_TASK: &str = "\n\nTask:\n";
 /// The fork input's label after its task.
 const FORK_AFTER_TASK: &str = "\n\nExpected output guidance:";
 
+/// `task` without the daemon's header naming the caller
+/// ([`crate::daemon::composed::caller_task`]), which its block's label
+/// says already.
+fn without_caller(task: &str) -> &str {
+    crate::daemon::composed::from_caller(task).map_or(task, |(_, task)| task)
+}
+
 /// The task of a `fork_off` child's first input (`None`: not a fork's).
-fn fork_task(input: &str) -> Option<&str> {
+pub(super) fn fork_task(input: &str) -> Option<&str> {
     let rest = input.strip_prefix(FORK_HEADER)?;
     let task = rest.strip_prefix(FORK_TASK).unwrap_or(rest);
     let task = task.split(FORK_AFTER_TASK).next().unwrap_or(task);
@@ -909,14 +916,31 @@ impl Transcript {
     }
 
     /// Input written into a running helper's run at a boundary
-    /// (`content`): a message the user wrote to it directly is shown as
-    /// the user's ([`Self::helper_direct`]); the helper's other inputs show
-    /// when a run starts with them.
-    pub(super) fn helper_boundary(&mut self, helper: &HelperScope<'_>, content: &str) {
-        if let Some(words) = crate::daemon::composed::direct_words(content) {
-            let words = words.to_string();
+    /// (`content`): a message the user wrote to it directly (typed, the
+    /// engine's label row before it; or by text, its marker line) is shown
+    /// as the user's ([`Self::helper_direct`]); the helper's other inputs
+    /// show when a run starts with them.
+    pub(super) fn helper_boundary(
+        &mut self,
+        helper: &HelperScope<'_>,
+        content: &meerkat_core::types::ContentInput,
+    ) {
+        let words = crate::daemon::composed::labelled_words(content).or_else(|| {
+            crate::daemon::composed::direct_words(&content.text_content()).map(str::to_string)
+        });
+        if let Some(words) = words {
             self.helper_direct(helper, &words);
         }
+    }
+
+    /// A run of the helper `helper` the user's typed input started (its
+    /// requester is the user's), on `words` (the engine's label rows taken
+    /// off): the user's message in its view ([`Self::helper_direct`]).
+    pub(super) fn helper_user_run(&mut self, helper: &HelperScope<'_>, words: Option<&str>) {
+        if let Some(words) = words.map(str::trim).filter(|words| !words.is_empty()) {
+            self.helper_direct(helper, words);
+        }
+        self.update_fold(helper.header, |f| f.inputs += 1);
     }
 
     /// A run of the helper `helper` started on `input` (`None`: a
@@ -965,12 +989,12 @@ impl Transcript {
             });
             blocks.push(Block::Task {
                 label: format!("task from {parent}"),
-                text: task.to_string(),
+                text: without_caller(task).to_string(),
             });
         } else if first {
             blocks.push(Block::Task {
                 label: format!("task from {parent}"),
-                text: input.to_string(),
+                text: without_caller(input).to_string(),
             });
         } else {
             blocks.push(Block::Task {

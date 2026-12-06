@@ -301,6 +301,7 @@ impl Follower<'_> {
         }
         if let Some(terminal) = super::endings::Terminal::of(&envelope.payload) {
             registry.ran(key, false);
+            registry.direct().run_ended(key);
             registry
                 .endings()
                 .run_ended(key, counted(terminal, seen.steps));

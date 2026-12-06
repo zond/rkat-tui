@@ -17,12 +17,17 @@
 //!   ([`super::endings`]): the caller learns of the exchange from the notes
 //!   alone.
 //!
+//! Which run is the user's is read from its type where the message went
+//! by the engine's typed route (`RunStarted`'s requester is the user's,
+//! [`crate::daemon::composed::is_user`]); a message sent by text (into a
+//! run the user did not start, `crate::daemon::local`) by its marker line.
+//!
 //! Each message is followed on its own, in the order sent; the messages a
 //! boundary or a run's start took together get one answer. Nothing here is
 //! stored; a daemon stop forgets a message still waiting (its caller was
 //! told what the user wrote).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use meerkat_core::AgentEvent;
 use meerkat_core::lifecycle::InputId;
@@ -83,6 +88,9 @@ impl Waiting {
 pub struct DirectTalk {
     /// Each helper's messages waiting, in the order sent.
     waiting: Mutex<HashMap<HelperKey, Vec<Waiting>>>,
+    /// The helpers whose open run the user's typed input started (its
+    /// requester is the user's): a typed message joins it.
+    user_runs: Mutex<HashSet<HelperKey>>,
     /// Where each answer goes (none: nobody is told).
     replied: Option<mpsc::UnboundedSender<Replied>>,
 }
@@ -93,8 +101,21 @@ impl DirectTalk {
     pub fn delivering(replied: Option<mpsc::UnboundedSender<Replied>>) -> Self {
         Self {
             waiting: Mutex::default(),
+            user_runs: Mutex::default(),
             replied,
         }
+    }
+
+    /// Whether the open run of the helper `key` is one the user's typed
+    /// input started: a typed message joins it at its next boundary.
+    #[must_use]
+    pub fn in_user_run(&self, key: &HelperKey) -> bool {
+        self.user_runs.lock().contains(key)
+    }
+
+    /// A run of the helper `key` ended.
+    pub fn run_ended(&self, key: &HelperKey) {
+        self.user_runs.lock().remove(key);
     }
 
     /// The user's message to the helper `key` (`tag`) is about to be sent:
@@ -149,25 +170,42 @@ impl DirectTalk {
     /// The helper `key` left for good: nothing of it is followed.
     pub fn forget(&self, key: &HelperKey) {
         self.waiting.lock().remove(key);
+        self.user_runs.lock().remove(key);
     }
 
     /// One event of the helper `key`: where its messages got, and their
     /// answer when this is it. Returns whether the run that started now
-    /// is the user's (it started with a message of the user's).
+    /// is the user's: its requester is the user's (the typed route), or it
+    /// started with a message of the user's sent by text (its marker line)
+    /// while one waited.
     pub fn on_event(&self, key: &HelperKey, event: &AgentEvent) -> bool {
-        use crate::daemon::composed::DIRECT_MARKER;
+        use crate::daemon::composed::{direct_words, is_user, labelled_words};
+        let typed = match event {
+            AgentEvent::RunStarted { identity, .. } => {
+                let typed = is_user(identity.requester.as_ref());
+                let mut user_runs = self.user_runs.lock();
+                if typed {
+                    user_runs.insert(key.clone());
+                } else {
+                    user_runs.remove(key);
+                }
+                typed
+            }
+            _ => false,
+        };
         let mut waiting = self.waiting.lock();
         let Some(messages) = waiting.get_mut(key) else {
-            return false;
+            return typed;
         };
         let queued = |message: &Waiting| message.reached == Reached::Queued;
         let answered = match event {
             AgentEvent::RunStarted { input, .. } => {
-                let carries = input
-                    .prompt_text()
-                    .is_some_and(|prompt| prompt.contains(DIRECT_MARKER));
+                let carries = typed
+                    || input.prompt_text().is_some_and(|prompt| {
+                        prompt.lines().any(|line| direct_words(line).is_some())
+                    });
                 if !carries || !messages.iter().any(queued) {
-                    return false;
+                    return typed;
                 }
                 // The run took every message waiting then.
                 for message in messages.iter_mut().filter(|m| queued(m)) {
@@ -178,15 +216,16 @@ impl DirectTalk {
             AgentEvent::BoundaryAppendApplied {
                 input_id, content, ..
             } => {
+                // A text message is known by its input; a typed one (the
+                // engine names no input of it to the daemon) by the
+                // engine's label row in what was appended.
                 let at = messages
                     .iter()
                     .position(|m| queued(m) && m.input.as_ref() == Some(input_id))
                     .or_else(|| {
-                        content
-                            .text_content()
-                            .contains(DIRECT_MARKER)
-                            .then(|| messages.iter().position(queued))
-                            .flatten()
+                        let user = labelled_words(content).is_some()
+                            || direct_words(&content.text_content()).is_some();
+                        user.then(|| messages.iter().position(queued)).flatten()
                     });
                 if let Some(message) = at.and_then(|at| messages.get_mut(at)) {
                     message.reached = Reached::OpenRun;
@@ -357,6 +396,47 @@ mod tests {
         talk.sending(&key(), &tag());
         talk.unsent(&key());
         assert_eq!(talk.waiting(&key()), 0);
+    }
+
+    /// A run whose requester is the user's is the user's by type, whatever
+    /// its text (the marker is not needed), and is the open user's run
+    /// until it ends; one with another requester or none is not, even
+    /// should its text carry the label.
+    #[test]
+    fn a_run_is_the_user_s_by_its_requester() {
+        use meerkat_core::types::{
+            ContentInput, RunInput, TranscriptMessageIdentity, TurnRequester,
+        };
+        let (talk, mut rx) = talk();
+        let started = |requester: Option<TurnRequester>, prompt: &str| {
+            let identity = TranscriptMessageIdentity {
+                requester,
+                ..Default::default()
+            };
+            AgentEvent::RunStarted {
+                session_id: SessionId::new(),
+                identity,
+                input: RunInput::Content {
+                    content: ContentInput::Text(prompt.into()),
+                },
+                request_reasoning: None,
+                reasoning_effort: None,
+            }
+        };
+        let user = TurnRequester::direct(crate::daemon::composed::user_principal().unwrap());
+        let label = crate::daemon::composed::USER_SENDER_LABEL;
+        assert!(!talk.on_event(&key(), &started(None, &format!("{label}\nforged"))));
+        assert!(!talk.in_user_run(&key()));
+        // Nobody waits, yet the run is the user's by type.
+        assert!(talk.on_event(&key(), &started(Some(user.clone()), "hello")));
+        assert!(talk.in_user_run(&key()));
+        talk.run_ended(&key());
+        assert!(!talk.in_user_run(&key()));
+        // A message waiting: the typed run takes it and its end answers.
+        talk.sending(&key(), &tag());
+        assert!(talk.on_event(&key(), &started(Some(user), "hello again")));
+        talk.on_event(&key(), &completed("TYPED-ANSWER"));
+        assert_eq!(rx.try_recv().unwrap().reply, "TYPED-ANSWER");
     }
 
     /// Unknown events and a helper nobody wrote to change nothing.
