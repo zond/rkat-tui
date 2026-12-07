@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.16] - 2026-12-07
+
 ### Added
 
 - You can write to a helper directly from its view: the full view in

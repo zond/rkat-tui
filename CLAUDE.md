@@ -282,12 +282,13 @@ repository). Open upstream issues this code waits on:
 - #3109 (filed 2026-12-06): start-path costs (the approval store's
   ancestor syncs on every open, sync counts on seat and realm creation,
   restore time growing with history). Nothing of ours goes when it ships.
-- Not filed yet: a host human input with a requester joining an open
-  run that requester-less input started (the text route in
-  `src/daemon/local/direct.rs` `deliver_direct` goes when it ships); and
-  `render_metadata` on a member-send steer stored and batched as a plain
-  steer (the daemon's notes could then be typed; `docs/evidence.md`,
-  "Only the user's words are the user's in a helper").
+- #3112 (filed 2026-12-07): a host human input with a requester joining
+  an open run that requester-less input started (the text route in
+  `src/daemon/local/direct.rs` `deliver_direct` goes when it ships).
+  #3113 (filed 2026-12-07): `render_metadata` on a member-send steer
+  stored and batched as a plain steer (the daemon's notes could then be
+  typed; `docs/evidence.md`, "Only the user's words are the user's in a
+  helper").
 - Not filed yet (waits for the reporting user's log): a mob member whose
   session runs with no runtime placement, every compaction then refused
   with `RuntimeBindingAbsent`, and a per-member re-placement in the

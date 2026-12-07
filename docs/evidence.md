@@ -6256,7 +6256,7 @@ which no review of it read. They are now recorded in its owner's
 transcript, as `(written to helper `<name>` directly) <words>`. The
 caller's task was never recorded as user words, and is not now.
 
-Asks (drafts, not filed): (1) a host human input with a requester able
+Asks (filed 2026-12-07 as lukacf/meerkat#3112 and #3113): (1) a host human input with a requester able
 to join an open run that requester-less input started (a host opt-in on
 the steer, such as "join the open run, its requester stamped on its own
 rows"), so the text route goes; (2) `render_metadata` on a

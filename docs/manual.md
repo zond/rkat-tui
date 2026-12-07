@@ -54,7 +54,7 @@ rk --no-confinement         # run the shell unsandboxed (see "Confinement")
 
 ## First run
 
-1. **Install.** `cargo install rk --locked` installs the command
+1. **Install.** `cargo install rkat-tui --locked` installs the command
    `rk` and its daemon `rkat-tui-mob` (Rust 1.97 or later; Linux and macOS).
    `cargo binstall rkat-tui` installs prebuilt binaries on x86-64 Linux
    (glibc 2.35 or later) and Apple-silicon macOS, and builds from source
@@ -65,7 +65,7 @@ rk --no-confinement         # run the shell unsandboxed (see "Confinement")
    locks (the daemon's log says so). This builds it without them:
 
    ```bash
-   LIBSQLITE3_FLAGS="-DSQLITE_DEFAULT_MEMSTATUS=0 -USQLITE_ENABLE_MEMORY_MANAGEMENT -DSQLITE_DISABLE_PAGECACHE_OVERFLOW_STATS" cargo install rk --locked
+   LIBSQLITE3_FLAGS="-DSQLITE_DEFAULT_MEMSTATUS=0 -USQLITE_ENABLE_MEMORY_MANAGEMENT -DSQLITE_DISABLE_PAGECACHE_OVERFLOW_STATS" cargo install rkat-tui --locked
    ```
 
    The prebuilt archives, and `cargo install --path .` in a checkout,
