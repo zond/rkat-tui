@@ -1452,10 +1452,14 @@ quitting.
 
 A panel under the input lists the agent's live helpers, indented by
 depth, running ones first, each with its current activity; an ended one
-stays dim for a few seconds. Ctrl+↓/Ctrl+↑ select one, and Enter on an
+stays dim for a few seconds. While the [side pane](#side-pane) shows,
+the panel is not drawn: its Helper tab lists the same helpers instead.
+Ctrl+↓/Ctrl+↑ select one (with the pane showing, in the Helper tab's
+list, which comes forward without taking the focus), and Enter on an
 **empty** input opens its full view (with text, Enter sends as usual):
-in the [side pane](#side-pane) when it shows, else in place of the
-transcript. The full view reads like the main transcript: the task,
+in the side pane's Helper tab when the pane shows, else in place of the
+transcript. In the focused pane the Helper tab's list takes plain ↑/↓
+and Enter (or a click) as well. The full view reads like the main transcript: the task,
 later messages, its prose (the last is its answer), tool calls and its
 own helpers. A fork's view starts at its own task; the inherited
 conversation is not repeated.
@@ -1472,14 +1476,18 @@ gave back meanwhile) waits as it was, cursor included, and the row says
 so; what you type to the helper never touches it. A `/btw` asked
 before stays pending: its answer shows in the transcript. Back there,
 the helper you opened from the panel is still selected, so the first
-Esc drops the selection and the next one cancels the `/btw`. Dialogs
+Esc drops the selection and the next one cancels the `/btw`. In the
+side pane's Helper tab, Esc on an empty input goes back to the tab's
+list (the helper stays selected there) and a second Esc gives the focus
+back to the conversation, where the same two Esc presses follow. Dialogs
 open over the view and are answered as anywhere.
 
 ### Writing to a helper
 
 You can write to a helper of the agent directly, from its view: in the
 full view in place, or in the side pane's Helper tab while the pane has
-the focus (Alt+O), whose input sits at the tab's bottom. Type and press
+the focus (Alt+O; choose the helper in the tab's list and press Enter),
+whose input sits at the tab's bottom. Type and press
 Enter (Shift+Enter or Ctrl-J for a new line; a paste goes in as in the
 main input). Your message shows in the view at once (`you, directly ·
 sending…`, then `you, directly` once the daemon took it), and the
@@ -2849,7 +2857,7 @@ messages. `!!` or `\!` at the start sends the text as a prompt.
 | `?` (empty input) | Open the help on the keys (Tab: the commands) |
 | Enter | Send; while the agent works, queue for its next step |
 | Shift+Enter, Alt+Enter, Ctrl+J, `\` Enter | Newline |
-| Esc | Interrupt the turn (a pending `/btw` takes the first Esc); in a helper's full view, clear what you typed to the helper, else go back; in the focused side pane, clear the Helper tab's input, else focus the conversation |
+| Esc | Interrupt the turn (a pending `/btw` takes the first Esc); in a helper's full view, clear what you typed to the helper, else go back; in the focused side pane, clear the Helper tab's input, else go back to the tab's list, else focus the conversation |
 | Esc Esc (idle, with text) | Clear the input into the prompt history |
 | Ctrl-C | Interrupt, else clear the input, else press twice to quit |
 | Ctrl-D | Quit on a second press (empty input); else delete forward |
@@ -2859,7 +2867,7 @@ messages. `!!` or `\!` at the start sends the text as a prompt.
 | Ctrl-R | Search the prompt history (workspace, then global) |
 | Ctrl-O | Show every tool call, reasoning block and outcome in full, or fold them back |
 | Ctrl-T | Show or hide the [task checklist](#task-checklist) |
-| Ctrl+Up/Down | Select a helper in the panel; Enter on an empty input opens its full view (in the side pane when it shows), where you [write to it](#writing-to-a-helper) (Enter sends) and Ctrl-C asks whether to stop it |
+| Ctrl+Up/Down | Select a helper in the panel (with the side pane showing, in its Helper tab's list, brought forward); Enter on an empty input opens its full view (in the side pane when it shows), where you [write to it](#writing-to-a-helper) (Enter sends) and Ctrl-C asks whether to stop it |
 | Alt+S | Show or hide the [side pane](#side-pane) |
 | Alt+O | Move the focus into the side pane and back |
 | Ctrl-G, Ctrl-X Ctrl-E | Edit the input in `$VISUAL`, `$EDITOR` or `vi` |
@@ -2981,16 +2989,26 @@ least 60; drag its border with the mouse to resize it for this session.
 Its tabs are read-only:
 
 - **Status**: the model, the context gauge and the permission mode as
-  the status bar has them, every task of the [checklist](#task-checklist)
-  (shown under the input or not), and the helpers the panel lists.
-- **Helper**: the full view of the helper Enter opened (from the panel
-  or `/helpers`), live, with an input at its bottom for
-  [writing to the helper](#writing-to-a-helper): while the pane has the
-  focus on this tab, what you type goes there and Enter sends it, Esc
-  clears it first, and Left/Right move in it while it has text (empty,
-  they change the tab). While the pane shows, a helper opens here and the
-  transcript and the input stay as they are; Enter on the helper shown
-  closes it, Ctrl+↑/↓ show the next one.
+  the status bar has them, and every task of the
+  [checklist](#task-checklist) (shown under the input or not).
+- **Helper**: first a list of the agent's helpers, the ones the panel
+  under the input lists (which is not drawn while the pane shows): a
+  heading with how many are live, then one row per helper with its state
+  and what it is doing; with none, a dim line says so. With the focus on
+  this tab, Up/Down choose a helper, PgUp/PgDn move a page, Home/End go
+  to the first or last, and Enter (or a click on its row) opens the
+  helper's full view in the tab: live, with an input at its bottom for
+  [writing to the helper](#writing-to-a-helper). There what you type
+  goes to the helper and Enter sends it, Esc clears it first and on an
+  empty input goes back to the list (the pane keeps the focus; Esc there
+  gives it back to the conversation), and Left/Right move in it while it
+  has text (empty, they change the tab); an ended helper's view has no
+  input, and Enter or Esc go back to the list. Ctrl+↑/↓ select the next
+  helper from anywhere: they bring this tab forward without taking the
+  focus, moving the list's selection or showing the next helper in the
+  open view. Enter on an empty main input opens the selected helper
+  here too (on the helper shown, it goes back to the list), and so does
+  Enter in `/helpers`; the transcript and the input stay as they are.
 - **Files**: the files this conversation's `read_file`, `write_file` and
   `edit_file` calls read or wrote, the latest first, an edited one
   marked `✎` (read from the transcript, so it is the same after
@@ -3054,11 +3072,12 @@ Its tabs are read-only:
 
 Alt+O (or a click in the pane) moves the focus into it: its border turns
 heavy and its tab reversed. There Up/Down, PgUp/PgDn and Home/End scroll
-the tab, Left/Right (or a click on a tab) switch tabs, and Esc, Alt+O or
-a click in the conversation give the focus back. On the Helper tab
+the tab (on the Helper tab's list they move its selection), Left/Right (or a click on a tab) switch tabs, and Esc, Alt+O or
+a click in the conversation give the focus back (in a helper's view on
+the Helper tab, Esc goes back to its list first). On the Helper tab
 Ctrl-C asks whether to stop the helper shown (the question at the
 bottom of the pane: `y` stops it, `n`, Esc or Ctrl-C keep it); on the
-Status tab, and whenever the focus is on the conversation, Ctrl-C is
+list, the other tabs, and whenever the focus is on the conversation, Ctrl-C is
 the conversation's (interrupt, clear the input, quit). Text you type,
 Enter and a paste go to the input and take the focus back with them.
 The mouse wheel scrolls whatever is under the pointer. Dialogs open over

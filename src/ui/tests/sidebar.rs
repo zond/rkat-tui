@@ -219,7 +219,7 @@ fn tabs_change_by_key_and_by_click() {
     app.update(key(KeyCode::Left));
     assert_eq!(app.sidebar_tab(), PaneTab::Helper);
     let buffer = draw(&mut app, 120, 24);
-    assert!(cells(&buffer, 1, PANE_X, 120).contains("No helper open here"));
+    assert!(cells(&buffer, 2, PANE_X, 120).contains("No helpers yet"));
     // Clicks: focus back on the conversation first.
     app.update(key(KeyCode::Esc));
     app.update(down(0, PANE_X + 2));
@@ -302,9 +302,10 @@ fn the_wheel_scrolls_the_pane_under_the_pointer_only() {
     }
     let buffer = draw(&mut app, 120, 24);
     let pane = column_rows(&buffer, PANE_X, 120).join("\n");
+    assert!(pane.contains("task 39"), "{pane}");
     assert!(
-        pane.contains("task 39") && pane.contains("Helpers"),
-        "{pane}"
+        !pane.contains("Helpers"),
+        "the helpers are the Helper tab's: {pane}"
     );
     // With the focus, the keys scroll it too.
     app.update(alt('o'));
@@ -345,10 +346,11 @@ fn the_transcript_wraps_to_the_narrower_width_and_clicks_still_hit() {
     assert!(expanded(&app, scout));
 }
 
-/// While the pane shows, a helper opened from the panel or `/helpers`
-/// opens in its Helper tab and the transcript and the input stay; Enter
-/// on the one shown closes it, Ctrl+Up/Down follow the selection. Narrow,
-/// it opens in place of the transcript.
+/// While the pane shows, a helper selected with Ctrl+Up/Down (in the
+/// Helper tab's list) or opened from `/helpers` opens in its Helper tab
+/// on Enter and the transcript and the input stay; Enter on the one shown
+/// goes back to the tab's list, Ctrl+Up/Down follow the selection.
+/// Narrow, it opens in place of the transcript.
 #[test]
 fn a_helper_opens_in_the_pane_when_it_shows_and_in_place_when_not() {
     let (mut app, scout, fork) = helper_app();
@@ -371,10 +373,12 @@ fn a_helper_opens_in_the_pane_when_it_shows_and_in_place_when_not() {
     // Ctrl+Down shows the next helper there.
     app.update(ctrl_key(KeyCode::Down));
     assert_eq!(app.sidebar_helper(), Some(scout));
-    // Enter on the one shown closes it.
+    // Enter on the one shown goes back to the list, scout selected.
     app.update(key(KeyCode::Enter));
     assert_eq!(app.sidebar_helper(), None);
-    assert_eq!(app.sidebar_tab(), PaneTab::Status);
+    assert_eq!(app.sidebar_tab(), PaneTab::Helper);
+    assert!(app.helper_list_shown());
+    assert_eq!(app.panel_selection(), Some(scout));
     // `/helpers` opens it there too.
     submit(&mut app, "/helpers");
     app.quiet_past_arming();
@@ -532,8 +536,9 @@ fn ctrl_c_on_the_focused_pane_s_helper_tab_asks_to_stop_its_helper() {
 /// the keys only while the pane has the focus and shows that tab: typing
 /// writes to the helper (never to the main draft), Enter sends it, Esc
 /// clears it first and then gives the focus back, Left/Right change the
-/// tab only while it is empty. With the focus on the conversation the
-/// keys are the conversation's.
+/// tab only while it is empty. Esc on an empty input goes back to the
+/// tab's list (the pane keeps the focus), Esc there gives the focus back.
+/// With the focus on the conversation the keys are the conversation's.
 #[test]
 fn the_helper_tab_has_an_input_that_takes_keys_while_focused() {
     let (mut app, _, fork) = pane_helper_app();
@@ -576,11 +581,17 @@ fn the_helper_tab_has_an_input_that_takes_keys_while_focused() {
     let buffer = draw(&mut app, 120, 24);
     let pane = column_rows(&buffer, PANE_X, 120).join("\n");
     assert!(pane.contains("you, directly · sending…"), "{pane}");
-    // Esc clears a draft, then gives the focus back.
+    // Esc clears a draft, then goes back to the list, then gives the
+    // focus back.
     type_str(&mut app, "zz");
     app.update(key(KeyCode::Esc));
     assert!(app.sidebar_focused());
     assert!(app.helper_draft(fork).unwrap().is_empty());
+    assert_eq!(app.sidebar_helper(), Some(fork));
+    app.update(key(KeyCode::Esc));
+    assert!(app.sidebar_focused());
+    assert!(app.helper_list_shown());
+    assert_eq!(app.panel_selection(), Some(fork));
     app.update(key(KeyCode::Esc));
     assert!(!app.sidebar_focused());
     // Empty, Left/Right change the tab.
@@ -735,7 +746,7 @@ fn the_pane_s_helper_goes_with_a_reset_and_with_its_block() {
     app.update(Msg::ResetTranscript(Vec::new()));
     assert_eq!(app.sidebar.helper, None);
     let buffer = draw(&mut app, 120, 24);
-    assert!(cells(&buffer, 1, PANE_X, 120).contains("No helper open here"));
+    assert!(cells(&buffer, 2, PANE_X, 120).contains("No helpers yet"));
     let (mut app, _, fork) = pane_helper_app();
     app.drop_blocks([fork]);
     assert_eq!(app.sidebar.helper, None);
@@ -856,6 +867,295 @@ fn a_plan_opens_in_the_pane_s_plan_tab_without_the_focus() {
     app.update(Msg::Status(StatusUpdate::Agent(Some("main-b".into()))));
     assert_eq!(app.plan_tab_text(), None);
     assert_eq!(app.sidebar_tab(), PaneTab::Status);
+}
+
+/// `helper_app` with the pane on, drawn 120 wide, the focus in the pane
+/// on its Helper tab (the list: nothing open).
+fn helper_list_app() -> (App, BlockId, BlockId) {
+    let (mut app, scout, fork) = helper_app();
+    app.update(setting(true));
+    draw(&mut app, 120, 24);
+    app.update(alt('o'));
+    app.update(key(KeyCode::Right));
+    assert_eq!(app.sidebar_tab(), PaneTab::Helper);
+    assert!(app.helper_list_shown());
+    (app, scout, fork)
+}
+
+/// The pane row (`PANE_X..120`) of `buffer` that holds `text`.
+fn pane_row(buffer: &Buffer, text: &str) -> u16 {
+    (0..buffer.area.height)
+        .find(|y| cells(buffer, *y, PANE_X, 120).contains(text))
+        .unwrap_or_else(|| panic!("no {text:?}: {:#?}", column_rows(buffer, PANE_X, 120)))
+}
+
+/// With nothing open in it, the Helper tab lists the helpers the panel
+/// lists (newest first, with what each is doing); plain Up/Down move the
+/// selection (no wrap), Home/End go to the ends, the selected row is
+/// reversed; Enter opens the selected helper there, keeping the focus;
+/// Esc goes back to the list and the next Esc gives the focus back.
+#[test]
+fn the_helper_tab_lists_the_helpers_and_plain_arrows_choose_one() {
+    let (mut app, scout, fork) = helper_list_app();
+    let buffer = draw(&mut app, 120, 24);
+    assert!(
+        cells(&buffer, 1, PANE_X, 120).starts_with("Helpers · 2 live"),
+        "{:#?}",
+        column_rows(&buffer, PANE_X, 120)
+    );
+    let fork_row = pane_row(&buffer, "[fork-1");
+    let scout_row = pane_row(&buffer, "[scout");
+    assert_eq!((fork_row, scout_row), (2, 3));
+    assert!(cells(&buffer, fork_row, PANE_X, 120).contains("glob"));
+    assert_eq!(app.panel_selection(), None);
+    // Down selects the first, then moves; it stops at the last.
+    app.update(key(KeyCode::Down));
+    assert_eq!(app.panel_selection(), Some(fork));
+    app.update(key(KeyCode::Down));
+    assert_eq!(app.panel_selection(), Some(scout));
+    app.update(key(KeyCode::Down));
+    assert_eq!(app.panel_selection(), Some(scout));
+    app.update(key(KeyCode::Up));
+    assert_eq!(app.panel_selection(), Some(fork));
+    app.update(key(KeyCode::Up));
+    assert_eq!(app.panel_selection(), Some(fork));
+    app.update(key(KeyCode::End));
+    assert_eq!(app.panel_selection(), Some(scout));
+    app.update(key(KeyCode::Home));
+    assert_eq!(app.panel_selection(), Some(fork));
+    assert!(app.sidebar_focused());
+    assert!(app.input.is_empty(), "the arrows were the list's");
+    let buffer = draw(&mut app, 120, 24);
+    let reversed = |y: u16| {
+        buffer[(PANE_X + 4, y)]
+            .modifier
+            .contains(Modifier::REVERSED)
+    };
+    assert!(reversed(fork_row) && !reversed(scout_row));
+    let left = column_rows(&buffer, 0, DIVIDER_X).join("\n");
+    assert!(left.contains("helpers: ↑/↓ choose · Enter opens"), "{left}");
+    // Enter opens it in the tab; the pane keeps the focus.
+    assert!(app.update(key(KeyCode::Enter)).is_empty());
+    assert_eq!(app.sidebar_helper(), Some(fork));
+    assert!(app.sidebar_focused());
+    let buffer = draw(&mut app, 120, 24);
+    assert!(cells(&buffer, 1, PANE_X, 120).starts_with("[fork-1"));
+    let left = column_rows(&buffer, 0, DIVIDER_X).join("\n");
+    assert!(left.contains("Esc back to the list"), "{left}");
+    // Up/Down scroll the view, they do not move the selection.
+    app.update(key(KeyCode::Down));
+    assert_eq!(app.sidebar_helper(), Some(fork));
+    // Esc: the list, the helper still selected; Esc: the conversation.
+    app.update(key(KeyCode::Esc));
+    assert!(app.helper_list_shown());
+    assert!(app.sidebar_focused());
+    assert_eq!(app.panel_selection(), Some(fork));
+    app.update(key(KeyCode::Esc));
+    assert!(!app.sidebar_focused());
+    assert!(app.helper_list_shown());
+}
+
+/// An ended single-use helper's view in the Helper tab has no input:
+/// Enter and Esc go back to the list.
+#[test]
+fn an_ended_helper_s_view_in_the_pane_goes_back_to_the_list() {
+    for back in [KeyCode::Enter, KeyCode::Esc] {
+        let (mut app, _, fork) = helper_list_app();
+        app.update(key(KeyCode::Down));
+        app.update(key(KeyCode::Enter));
+        assert_eq!(app.sidebar_helper(), Some(fork));
+        app.update(Msg::HelperEnded {
+            path: vec!["fork-1".into()],
+            ending: crate::daemon::protocol::HelperEnding::Finished,
+            how: "finished".into(),
+            told: None,
+        });
+        let buffer = draw(&mut app, 120, 24);
+        let pane = column_rows(&buffer, PANE_X, 120).join("\n");
+        assert!(pane.contains("fork-1 has ended"), "{pane}");
+        assert!(app.update(key(back)).is_empty(), "{back:?}");
+        assert!(app.helper_list_shown(), "{back:?}");
+        assert!(app.sidebar_focused(), "{back:?}");
+        assert!(app.input.is_empty(), "{back:?}");
+    }
+}
+
+/// An empty list says so in a dim line, and Enter there opens nothing
+/// and keeps the focus.
+#[test]
+fn an_empty_helper_list_says_so() {
+    let mut app = pane_app();
+    app.update(alt('o'));
+    app.update(key(KeyCode::Right));
+    let buffer = draw(&mut app, 120, 24);
+    assert_eq!(cells(&buffer, 1, PANE_X, 120), "Helpers");
+    assert!(cells(&buffer, 2, PANE_X, 120).starts_with("  No helpers yet: the agent"));
+    let pane = column_rows(&buffer, PANE_X, 120).join("\n");
+    assert!(pane.contains("assign."), "{pane}");
+    assert!(buffer[(PANE_X + 3, 2)].modifier.contains(Modifier::DIM));
+    app.update(key(KeyCode::Down));
+    assert_eq!(app.panel_selection(), None);
+    assert!(app.update(key(KeyCode::Enter)).is_empty());
+    assert!(app.sidebar_focused());
+    assert!(app.helper_list_shown());
+}
+
+/// A click on a row of the list opens that helper in the tab.
+#[test]
+fn a_click_on_a_listed_helper_opens_it() {
+    let (mut app, scout, _) = helper_list_app();
+    app.update(key(KeyCode::Esc));
+    let buffer = draw(&mut app, 120, 24);
+    let row = pane_row(&buffer, "[scout");
+    app.update(down(row, PANE_X + 4));
+    app.update(up(row, PANE_X + 4));
+    assert_eq!(app.sidebar_helper(), Some(scout));
+    assert_eq!(app.panel_selection(), Some(scout));
+    assert!(app.sidebar_focused());
+}
+
+/// A list longer than the tab keeps the selection in view, PgDn and
+/// PgUp move it by a page, and the heading says which rows show.
+#[test]
+fn a_long_helper_list_keeps_the_selection_in_view() {
+    let mut app = App::new(StatusInfo::default()).with_sidebar(true);
+    app.transcript.push(user("go"));
+    let labels: Vec<String> = (0..30).map(|i| format!("h{i:02}")).collect();
+    let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+    app.update(live(&refs));
+    for label in &labels {
+        app.update(helper_msg(
+            label,
+            AgentEvent::ToolCallRequested {
+                id: "a".into(),
+                name: "glob".into(),
+                args: test_args(json!({"pattern": "*"})),
+            },
+        ));
+    }
+    draw(&mut app, 120, 24);
+    app.update(alt('o'));
+    app.update(key(KeyCode::Right));
+    let buffer = draw(&mut app, 120, 24);
+    // 22 rows under the tab bar (the status bar spans the last row): the
+    // heading and 21 helpers.
+    assert_eq!(
+        cells(&buffer, 1, PANE_X, 120),
+        "Helpers · 30 live · 1–21 of 30"
+    );
+    app.update(key(KeyCode::End));
+    let last = app.panel_selection().unwrap();
+    assert_eq!(app.helper_panel().last(), Some(&last));
+    let buffer = draw(&mut app, 120, 24);
+    assert_eq!(
+        cells(&buffer, 1, PANE_X, 120),
+        "Helpers · 30 live · 10–30 of 30"
+    );
+    assert!(
+        buffer[(PANE_X + 4, 22)]
+            .modifier
+            .contains(Modifier::REVERSED)
+    );
+    // PgUp: a page (21 rows) up.
+    app.update(key(KeyCode::PageUp));
+    assert_eq!(app.panel_selection(), app.helper_panel().get(8).copied());
+    let buffer = draw(&mut app, 120, 24);
+    assert_eq!(
+        cells(&buffer, 1, PANE_X, 120),
+        "Helpers · 30 live · 9–29 of 30"
+    );
+    app.update(key(KeyCode::PageDown));
+    assert_eq!(app.panel_selection(), Some(last));
+}
+
+/// While the pane shows, the panel under the input is not drawn (the
+/// Helper tab lists the helpers); with the pane off, or hidden by a
+/// narrow terminal, it is.
+#[test]
+fn the_panel_under_the_input_hides_while_the_pane_shows() {
+    // The helpers' rows under the input's prompt row.
+    let under_input = |buffer: &Buffer, to: u16| -> Vec<String> {
+        let rows = column_rows(buffer, 0, to);
+        let prompt = rows
+            .iter()
+            .rposition(|r| r.starts_with("› ") || r == "›")
+            .unwrap_or_else(|| panic!("no prompt: {rows:#?}"));
+        rows[prompt + 1..rows.len() - 1]
+            .iter()
+            .filter(|r| r.contains("[scout") || r.contains("[fork-1"))
+            .cloned()
+            .collect()
+    };
+    let (mut app, _, _) = helper_app();
+    let buffer = draw(&mut app, 120, 24);
+    assert_eq!(under_input(&buffer, 120).len(), 2, "off: the panel");
+    app.update(setting(true));
+    let buffer = draw(&mut app, 120, 24);
+    assert!(
+        under_input(&buffer, DIVIDER_X).is_empty(),
+        "shown: no panel"
+    );
+    let buffer = draw(&mut app, 90, 24);
+    assert_eq!(under_input(&buffer, 90).len(), 2, "narrow: the panel");
+    // Enter on an empty main input opens the selection in both cases.
+    app.update(ctrl_key(KeyCode::Down));
+    app.update(key(KeyCode::Enter));
+    assert!(app.helper_view().is_some());
+    app.update(key(KeyCode::Esc));
+    draw(&mut app, 120, 24);
+    app.update(key(KeyCode::Enter));
+    assert!(app.sidebar_helper().is_some());
+}
+
+/// The Status tab lists no helpers (they are the Helper tab's).
+#[test]
+fn the_status_tab_has_no_helpers() {
+    let (mut app, _, _) = helper_app();
+    app.update(setting(true));
+    let buffer = draw(&mut app, 120, 24);
+    assert_eq!(app.sidebar_tab(), PaneTab::Status);
+    let pane = column_rows(&buffer, PANE_X, 120).join("\n");
+    assert!(pane.contains("model") && pane.contains("Tasks"), "{pane}");
+    assert!(!pane.contains("Helpers"), "{pane}");
+    assert!(
+        !pane.contains("[scout") && !pane.contains("[fork-1"),
+        "{pane}"
+    );
+}
+
+/// Ctrl+Up/Down with the pane showing bring the Helper tab forward
+/// without taking the focus: the list shows the selection; a helper open
+/// in the tab follows it.
+#[test]
+fn ctrl_up_down_bring_the_helper_tab_forward_without_the_focus() {
+    let (mut app, scout, fork) = helper_app();
+    app.update(setting(true));
+    draw(&mut app, 120, 24);
+    assert_eq!(app.sidebar_tab(), PaneTab::Status);
+    app.update(ctrl_key(KeyCode::Down));
+    assert_eq!(app.sidebar_tab(), PaneTab::Helper);
+    assert!(!app.sidebar_focused());
+    assert!(app.helper_list_shown());
+    assert_eq!(app.panel_selection(), Some(fork));
+    let buffer = draw(&mut app, 120, 24);
+    let row = pane_row(&buffer, "[fork-1");
+    assert!(
+        buffer[(PANE_X + 4, row)]
+            .modifier
+            .contains(Modifier::REVERSED)
+    );
+    // Open, then another tab: Ctrl+Down shows the next helper there.
+    app.update(key(KeyCode::Enter));
+    assert_eq!(app.sidebar_helper(), Some(fork));
+    app.sidebar.tab = PaneTab::Files;
+    app.update(ctrl_key(KeyCode::Down));
+    assert_eq!(app.sidebar_tab(), PaneTab::Helper);
+    assert_eq!(app.sidebar_helper(), Some(scout));
+    // From the focused pane too (Ctrl+Up past the first wraps).
+    app.update(alt('o'));
+    app.update(ctrl_key(KeyCode::Up));
+    assert_eq!(app.sidebar_helper(), Some(fork));
+    assert!(app.sidebar_focused());
 }
 
 /// With the pane off, or on a terminal too narrow for it, no Plan tab

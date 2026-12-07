@@ -6456,3 +6456,33 @@ only_a_missing_placement_is_repaired}`,
 `ui::tests::turns::a_refused_compaction_is_told_by_the_daemon_once`,
 `ui::transcript::notices::tests::a_refused_compaction_is_said_plainly_with_what_to_do`,
 `client::push::tests::each_method_decodes_to_its_push_and_nothing_else_does`.
+
+## The Helper tab lists the helpers first (owner, 2026-12-07)
+
+The owner's decision: the side pane's Helper tab is a list of the
+helpers, then a view; while the pane shows, the panel under the input is
+not drawn and the Status tab drops its helper list, so the helpers are
+in one place.
+
+**One model.** The list is the panel's: the same rows
+(`App::helper_panel`), the same selection (`panel_selected`), the same
+row drawing (`render::panel_row`, which the panel now calls too). So
+Ctrl+Up/Down, Enter on an empty main input, `/helpers list`'s hint and
+the `/btw` Esc order (the first Esc in the conversation drops the
+selection) work unchanged whichever of the two shows it. The tab is the
+list when `Sidebar::helper` is `None`; Esc in a view (and Enter or Esc
+in an ended helper's view, which has no input) sets it to `None` and
+selects the helper it showed, so the list shows where you were. Plain
+arrows move the selection without wrapping (Ctrl+Up/Down still wrap, as
+in the panel); the first move with nothing selected selects the first
+row. Ctrl+Up/Down bring the Helper tab forward while the pane shows but
+never move the focus. Enter on the main input over the helper shown now
+goes back to the list instead of to the Status tab.
+
+Tests: `ui::tests::sidebar::{the_helper_tab_lists_the_helpers_and_plain_arrows_choose_one,
+an_ended_helper_s_view_in_the_pane_goes_back_to_the_list,
+an_empty_helper_list_says_so, a_click_on_a_listed_helper_opens_it,
+a_long_helper_list_keeps_the_selection_in_view,
+the_panel_under_the_input_hides_while_the_pane_shows,
+the_status_tab_has_no_helpers,
+ctrl_up_down_bring_the_helper_tab_forward_without_the_focus}`.

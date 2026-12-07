@@ -14,9 +14,11 @@ use ratatui::widgets::Paragraph;
 use super::{PaneFrame, PaneTab};
 use crate::ui::helpers::StopAt;
 use crate::ui::markdown::{display_width, truncate_to_width};
-use crate::ui::render::{checklist_line, context_segment, helper_line, stop_question_lines};
+use crate::ui::render::{
+    checklist_line, context_segment, helper_line, panel_row, stop_question_lines,
+};
 use crate::ui::theme::Theme;
-use crate::ui::{App, Block};
+use crate::ui::{App, Block, BlockId};
 
 /// The divider, focused or being dragged: heavy, so the mark reads
 /// without colour.
@@ -78,14 +80,16 @@ pub(in crate::ui) fn draw_pane(frame: &mut Frame<'_>, app: &mut App, divider: Re
         ..pane
     };
     let mut rows = Vec::new();
+    let mut helpers = Vec::new();
     let mut picture = None;
     let mut cursor = None;
     let lines = match app.sidebar.tab {
         PaneTab::Status => status_tab(app, body),
         PaneTab::Helper => {
-            let (lines, at) = helper_tab(app, body);
-            cursor = at;
-            lines
+            let tab = helper_tab(app, body);
+            cursor = tab.cursor;
+            helpers = tab.rows;
+            tab.lines
         }
         PaneTab::Files => {
             let (lines, hits) = files::files_tab(app, body, focused);
@@ -129,6 +133,7 @@ pub(in crate::ui) fn draw_pane(frame: &mut Frame<'_>, app: &mut App, divider: Re
         closes: bar.closes,
         body,
         rows,
+        helpers,
     }));
 }
 
@@ -302,7 +307,7 @@ fn row(name: &str, value: Span<'static>, w: usize) -> Line<'static> {
 
 /// The Status tab: the model, the context gauge and the permission mode
 /// as the status bar has them; then every task of the checklist (shown
-/// or hidden under the input), then the helpers the panel lists. Its
+/// or hidden under the input). The helpers are the Helper tab's. Its
 /// window starts at the tab's first line, bounded here.
 fn status_tab(app: &mut App, body: Rect) -> Vec<Line<'static>> {
     let t = app.theme();
@@ -339,35 +344,6 @@ fn status_tab(app: &mut App, body: Rect) -> Vec<Line<'static>> {
         lines.push(Line::styled("  none", dim));
     }
     lines.extend(tasks.iter().map(|item| checklist_line(item, w, t)));
-    lines.push(Line::default());
-    let panel = app.helper_panel();
-    let live = panel
-        .iter()
-        .filter(|id| {
-            matches!(app.transcript.block(**id), Some(Block::Helper(fold)) if app.transcript.helper_live(fold))
-        })
-        .count();
-    lines.push(heading(
-        if panel.is_empty() {
-            "Helpers".to_string()
-        } else {
-            format!("Helpers · {live} live")
-        },
-        t,
-    ));
-    if panel.is_empty() {
-        lines.push(Line::styled("  none", dim));
-    }
-    for id in &panel {
-        if let Some(Block::Helper(fold)) = app.transcript.block(*id) {
-            let indent = "  ".repeat(fold.depth);
-            let mut line = helper_line(fold, &fold.panel_status_text(), w, &indent, "", t);
-            if !app.transcript.helper_live(fold) {
-                line = line.patch_style(Modifier::DIM);
-            }
-            lines.push(line);
-        }
-    }
     let height = usize::from(body.height);
     let top = app
         .sidebar
@@ -403,8 +379,8 @@ fn plan_tab(app: &mut App, body: Rect) -> Vec<Line<'static>> {
 /// header as the title line, its blocks under it scrolled by the tab's
 /// own scroll (following new output while at the bottom), and its input
 /// at the bottom; where the cursor is (column, line), while the pane has
-/// the focus. With none open, how to open one.
-fn helper_tab(app: &mut App, body: Rect) -> (Vec<Line<'static>>, Option<(usize, usize)>) {
+/// the focus. With none open, the helpers' list ([`helper_list`]).
+fn helper_tab(app: &mut App, body: Rect) -> HelperTab {
     let t = app.theme();
     let w = usize::from(body.width).max(4);
     let header = app.sidebar_helper();
@@ -413,15 +389,12 @@ fn helper_tab(app: &mut App, body: Rect) -> (Vec<Line<'static>>, Option<(usize, 
         _ => None,
     });
     let (Some(header), Some(fold)) = (header, fold) else {
-        let dim = Style::default().add_modifier(Modifier::DIM);
-        let lines = crate::ui::markdown::wrap_text(
-            "No helper open here. Ctrl+↓ selects one in the panel under the input and Enter opens it here; so does Enter in /helpers.",
-            w.saturating_sub(1).max(1),
-        )
-        .into_iter()
-        .map(|text| Line::styled(format!(" {text}"), dim))
-        .collect();
-        return (lines, None);
+        let (lines, rows) = helper_list(app, body);
+        return HelperTab {
+            lines,
+            cursor: None,
+            rows,
+        };
     };
     let title = helper_line(&fold, &fold.view_status_text(), w, "", "", t);
     // Ctrl-C (the pane focused) asked whether to stop it: the question
@@ -454,5 +427,82 @@ fn helper_tab(app: &mut App, body: Rect) -> (Vec<Line<'static>>, Option<(usize, 
     let cursor = cursor
         .filter(|_| app.sidebar_focused())
         .map(|(col, row)| (col, input_top + row));
-    (lines, cursor)
+    HelperTab {
+        lines,
+        cursor,
+        rows: Vec::new(),
+    }
+}
+
+/// The Helper tab as drawn.
+struct HelperTab {
+    lines: Vec<Line<'static>>,
+    /// Where the cursor is (column, line), while the pane has the focus.
+    cursor: Option<(usize, usize)>,
+    /// The list's rows: the screen row and the helper's header.
+    rows: Vec<(u16, BlockId)>,
+}
+
+/// The Helper tab's list: a heading with how many of the helpers are
+/// live (and which rows show, when they do not all fit), then the helpers
+/// the panel under the input lists, one row each as the panel draws it,
+/// the selection reversed and kept in view; with none, a dim line saying
+/// so. Each row's screen row and header, for the mouse.
+fn helper_list(app: &mut App, body: Rect) -> (Vec<Line<'static>>, Vec<(u16, BlockId)>) {
+    let t = app.theme();
+    let w = usize::from(body.width).max(4);
+    let dim = Style::default().add_modifier(Modifier::DIM);
+    let panel = app.helper_panel();
+    if panel.is_empty() {
+        let mut lines = vec![heading("Helpers".to_string(), t)];
+        lines.extend(
+            crate::ui::markdown::wrap_text(
+                "No helpers yet: the agent starts them with assign.",
+                w.saturating_sub(2).max(1),
+            )
+            .into_iter()
+            .map(|text| Line::styled(format!("  {text}"), dim)),
+        );
+        return (lines, Vec::new());
+    }
+    let live = panel
+        .iter()
+        .filter(|id| {
+            matches!(app.transcript.block(**id), Some(Block::Helper(fold)) if app.transcript.helper_live(fold))
+        })
+        .count();
+    let selected = app
+        .panel_selection()
+        .and_then(|id| panel.iter().position(|p| *p == id));
+    // The rows under the heading, the selection in view.
+    let room = usize::from(body.height).saturating_sub(1).max(1);
+    let mut first = app
+        .sidebar
+        .helper_list_top
+        .min(panel.len().saturating_sub(room));
+    if let Some(at) = selected {
+        if at < first {
+            first = at;
+        } else if at >= first + room {
+            first = at + 1 - room;
+        }
+    }
+    app.sidebar.helper_list_top = first;
+    let last = (first + room).min(panel.len());
+    let mut title = format!("Helpers · {live} live");
+    if first > 0 || last < panel.len() {
+        title.push_str(&format!(" · {}–{last} of {}", first + 1, panel.len()));
+    }
+    let mut lines = vec![heading(title, t)];
+    let mut rows = Vec::new();
+    for (i, id) in panel.iter().enumerate().take(last).skip(first) {
+        if let Some(line) = panel_row(app, *id, w, selected == Some(i)) {
+            let y = body
+                .y
+                .saturating_add(u16::try_from(lines.len()).unwrap_or(u16::MAX));
+            rows.push((y, *id));
+            lines.push(line);
+        }
+    }
+    (lines, rows)
 }

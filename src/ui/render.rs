@@ -167,15 +167,15 @@ pub fn draw_at(frame: &mut Frame<'_>, app: &mut App, now: Instant) {
     // status bar ([`super::sidebar`]); the screen's width decides whether
     // it does.
     app.set_sidebar_screen(area.width);
-    let main = match app.sidebar_width() {
+    let (main, pane_shown) = match app.sidebar_width() {
         Some(width) => {
             let (main, divider, pane) = super::sidebar::split(body, width);
             super::sidebar::draw_pane(frame, app, divider, pane);
-            main
+            (main, true)
         }
         None => {
             app.set_sidebar_frame(None);
-            body
+            (body, false)
         }
     };
     // A helper's full view in place of the transcript has its own input
@@ -197,7 +197,13 @@ pub fn draw_at(frame: &mut Frame<'_>, app: &mut App, now: Instant) {
     } else {
         app.input.layout().len().clamp(1, MAX_INPUT_LINES) as u16
     };
-    let panel = app.helper_panel();
+    // While the side pane shows, its Helper tab lists the helpers and the
+    // panel under the input is not drawn.
+    let panel = if pane_shown {
+        Vec::new()
+    } else {
+        app.helper_panel()
+    };
     let panel_rows = panel.len().min(MAX_PANEL_LINES) as u16;
     // The checklist comes first under the input, then the helper panel.
     let checklist_rows = app.checklist_panel().map_or(0, |list| list.rows()) as u16;
@@ -612,22 +618,7 @@ fn draw_panel(frame: &mut Frame<'_>, app: &App, panel: &[BlockId], area: Rect) {
         .enumerate()
         .skip(first)
         .take(shown)
-        .filter_map(|(i, id)| match app.transcript.block(*id) {
-            Some(Block::Helper(fold)) => {
-                let indent = "  ".repeat(fold.depth);
-                let mut line =
-                    helper_line(fold, &fold.panel_status_text(), w, &indent, "", app.theme());
-                if !app.transcript.helper_live(fold) {
-                    line = line.patch_style(Modifier::DIM);
-                }
-                Some(if selected == Some(i) {
-                    line.patch_style(Modifier::REVERSED)
-                } else {
-                    line
-                })
-            }
-            _ => None,
-        })
+        .filter_map(|(i, id)| panel_row(app, *id, w, selected == Some(i)))
         .collect();
     if more > 0 {
         let running = |range: &[BlockId]| {
@@ -647,6 +638,25 @@ fn draw_panel(frame: &mut Frame<'_>, app: &App, panel: &[BlockId], area: Rect) {
         ));
     }
     frame.render_widget(Paragraph::new(lines), area);
+}
+
+/// One helper's row of the panel and of the side pane's Helper tab list,
+/// cut to `w`: indented by its depth, what it is doing; dim once it
+/// ended, reversed when `selected`. `None`: `id` is no helper's header.
+pub(super) fn panel_row(app: &App, id: BlockId, w: usize, selected: bool) -> Option<Line<'static>> {
+    let Some(Block::Helper(fold)) = app.transcript.block(id) else {
+        return None;
+    };
+    let indent = "  ".repeat(fold.depth);
+    let mut line = helper_line(fold, &fold.panel_status_text(), w, &indent, "", app.theme());
+    if !app.transcript.helper_live(fold) {
+        line = line.patch_style(Modifier::DIM);
+    }
+    Some(if selected {
+        line.patch_style(Modifier::REVERSED)
+    } else {
+        line
+    })
 }
 
 /// The panel's line for the helpers its window hides: `above` before it,
@@ -894,6 +904,12 @@ fn draw_input(frame: &mut Frame<'_>, app: &App, area: Rect, now: Instant) {
         InputHint::QuitAgain => format!(" Ctrl-D again to {quit} "),
         InputHint::ClearInput => " Esc again to clear the input (saved to history) ".into(),
         InputHint::Chord => " C-x- · C-s send now · C-e edit in $EDITOR ".into(),
+        InputHint::Pane if app.helper_list_shown() => {
+            " helpers: ↑/↓ choose · Enter opens · ←/→ tab · Esc returns here ".into()
+        }
+        InputHint::Pane if app.sidebar.tab == super::sidebar::PaneTab::Helper => {
+            " helper: ↑/↓ PgUp/PgDn scroll · ←/→ tab · Esc back to the list ".into()
+        }
         InputHint::Pane => {
             " side pane: ↑/↓ PgUp/PgDn scroll · ←/→ tab · Esc or typing returns here ".into()
         }

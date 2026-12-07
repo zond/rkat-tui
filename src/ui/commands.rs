@@ -1291,7 +1291,8 @@ Keys:
   Ctrl-T                         show or hide the task checklist under the input (the agent's
                                  task_create/task_update list: ☐ pending, ◐ in progress, ☑ done;
                                  nothing shows while there are no tasks; saved as [ui] checklist)
-  Ctrl+Up/Down                   select a helper in the panel under the input (newest first);
+  Ctrl+Up/Down                   select a helper in the panel under the input (newest first; while
+                                 the side pane shows, in its Helper tab's list, which comes forward);
                                  Enter on an empty input opens its full view: in the side pane
                                  when it shows, else in place of the transcript, with an input
                                  of its own (your draft waits, cursor and all). There typing
@@ -1310,7 +1311,9 @@ Keys:
                                  it hides until the terminal is wider, and a full view open in
                                  place moves into it then). Drag its border to resize
   Alt+O                          move the focus into the side pane and back (a click in it
-                                 focuses it, a click in the conversation returns)
+                                 focuses it, a click in the conversation returns). On its
+                                 Helper tab's list ↑/↓ choose and Enter (or a click) opens the
+                                 helper there; Esc in the view goes back to the list
   Ctrl-R                         search history (Ctrl-R again: older · Enter accept · Esc cancel)
   Ctrl-X Ctrl-S                  send now: interrupt the turn and send your waiting messages,
                                  then the input, as the next run (sends normally when idle)

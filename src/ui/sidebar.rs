@@ -3,10 +3,12 @@
 //! are. Alt+O (or a click) moves the focus into it; there the scroll keys
 //! scroll its tab, Left/Right change the tab, Esc (or a click in the
 //! conversation) gives the focus back; whatever types text gives the focus
-//! back too and lands in the input. The one exception is the Helper tab of
-//! a helper that takes messages: what types goes to its own input there,
-//! Enter sends it to the helper, Esc clears it first
-//! ([`App::helper_input_key`]).
+//! back too and lands in the input. The Helper tab is a list first (the
+//! helpers the panel under the input lists, which the pane hides while it
+//! shows): ↑/↓ choose, Enter opens the helper's full view in the tab, and
+//! Esc there goes back to the list. A helper that takes messages has an
+//! input in its view: what types goes there, Enter sends it to the
+//! helper, Esc clears it first ([`App::helper_input_key`]).
 //!
 //! A tab is a [`PaneTab`] variant and a draw function in [`draw`]; the
 //! pane, its tab bar, its divider (dragged to resize, the width kept for
@@ -19,8 +21,8 @@
 //! The pane shows only on a terminal at least [`SIDEBAR_MIN_SCREEN`]
 //! columns wide; narrower, it hides without changing the setting and
 //! comes back when the terminal widens. While it shows, a helper opened
-//! from the panel or `/helpers` opens in its Helper tab; while it does
-//! not, in place of the transcript ([`App::open_helper`]).
+//! from its list, the main input or `/helpers` opens in its Helper tab;
+//! while it does not, in place of the transcript ([`App::open_helper`]).
 
 mod draw;
 pub mod files;
@@ -58,9 +60,9 @@ const PANE_SHARE_PERCENT: u32 = 40;
 /// in [`draw`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PaneTab {
-    /// The tasks, the live helpers, the model, the context and the mode.
+    /// The model, the context, the mode and the tasks.
     Status,
-    /// The full view of the helper opened in the pane.
+    /// The helpers' list, or the full view of the helper opened from it.
     Helper,
     /// The files this conversation's file tools read or wrote.
     Files,
@@ -156,6 +158,8 @@ pub(super) struct PaneFrame {
     pub(super) body: Rect,
     /// The Files tab's rows: the screen row and the path it showed.
     pub(super) rows: Vec<(u16, String)>,
+    /// The Helper tab's list rows: the screen row and the helper's header.
+    pub(super) helpers: Vec<(u16, BlockId)>,
 }
 
 /// The side pane's state.
@@ -170,10 +174,14 @@ pub(super) struct Sidebar {
     pub(super) wanted: Option<u16>,
     /// The divider is being dragged.
     pub(super) dragging: bool,
-    /// The helper whose full view the Helper tab shows.
+    /// The helper whose full view the Helper tab shows (`None`: the tab
+    /// lists the helpers).
     pub(super) helper: Option<BlockId>,
     /// The Status tab's first line (the renderer bounds it).
     pub(super) status_top: usize,
+    /// The Helper tab's list's first row (the renderer keeps the
+    /// selection in view).
+    pub(super) helper_list_top: usize,
     /// The Helper tab's scroll (it follows new output at the bottom).
     pub(super) helper_scroll: ScrollState,
     /// The screen's width at the last frame (0: none drawn yet).
@@ -208,6 +216,7 @@ impl Default for Sidebar {
             dragging: false,
             helper: None,
             status_top: 0,
+            helper_list_top: 0,
             helper_scroll: ScrollState::default(),
             screen: 0,
             frame: None,
@@ -312,6 +321,44 @@ impl App {
         self.sidebar
             .helper
             .filter(|id| matches!(self.transcript.block(*id), Some(Block::Helper(_))))
+    }
+
+    /// Whether the pane shows the Helper tab's list (no helper open in
+    /// it).
+    #[must_use]
+    pub fn helper_list_shown(&self) -> bool {
+        self.sidebar_shown()
+            && self.sidebar.tab == PaneTab::Helper
+            && self.sidebar_helper().is_none()
+    }
+
+    /// From the helper open in the Helper tab back to the tab's list,
+    /// that helper selected there while the list has it.
+    fn helper_tab_to_list(&mut self) {
+        if let Some(header) = self.sidebar_helper()
+            && self.helper_panel().contains(&header)
+        {
+            self.panel_selected = Some(header);
+        }
+        self.sidebar.helper = None;
+    }
+
+    /// Move the Helper tab's list's selection (the panel's): by rows,
+    /// to the first or the last, never wrapping; with none yet, a move by
+    /// rows selects the first.
+    fn move_list_selection(&mut self, scroll: PaneScroll) {
+        let panel = self.helper_panel();
+        let last = panel.len().saturating_sub(1);
+        let at = self
+            .panel_selection()
+            .and_then(|s| panel.iter().position(|p| *p == s));
+        let next = match (scroll, at) {
+            (PaneScroll::Bottom, _) => last,
+            (PaneScroll::Top, _) | (_, None) => 0,
+            (PaneScroll::Up(n), Some(i)) => i.saturating_sub(n),
+            (PaneScroll::Down(n), Some(i)) => i.saturating_add(n).min(last),
+        };
+        self.panel_selected = panel.get(next).copied();
     }
 
     /// The renderer's record of the screen's width, which decides whether
@@ -434,8 +481,11 @@ impl App {
     }
 
     /// A key while the pane has the focus: the scroll keys scroll its
-    /// tab, Left/Right change the tab, Ctrl-W closes a file tab, Enter on
-    /// the Files tab opens its highlighted file, Esc gives the focus back.
+    /// tab (on the Helper tab's list they move its selection), Left/Right
+    /// change the tab, Ctrl-W closes a file tab, Enter on the Files tab
+    /// opens its highlighted file and on the Helper tab's list the
+    /// selected helper, Esc in a helper's view goes back to the list and
+    /// elsewhere gives the focus back.
     /// Returns whether the key was the pane's; one that is not goes on as
     /// usual, and one that types (text, Enter, the history search, the
     /// stash, the editor, a chord) takes the focus back with it.
@@ -458,6 +508,22 @@ impl App {
             Action::Submit if self.sidebar.tab == PaneTab::Files && plain => {
                 let selected = self.sidebar.files.selected;
                 self.open_listed(selected, fx);
+            }
+            Action::Submit if self.sidebar.tab == PaneTab::Helper && plain => {
+                match self.sidebar_helper() {
+                    // A view with no input (an ended helper's) goes back.
+                    Some(_) => self.helper_tab_to_list(),
+                    None => {
+                        if let Some(id) = self.panel_selection() {
+                            self.open_helper(id, false);
+                        }
+                    }
+                }
+            }
+            Action::Escape
+                if self.sidebar.tab == PaneTab::Helper && self.sidebar_helper().is_some() =>
+            {
+                self.helper_tab_to_list();
             }
             Action::Edit(EditAction::Up) => self.scroll_pane(PaneScroll::Up(1)),
             Action::Edit(EditAction::Down) => self.scroll_pane(PaneScroll::Down(1)),
@@ -539,8 +605,13 @@ impl App {
         }
     }
 
-    /// Move the view of the pane's tab.
+    /// Move the view of the pane's tab (the Helper tab's list: its
+    /// selection).
     fn scroll_pane(&mut self, scroll: PaneScroll) {
+        if self.sidebar.tab == PaneTab::Helper && self.sidebar_helper().is_none() {
+            self.move_list_selection(scroll);
+            return;
+        }
         let sidebar = &mut self.sidebar;
         match sidebar.tab {
             PaneTab::Status => {
@@ -599,15 +670,15 @@ impl App {
 
     /// Open the full view of the helper `header`: in the pane's Helper tab
     /// while the pane shows (the transcript and the input stay), else in
-    /// place of the transcript. With `toggle` (Enter on the panel's
-    /// selection) the view it already shows closes instead.
+    /// place of the transcript. With `toggle` (Enter on the main input
+    /// with a helper selected) the view it already shows closes instead
+    /// (in the pane: back to the Helper tab's list).
     pub(super) fn open_helper(&mut self, header: BlockId, toggle: bool) {
         if self.sidebar_shown() {
             let showing =
                 self.sidebar.tab == PaneTab::Helper && self.sidebar_helper() == Some(header);
             if toggle && showing {
-                self.sidebar.helper = None;
-                self.sidebar.tab = PaneTab::Status;
+                self.helper_tab_to_list();
             } else {
                 if self.sidebar.helper != Some(header) {
                     self.sidebar.helper_scroll = ScrollState::default();
@@ -626,8 +697,8 @@ impl App {
     }
 
     /// Open `header`'s full view in place of the transcript. The pane
-    /// (hidden now) forgets it if it showed it, so the two never show one
-    /// helper.
+    /// (hidden now) forgets it if it showed it (its Helper tab lists the
+    /// helpers again), so the two never show one helper.
     fn view_in_place(&mut self, header: BlockId) {
         self.helper_view = Some(OpenHelperView {
             header,
@@ -635,24 +706,25 @@ impl App {
         });
         if self.sidebar.helper == Some(header) {
             self.sidebar.helper = None;
-            self.sidebar.tab = PaneTab::Status;
         }
         self.clear_selection();
     }
 
-    /// Ctrl+Up/Down moved the panel's selection: a full view that is open
-    /// (in place, or in the pane's Helper tab) shows the helper selected.
+    /// Ctrl+Up/Down moved the panel's selection: while the pane shows,
+    /// its Helper tab comes forward (the focus stays where it is), its
+    /// list showing the selection; a full view that is open (in place,
+    /// or in that tab) shows the helper selected.
     pub(super) fn follow_selection(&mut self) {
+        if self.sidebar_shown() {
+            self.sidebar.tab = PaneTab::Helper;
+        }
         let Some(selected) = self.panel_selection() else {
             return;
         };
         if self.helper_view().is_some_and(|open| open != selected) {
             self.view_in_place(selected);
         }
-        if self.sidebar_shown()
-            && self.sidebar.tab == PaneTab::Helper
-            && self.sidebar_helper().is_some_and(|open| open != selected)
-        {
+        if self.sidebar_shown() && self.sidebar_helper().is_some_and(|open| open != selected) {
             self.sidebar.helper = Some(selected);
             self.sidebar.helper_scroll = ScrollState::default();
         }
@@ -661,7 +733,8 @@ impl App {
     /// The mouse over the pane, before the conversation sees it: a press
     /// on the divider starts a drag that resizes the pane, a press in the
     /// pane focuses it (on a tab, selects that tab; on a file tab's `×`,
-    /// closes it; on a row of the Files tab, opens that file), the wheel
+    /// closes it; on a row of the Files tab, opens that file; on a row of
+    /// the Helper tab's list, opens that helper there), the wheel
     /// over it scrolls its tab. A press in the conversation takes the
     /// focus back and goes on there. `Some(redraw)` when the event was the
     /// pane's.
@@ -714,6 +787,11 @@ impl App {
                     && let Some((_, path)) = frame.rows.iter().find(|(y, _)| *y == m.row)
                 {
                     self.open_listed_path(path, fx);
+                } else if self.helper_list_shown()
+                    && let Some((_, id)) = frame.helpers.iter().find(|(y, _)| *y == m.row)
+                {
+                    self.panel_selected = Some(*id);
+                    self.open_helper(*id, false);
                 }
                 Some(true)
             }

@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Changed
+
+- The side pane's Helper tab is a list of the agent's helpers first:
+  with the pane focused, ↑/↓ choose one and Enter (or a click) opens its
+  view in the tab; Esc in the view goes back to the list, and Esc there
+  returns to the conversation. While the pane shows, the helper panel
+  under the input is not drawn and the Status tab no longer lists the
+  helpers; Ctrl+↑/↓ still select a helper from anywhere and bring the
+  Helper tab forward.
+
 ## [0.1.16] - 2026-12-07
 
 ### Added
