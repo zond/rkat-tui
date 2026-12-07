@@ -71,6 +71,10 @@ pub type Told = Box<dyn Fn(&GivenBack) + Send + Sync>;
 /// ([`Activity::when_running`]).
 pub type OnRun = Box<dyn FnOnce(&SessionId, &RunId) + Send>;
 
+/// Told once the agent is found idle: what its clients were told
+/// ([`Activity::when_idle`]).
+pub type OnIdle = Box<dyn FnOnce(&IdleNote) + Send>;
+
 /// One agent's activity as the daemon saw it.
 #[derive(Default)]
 struct State {
@@ -79,6 +83,8 @@ struct State {
     latest: Option<RunId>,
     /// Told of the next run's start ([`Activity::when_running`]).
     waiting: Vec<OnRun>,
+    /// Told when the agent is next found idle ([`Activity::when_idle`]).
+    idle_waiting: Vec<OnIdle>,
     last_ended: Option<RunId>,
     /// Inputs forwarded and not answered yet.
     sending: usize,
@@ -421,6 +427,25 @@ impl Activity {
         told(&open.0, &open.1);
     }
 
+    /// Tell `told` when `agent` is found idle: at once when it is idle now
+    /// and `now` allows it, else when it is next found idle (after a run
+    /// ends, an input is answered, a reseat). Never while a run of it is
+    /// open; a forgotten agent's waiters are dropped untold.
+    pub fn when_idle(&self, agent: &str, now: bool, told: OnIdle) {
+        let idle = {
+            let mut agents = self.agents.lock();
+            let state = agents.entry(agent.to_string()).or_default();
+            match state.idle.clone().filter(|_| now) {
+                Some(idle) => idle,
+                None => {
+                    state.idle_waiting.push(told);
+                    return;
+                }
+            }
+        };
+        told(&idle);
+    }
+
     /// `agent`'s run `run` ended. With no run of it open any more, the
     /// user's messages still waiting start its next run, which the engine
     /// keeps as that run's input: nothing of them is followed from now on.
@@ -562,7 +587,7 @@ impl Activity {
     /// What the answer `probed` to the question asked at `generation`
     /// means; the clients are told when it makes the agent idle.
     fn conclude(&self, agent: &str, generation: u64, probed: Option<Probed>, past: bool) -> Next {
-        let note = {
+        let (note, waiting) = {
             let mut agents = self.agents.lock();
             let Some(state) = agents.get_mut(agent) else {
                 return Next::Done;
@@ -591,9 +616,12 @@ impl Activity {
                 held: probed.unfinished,
             };
             state.idle = Some(note.clone());
-            note
+            (note, std::mem::take(&mut state.idle_waiting))
         };
         (self.announce)(&note);
+        for told in waiting {
+            told(&note);
+        }
         Next::Done
     }
 }
@@ -694,6 +722,38 @@ mod tests {
         assert_eq!(told[0].last_run.as_ref(), Some(&second));
         assert_eq!((told[0].held, &told[0].session_id), (0, &session));
         assert_eq!(activity.idle("a"), Some(told[0].clone()));
+    }
+
+    /// A waiter for idleness is told when the open run's end makes the
+    /// agent idle, not before; one that asks while the agent is idle is
+    /// told at once, or, when it asks for the next idleness only, at the
+    /// next one.
+    #[tokio::test(start_paused = true)]
+    async fn a_waiter_is_told_when_the_agent_is_next_idle() {
+        let session = SessionId::new();
+        let (activity, _world) = activity(&session);
+        let told = Arc::new(parking_lot::Mutex::new(Vec::<&str>::new()));
+        let run = RunId::new();
+        activity.run_started("a", &session, Some(&run));
+        let waiter = |name: &'static str| -> OnIdle {
+            let told = Arc::clone(&told);
+            Box::new(move |note: &IdleNote| {
+                assert_eq!(note.agent, "a");
+                told.lock().push(name);
+            })
+        };
+        activity.when_idle("a", true, waiter("during the run"));
+        settle().await;
+        assert!(told.lock().is_empty(), "a run is open");
+        activity.run_ended("a", Some(&run));
+        settle().await;
+        assert_eq!(*told.lock(), ["during the run"]);
+        activity.when_idle("a", true, waiter("idle now"));
+        activity.when_idle("a", false, waiter("the next one"));
+        assert_eq!(*told.lock(), ["during the run", "idle now"]);
+        activity.changed("a", false);
+        settle().await;
+        assert_eq!(*told.lock(), ["during the run", "idle now", "the next one"]);
     }
 
     /// Input still held after a run's end (a steer that runs as a

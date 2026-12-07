@@ -16,6 +16,9 @@ pub struct CoreProbe {
     /// How many of the next member reloads fail
     /// ([`crate::daemon::storage::reload`]).
     reload_faults: std::sync::atomic::AtomicU32,
+    /// How many of the next compaction repairs fail
+    /// ([`crate::daemon::placement`]).
+    repair_faults: std::sync::atomic::AtomicU32,
     /// How the next steers of a helper's note fail
     /// ([`crate::daemon::agents::Agents::steer`]).
     pub note_faults: parking_lot::Mutex<Vec<NoteFault>>,
@@ -31,6 +34,23 @@ impl CoreProbe {
     /// Whether this member reload fails (one fewer is left to fail).
     pub(crate) fn reload_fails(&self) -> bool {
         self.reload_faults
+            .fetch_update(
+                std::sync::atomic::Ordering::SeqCst,
+                std::sync::atomic::Ordering::SeqCst,
+                |left| left.checked_sub(1),
+            )
+            .is_ok()
+    }
+
+    /// The next `count` compaction repairs fail.
+    pub fn fail_repairs(&self, count: u32) {
+        self.repair_faults
+            .store(count, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Whether this compaction repair fails (one fewer is left to fail).
+    pub(crate) fn repair_fails(&self) -> bool {
+        self.repair_faults
             .fetch_update(
                 std::sync::atomic::Ordering::SeqCst,
                 std::sync::atomic::Ordering::SeqCst,

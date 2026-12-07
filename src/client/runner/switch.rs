@@ -23,6 +23,15 @@ pub(super) struct Switches {
     /// was under way (the engine may end the old stream first, which
     /// reads as [`Shown::Reseated`]): that reopen is the reload's.
     pub(super) reloaded: bool,
+    /// The daemon is seating the agent again to repair a refused
+    /// compaction ([`protocol::CompactionRefusal::Repairing`]): the end of
+    /// its stream that follows is that seat's, and the stream is opened
+    /// again when the daemon says the repair is over ([`Shown::Repaired`]).
+    pub(super) repairing: bool,
+    /// The daemon's "not saved" that ended a repair, said once the
+    /// conversation is shown again ([`Shown::Repaired`]: the new
+    /// transcript would drop a line said before it).
+    pub(super) not_saved: Option<bool>,
     /// An input to send once more once the agent's stream is open again
     /// after its reload ([`Shown::Reloaded`]): its turn, steer and text.
     pub(super) again: Option<(u64, Option<PendingId>, String)>,
@@ -143,7 +152,7 @@ impl Runner {
         link.stream = stream;
         // The old conversation's turn and dialogs are over (the same
         // conversation, seated again, keeps them).
-        if !matches!(why, Shown::Reseated | Shown::Reloaded) {
+        if !matches!(why, Shown::Reseated | Shown::Reloaded | Shown::Repaired) {
             if self.turn.is_open() {
                 self.turn.record(Err(TurnFailure::Interrupted));
                 self.finish_turn();
@@ -190,22 +199,29 @@ impl Runner {
         }
         let short = crate::text::short_id(&id).to_string();
         let text = match why {
-            Shown::LostEvents => format!(
+            Shown::LostEvents => Some(format!(
                 "the stream lost events the daemon no longer keeps; conversation {short} is shown from its start"
-            ),
-            Shown::Reseated => format!(
+            )),
+            Shown::Reseated => Some(format!(
                 "the daemon rebuilt the agent on conversation {short} (a model it had no profile for); it is shown from its start"
-            ),
-            Shown::New => {
-                format!("a new conversation ({short}); the previous one stays in /resume")
-            }
-            Shown::Resumed => format!("resumed conversation {short}"),
-            Shown::Reloaded => crate::daemon::storage::RELOADED_LINE.to_string(),
-            Shown::Others => {
-                format!("another client switched the agent to conversation {short}")
-            }
+            )),
+            Shown::New => Some(format!(
+                "a new conversation ({short}); the previous one stays in /resume"
+            )),
+            Shown::Resumed => Some(format!("resumed conversation {short}")),
+            Shown::Reloaded => Some(crate::daemon::storage::RELOADED_LINE.to_string()),
+            Shown::Others => Some(format!(
+                "another client switched the agent to conversation {short}"
+            )),
+            // A repair the user need not know of (the daemon's log has it).
+            Shown::Repaired => None,
         };
-        self.notice(NoticeLevel::Info, text);
+        if let Some(text) = text {
+            self.notice(NoticeLevel::Info, text);
+        }
+        if let Some(over_window) = self.switches.not_saved.take() {
+            self.send(Msg::CompactionNotSaved { over_window });
+        }
         if let Some(warning) = warning {
             self.notice(NoticeLevel::Warn, warning);
         }

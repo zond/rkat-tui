@@ -666,7 +666,13 @@ async fn reopen_here(
         replay_history(&here.connection, target, id, peer, workspace).await?;
     }
     let described = session::describe(&here.connection, target).await;
-    let _ = here.commands.send(Command::Described(described.clone()));
+    // Told only once the session follows `target` (else the switch's push
+    // has it described again).
+    let _ = here.commands.send(Command::Described {
+        session: target.clone(),
+        described: described.clone(),
+        answer: None,
+    });
     Ok((id.to_string(), described))
 }
 

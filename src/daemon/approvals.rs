@@ -891,6 +891,16 @@ impl Watcher {
                     self.compacted(&session, after);
                 }
             }
+            AgentEvent::CompactionFailed { reason } => {
+                // Refused for want of a runtime placement: the daemon
+                // repairs it (`super::placement`).
+                if super::placement::is_unplaced(reason)
+                    && let Some(session) = session()
+                    && let Some(agents) = self.watched.agents.upgrade()
+                {
+                    super::placement::refused(&agents, &self.name, &session, reason);
+                }
+            }
             AgentEvent::RunCompleted {
                 session_id,
                 identity,

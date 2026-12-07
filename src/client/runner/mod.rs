@@ -499,6 +499,10 @@ enum Shown {
     /// ([`protocol::RELOADED`]): the same conversation, its stream ended
     /// with the old registration.
     Reloaded,
+    /// The daemon seated the agent again on its conversation to repair a
+    /// compaction refused for want of a runtime placement
+    /// ([`protocol::CompactionRefusal::Repairing`]): nothing to say.
+    Repaired,
 }
 
 impl Shown {

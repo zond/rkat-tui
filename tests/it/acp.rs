@@ -2157,12 +2157,17 @@ async fn a_model_set_from_the_editor_runs_the_next_prompt_on_it() {
             )
             .await;
         assert_eq!(model_value(&set["result"]["configOptions"]), value, "{set}");
-        let told = editor
-            .take(move |f| {
+        // The update came before the answer: an editor that acts on the
+        // answer never sees the change's own update after it.
+        let told_at = editor
+            .held
+            .iter()
+            .position(move |f| {
                 f["params"]["update"]["sessionUpdate"] == "config_option_update"
                     && model_value(&f["params"]["update"]["configOptions"]) == value
             })
-            .await;
+            .unwrap_or_else(|| panic!("no update before the answer: {:#?}", editor.updates()));
+        let told = editor.held.remove(told_at);
         assert_eq!(told["params"]["sessionId"], session.as_str(), "{told}");
         let id = editor.prompt(&session, "next").await;
         assert_eq!(editor.answer(id).await["result"]["stopReason"], "end_turn");
@@ -2314,6 +2319,47 @@ async fn the_plan_model_and_usage_follow_the_agent_to_another_conversation() {
     tui.quit().await;
     let (status, _) = editor.close().await;
     assert!(status.success());
+    daemon.stop().await;
+}
+
+/// The daemon's repair of a compaction refused for want of a runtime
+/// placement (`daemon::placement`) seats the session's agent again: the
+/// editor is told nothing of it, its session keeps its id, and its next
+/// prompt streams its answer on the stream opened again after the repair.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_editor_s_agent_repaired_after_a_refused_compaction_streams_on() {
+    use rkat_tui::daemon::placement::Stage;
+    let ws = Workspace::new();
+    let llm = ScriptedLlmClient::new(vec![Step::Text("before"), Step::Text("after")]);
+    let daemon = daemon(&ws.root, &llm, &[]).await;
+    let mut editor = Editor::spawn(&ws.root, &[]);
+    editor.initialize().await;
+    let session = editor.new_session(&ws.root).await;
+    let id = editor.prompt(&session, "one").await;
+    assert_eq!(editor.answer(id).await["result"]["stopReason"], "end_turn");
+    let name = agent(&daemon, &session).await;
+    daemon.idle(&name).await;
+    barrier(&mut editor).await;
+    editor.held.clear();
+    let local = daemon.local();
+    let seated = local.core().conversations.seat_of(&name);
+    assert!(local.refuse_compaction_for_test(
+        &name,
+        meerkat_core::memory::CompactionHandoffRefusal::RuntimeBindingAbsent,
+        meerkat_core::event::CompactionPreservedHistoryFit::Unclassified,
+    ));
+    common::until(|| local.placement_for_test(&name) == Some(Stage::Repaired)).await;
+    assert_eq!(local.core().conversations.seat_of(&name), seated + 1);
+    let id = editor.prompt(&session, "two").await;
+    assert_eq!(editor.answer(id).await["result"]["stopReason"], "end_turn");
+    assert_eq!(
+        chunks(&editor.updates_of(&session, "agent_message_chunk")),
+        "after"
+    );
+    assert_eq!(agent(&daemon, &session).await, name);
+    let (status, stderr) = editor.close().await;
+    assert!(status.success());
+    assert!(!stderr.contains("could not be opened again"), "{stderr}");
     daemon.stop().await;
 }
 

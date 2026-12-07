@@ -199,8 +199,15 @@ pub enum Command {
     },
     /// The skills were read: the commands to offer.
     Offered(Vec<AvailableCommand>),
-    /// The agent was described again (after a switch or a model change).
-    Described(Described),
+    /// The agent was described again on its conversation `session` (after
+    /// a switch or a model change); `answer`: the
+    /// `session/set_config_option` of the model to answer once the editor
+    /// was told.
+    Described {
+        session: SessionId,
+        described: Described,
+        answer: Option<Value>,
+    },
     /// `session/set_mode` (`options`: `session/set_config_option`, which
     /// answers every option), request `id`.
     SetMode {
@@ -377,6 +384,9 @@ pub struct Session {
     /// The mode this session asked the daemon for and is not answered
     /// yet: its push is this session's own change, told with the answer.
     pending_mode: Option<PermissionMode>,
+    /// The daemon is seating the agent again to repair a refused
+    /// compaction ([`protocol::CompactionRefusal::Repairing`]).
+    repairing: bool,
 }
 
 /// What a session needs to start.
@@ -434,6 +444,7 @@ impl Session {
             usage: None,
             context: None,
             pending_mode: None,
+            repairing: false,
         };
         (session, tx, open)
     }
@@ -553,18 +564,44 @@ impl Session {
                     },
                 ));
             }
-            Command::Described(described) => {
-                let mode = described.mode != self.described.mode;
-                self.described = described;
-                if mode {
-                    self.update(SessionUpdate::CurrentModeUpdate(CurrentModeUpdate {
-                        current_mode_id: self.described.mode.name().to_string(),
+            Command::Described {
+                session,
+                described,
+                answer,
+            } => {
+                // A description of a conversation the agent has left since
+                // (a read that outlasted a switch) is not told: the editor
+                // shows the conversation the agent is on now, and its own
+                // description follows. A model change it answers is
+                // answered still, with what was read of its conversation.
+                if session == self.session {
+                    let mode = described.mode != self.described.mode;
+                    self.described = described;
+                    if mode {
+                        self.update(SessionUpdate::CurrentModeUpdate(CurrentModeUpdate {
+                            current_mode_id: self.described.mode.name().to_string(),
+                        }));
+                    }
+                    self.update(SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate {
+                        config_options: self.described.options(),
                     }));
+                    self.send_usage();
+                    if let Some(id) = answer {
+                        self.peer.respond_with(
+                            &id,
+                            Ok(SetSessionConfigOptionResponse {
+                                config_options: self.described.options(),
+                            }),
+                        );
+                    }
+                } else if let Some(id) = answer {
+                    self.peer.respond_with(
+                        &id,
+                        Ok(SetSessionConfigOptionResponse {
+                            config_options: described.options(),
+                        }),
+                    );
                 }
-                self.update(SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate {
-                    config_options: self.described.options(),
-                }));
-                self.send_usage();
             }
             Command::SetMode { id, mode, options } => self.set_mode(id, &mode, options),
             Command::SetModel { id, value } => self.set_model(id, value),
@@ -613,22 +650,21 @@ impl Session {
                     let daemon = Arc::clone(&self.daemon);
                     let session = self.session.clone();
                     let tx = self.tx.clone();
-                    let peer = self.peer.clone();
                     let endpoints = self.described.endpoints.clone();
                     // Answered with the options as the daemon reads them
-                    // now.
+                    // now, by the session itself once it told the editor
+                    // (`Command::Described`): the update goes out before
+                    // the answer, never after it.
                     tokio::spawn(async move {
                         let mut described = describe(&daemon, &session).await;
                         if described.endpoints.is_empty() {
                             described.endpoints = endpoints;
                         }
-                        peer.respond_with(
-                            &id,
-                            Ok(SetSessionConfigOptionResponse {
-                                config_options: described.options(),
-                            }),
-                        );
-                        let _ = tx.send(Command::Described(described));
+                        let _ = tx.send(Command::Described {
+                            session,
+                            described,
+                            answer: Some(id),
+                        });
                     });
                 }
                 Err(why) => self.peer.respond(
@@ -768,7 +804,12 @@ impl Session {
         let session = self.session.clone();
         let tx = self.tx.clone();
         tokio::spawn(async move {
-            let _ = tx.send(Command::Described(describe(&daemon, &session).await));
+            let described = describe(&daemon, &session).await;
+            let _ = tx.send(Command::Described {
+                session,
+                described,
+                answer: None,
+            });
         });
     }
 
@@ -1216,7 +1257,24 @@ impl Session {
                     }
                 }
             }
-            Push::StreamEnd(stream) if stream == self.stream => self.reopen(),
+            // The daemon's compaction repair seats the agent again: its
+            // stream is opened again when the daemon says the repair is
+            // over (the member is not seated in between).
+            Push::StreamEnd(stream) if stream == self.stream && !self.repairing => self.reopen(),
+            Push::CompactionRefused(note)
+                if note.agent == agent && note.session_id == self.session =>
+            {
+                // An editor shows no compaction: nothing is said of it.
+                match note.now {
+                    protocol::CompactionRefusal::Repairing => self.repairing = true,
+                    protocol::CompactionRefusal::Done
+                    | protocol::CompactionRefusal::NotSaved { .. } => {
+                        if std::mem::take(&mut self.repairing) {
+                            self.reopen();
+                        }
+                    }
+                }
+            }
             Push::Reloaded(note) if note.agent == agent && note.session_id == self.session => {
                 self.reopen();
             }

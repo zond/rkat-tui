@@ -57,6 +57,7 @@ pub mod local;
 pub mod mcp_auth;
 pub mod mob;
 pub mod oom;
+pub mod placement;
 pub mod policy;
 pub mod prepare;
 pub mod preview;

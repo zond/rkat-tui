@@ -606,6 +606,9 @@ pub struct Transcript {
     open_runs: std::collections::HashSet<BlockId>,
     /// The theme the blocks are laid out in ([`Self::set_theme`]).
     theme: crate::ui::theme::ThemeName,
+    /// The daemon's "compaction not saved" was shown, and no compaction
+    /// completed since ([`Self::compaction_not_saved`]).
+    not_saved_shown: bool,
 }
 
 /// One block of the transcript and what is kept about it.
@@ -979,6 +982,20 @@ impl Transcript {
         self.helpers = helpers;
         self.paths = paths;
         self.detail = detail;
+    }
+
+    /// The daemon said a compaction of the agent's was not saved and it
+    /// does not repair it ([`crate::daemon::placement`]): the plain line,
+    /// once until a compaction completes or the transcript is shown anew
+    /// (another conversation, a reattach). The engine tries again at
+    /// later model calls, each refused the same way: one line says it.
+    pub fn compaction_not_saved(&mut self, over_window: bool) {
+        if !std::mem::replace(&mut self.not_saved_shown, true) {
+            self.push_notice(
+                NoticeLevel::Warn,
+                notices::compaction_not_saved(over_window),
+            );
+        }
     }
 
     /// Replace the whole transcript with `blocks` (e.g. after resuming a
@@ -1930,6 +1947,9 @@ impl Transcript {
             } => {
                 // The summary's text is not in the event: the client reads
                 // it from the conversation's record (`fill_compaction`).
+                if helper.is_none() {
+                    self.not_saved_shown = false;
+                }
                 let collapsed = !self.detail;
                 self.push(Block::Compaction {
                     line: format!(
@@ -1941,7 +1961,11 @@ impl Transcript {
                 });
             }
             AgentEvent::CompactionFailed { reason } => {
-                self.push_notice(NoticeLevel::Warn, notices::compaction_failed(reason));
+                // A refusal for want of a runtime placement is the
+                // daemon's to tell (`Msg::CompactionNotSaved`).
+                if let Some(text) = notices::compaction_failed(reason) {
+                    self.push_notice(NoticeLevel::Warn, text);
+                }
             }
             AgentEvent::RequestedCompactionSkipped { reason, .. } => {
                 self.push_notice(NoticeLevel::Info, compaction_skipped(*reason));

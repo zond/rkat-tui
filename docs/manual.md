@@ -2458,6 +2458,21 @@ window, the agent cannot go on until a compaction is saved. The
 daemon's log (`<realm>/logs/rkat-tui-mob.stderr.log`) has the engine's
 words.
 
+One cause the daemon repairs by itself, without a line: the agent's
+session having no runtime placement on record (the engine's
+`RuntimeBindingAbsent`). Once the agent is idle (no run open, no
+message waiting, no helper seated for its conversation) the daemon
+seats it again on the same conversation, which gives it a placement
+anew; the conversation, its history and the agent's name stay, and
+the next compaction is saved. It does that once per agent while the
+daemon runs. A refusal after that, or a repair that fails, shows the
+`✗ compaction not saved` line above, once until a compaction completes
+(the engine tries again at later model calls; they are not said again).
+The daemon's log and the audit log (`compaction_refused`,
+`compaction_repair`) say what was seen and done. A helper's refusal is
+only logged. An editor on `rk --acp` shows no compaction, so it sees
+nothing of either.
+
 Each compaction is one folded line, `✓ compacted: 379 → 68 messages (3.2k summary tokens) ▸`;
 a click or Ctrl-O shows the summary the agent goes on from, and `/export`
 includes it. Nothing is added to the conversation afterwards: the agent's

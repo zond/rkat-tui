@@ -56,6 +56,15 @@ async fn observe(watch: &dyn HelperWatch, tag: &HelperTag, event: &AgentEvent) {
         AgentEvent::RunCompleted { session_id, .. } | AgentEvent::RunFailed { session_id, .. } => {
             watch.run_ended(session_id);
         }
+        // Refused for want of a runtime placement: an agent's is repaired
+        // (`daemon::placement`); a helper's is only logged (a single-use
+        // helper ends with its task, and the daemon does not seat a
+        // helper again).
+        AgentEvent::CompactionFailed { reason }
+            if crate::daemon::placement::is_unplaced(reason) =>
+        {
+            tracing::warn!(helper = %tag.label(), owner = %tag.owner, refusal = %reason, "the runtime refused to save a helper's compaction: its session has no runtime placement (not repaired)");
+        }
         _ => {}
     }
 }

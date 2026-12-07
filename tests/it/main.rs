@@ -30,6 +30,7 @@ mod client;
 mod client_turns;
 mod compact;
 mod compact_prepare;
+mod compaction_repair;
 mod confinement;
 mod connect;
 mod contacts;

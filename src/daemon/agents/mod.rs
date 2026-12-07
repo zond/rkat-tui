@@ -149,6 +149,9 @@ pub struct Agents {
     /// The checkpoints of the agents' and helpers' long runs
     /// ([`super::checkpoint`]).
     checkpoints: super::checkpoint::Checkpoints,
+    /// The repairs of agents whose compaction was refused for want of a
+    /// runtime placement ([`super::placement`]).
+    placement: super::placement::Placement,
 }
 
 #[async_trait::async_trait]
@@ -208,12 +211,19 @@ impl Agents {
             clock: AtomicU64::new(0),
             draining: tokio::sync::watch::channel(false).0,
             checkpoints: super::checkpoint::Checkpoints::default(),
+            placement: super::placement::Placement::default(),
         })
     }
 
     #[must_use]
     pub fn checkpoints(&self) -> &super::checkpoint::Checkpoints {
         &self.checkpoints
+    }
+
+    /// The compaction repairs ([`super::placement`]).
+    #[must_use]
+    pub fn placement(&self) -> &super::placement::Placement {
+        &self.placement
     }
 
     /// What the agents share with the local methods.

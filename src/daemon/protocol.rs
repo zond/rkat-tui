@@ -86,6 +86,45 @@ pub struct ShowFileNote {
     pub line: Option<u32>,
 }
 
+/// The notification of what the daemon does about a compaction of an
+/// agent's that the engine's runtime refused to save because the agent's
+/// session had no runtime placement on record (the engine's
+/// `CompactionHandoffRefusal::RuntimeBindingAbsent`,
+/// [`super::placement`]): a [`CompactionRefusedNote`], to every client. A
+/// client never draws that refusal from the agent's stream; it draws what
+/// this note says.
+pub const COMPACTION_REFUSED: &str = "rkat/compaction_refused";
+
+/// What [`COMPACTION_REFUSED`] carries.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompactionRefusedNote {
+    pub agent: String,
+    /// The conversation it runs as.
+    pub session_id: SessionId,
+    pub now: CompactionRefusal,
+}
+
+/// What the daemon does about the refusal ([`CompactionRefusedNote`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CompactionRefusal {
+    /// The agent is being seated again on its conversation, which places
+    /// it anew: its event stream ends with its old seat. A client opens it
+    /// again only when told [`Self::Done`] or [`Self::NotSaved`] (the
+    /// member is not seated in between), with nothing to show.
+    Repairing,
+    /// The repair's step is over (the agent seated again, or left as it
+    /// was because a run started first): a client that was told
+    /// [`Self::Repairing`] opens the agent's stream again.
+    Done,
+    /// The compaction was not saved and the daemon does not repair it
+    /// (it did once already, or the repair failed): the user is told,
+    /// with what to do. `over_window`: the conversation no longer fits
+    /// the model's window. A client told [`Self::Repairing`] opens the
+    /// agent's stream again first.
+    NotSaved { over_window: bool },
+}
+
 /// The notification that a model call of some agent or helper returned a
 /// reply the engine reads as empty ([`super::empty_reply`]): an
 /// [`EmptyReplyNote`], to every client. Sent before the engine acts on the

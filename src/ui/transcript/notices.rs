@@ -171,23 +171,39 @@ const COMPACTION_NOT_SAVED_ADVICE: &str = "try /compact again; if it fails again
 /// window, the line says that the agent cannot go on until a compaction
 /// is saved. Other failures (the summary call, an empty summary) say the
 /// engine's reason, which names the provider's error.
-pub(super) fn compaction_failed(reason: &meerkat_core::event::CompactionFailureReason) -> String {
+///
+/// `None` for a refusal for want of a runtime placement
+/// (`RuntimeBindingAbsent`): the daemon repairs that one and says
+/// when the user must be told ([`crate::daemon::placement`],
+/// [`compaction_not_saved`]).
+pub(super) fn compaction_failed(
+    reason: &meerkat_core::event::CompactionFailureReason,
+) -> Option<String> {
     use meerkat_core::event::{CompactionFailureReason as Why, CompactionPreservedHistoryFit};
-    match reason {
+    if crate::daemon::placement::is_unplaced(reason) {
+        return None;
+    }
+    Some(match reason {
         Why::ProjectionHandoffRefused {
             preserved_history, ..
-        } => {
-            let goes_on = if *preserved_history == CompactionPreservedHistoryFit::OverWindow {
-                "the conversation is unchanged, but it no longer fits the model's window: the agent cannot go on until a compaction is saved"
-            } else {
-                "nothing was lost: the conversation is unchanged and goes on uncompacted"
-            };
-            format!(
-                "✗ compaction not saved: the agent's runtime refused to store the compacted history; {goes_on}. {COMPACTION_NOT_SAVED_ADVICE} (the daemon's log has the engine's words)"
-            )
-        }
+        } => compaction_not_saved(*preserved_history == CompactionPreservedHistoryFit::OverWindow),
         other => format!("✗ compaction failed: {other}"),
-    }
+    })
+}
+
+/// The plain line of a compaction whose result the runtime would not
+/// store (`over_window`: the history as it is no longer fits the model's
+/// window).
+#[must_use]
+pub(super) fn compaction_not_saved(over_window: bool) -> String {
+    let goes_on = if over_window {
+        "the conversation is unchanged, but it no longer fits the model's window: the agent cannot go on until a compaction is saved"
+    } else {
+        "nothing was lost: the conversation is unchanged and goes on uncompacted"
+    };
+    format!(
+        "✗ compaction not saved: the agent's runtime refused to store the compacted history; {goes_on}. {COMPACTION_NOT_SAVED_ADVICE} (the daemon's log has the engine's words)"
+    )
 }
 
 #[cfg(test)]
@@ -302,25 +318,44 @@ mod tests {
         );
     }
 
-    /// The refusal a user met (0.1.15, Meerkat 0.9.19), as the engine
-    /// reported it: told without the engine's words, saying nothing was
-    /// lost and what to do; with a history past the window, that the
-    /// agent cannot go on. Another failure keeps the engine's reason.
+    /// A refused projection handoff, as the engine reports it: told
+    /// without the engine's words, saying nothing was lost and what to
+    /// do; with a history past the window, that the agent cannot go on.
+    /// The refusal a user met (0.1.15, Meerkat 0.9.19: no runtime
+    /// placement) is not drawn from the stream at all: the daemon repairs
+    /// it and says when to tell (`daemon::placement`). Another failure
+    /// keeps the engine's reason.
     #[test]
     fn a_refused_compaction_is_said_plainly_with_what_to_do() {
         use meerkat_core::event::{CompactionFailureReason, CompactionPreservedHistoryFit as Fit};
         use meerkat_core::memory::{CompactionCommitCoordinationError, CompactionHandoffRefusal};
-        let refused = |fit| {
+        let refused_with = |refusal, fit| {
             CompactionFailureReason::projection_handoff_refused(
                 &CompactionCommitCoordinationError::refused(
-                    CompactionHandoffRefusal::RuntimeBindingAbsent,
+                    refusal,
                     "session has no authoritative runtime binding for compaction commit",
                 ),
                 fit,
                 965,
             )
         };
-        let text = compaction_failed(&refused(Fit::Unclassified));
+        assert_eq!(
+            compaction_failed(&refused_with(
+                CompactionHandoffRefusal::RuntimeBindingAbsent,
+                Fit::Unclassified
+            )),
+            None,
+            "the daemon's to tell"
+        );
+        let refused = |fit| {
+            compaction_failed(&refused_with(
+                CompactionHandoffRefusal::RuntimeEpochRetired,
+                fit,
+            ))
+            .unwrap_or_default()
+        };
+        let text = refused(Fit::Unclassified);
+        assert_eq!(text, compaction_not_saved(false));
         for raw in [
             "RuntimeBindingAbsent",
             "handoff",
@@ -333,7 +368,8 @@ mod tests {
         }
         assert!(text.contains("nothing was lost"), "{text}");
         assert!(text.contains(COMPACTION_NOT_SAVED_ADVICE), "{text}");
-        let over = compaction_failed(&refused(Fit::OverWindow));
+        let over = refused(Fit::OverWindow);
+        assert_eq!(over, compaction_not_saved(true));
         assert!(
             over.contains("cannot go on until a compaction is saved")
                 && !over.contains("nothing was lost"),
@@ -341,8 +377,8 @@ mod tests {
         );
         assert!(over.contains(COMPACTION_NOT_SAVED_ADVICE), "{over}");
         assert_eq!(
-            compaction_failed(&CompactionFailureReason::EmptySummary),
-            "✗ compaction failed: LLM returned empty summary"
+            compaction_failed(&CompactionFailureReason::EmptySummary).as_deref(),
+            Some("✗ compaction failed: LLM returned empty summary")
         );
     }
 }

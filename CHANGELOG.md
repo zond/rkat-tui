@@ -169,11 +169,26 @@
   agent cannot go on until a compaction is saved), and what to do: try
   `/compact` again, and if it fails again `/daemon stop`, `/daemon start`
   and `/compact`. The engine's words stay in the daemon's log.
+  When the cause is the one a user met, the agent's session having no
+  runtime placement on record, the daemon repairs it without a word:
+  once the agent is idle (no run open, no input waiting, no helper
+  seated for its conversation) it seats the agent again on the same
+  conversation, which places it anew, and the next compaction is
+  saved. That happens once per agent while the daemon runs; a refusal
+  after it, or a repair that fails, shows the plain line, once until a
+  compaction completes. An editor on `rk --acp` sees nothing of either
+  (it shows no compaction) and its session streams on.
 
 - `rk --acp`: after the agent moves to another conversation (a
   TUI's `/new` or `/resume` on it), the editor's context usage shows the
   new conversation's at once (zero for a new one, its stored figure for
   one it had) instead of the old one's until the next model call.
+
+- `rk --acp`: the model option's `config_option_update` after a model
+  set from the editor now goes out before the set's answer, never after
+  it, and a description of a conversation the agent has left since (a
+  read that outlasted a switch) is no longer told: the editor's model
+  option is always the conversation's the agent is on.
 
 ## [0.1.15] - 2026-12-05
 

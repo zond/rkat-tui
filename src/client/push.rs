@@ -55,6 +55,9 @@ pub enum Push {
     ShowFile(protocol::ShowFileNote),
     /// A model call's empty reply ([`protocol::EMPTY_REPLY`]).
     EmptyReply(protocol::EmptyReplyNote),
+    /// What the daemon does about an agent's compaction refused for want
+    /// of a runtime placement ([`protocol::COMPACTION_REFUSED`]).
+    CompactionRefused(protocol::CompactionRefusedNote),
     /// An event of the stream `stream` (the conversation's own, or a mob's;
     /// which one decides how `event` reads).
     Stream {
@@ -109,6 +112,7 @@ impl Push {
             protocol::SETTING => Self::Setting(read(note)?),
             protocol::SHOW_FILE => Self::ShowFile(read(note)?),
             protocol::EMPTY_REPLY => Self::EmptyReply(read(note)?),
+            protocol::COMPACTION_REFUSED => Self::CompactionRefused(read(note)?),
             STREAM_EVENT => {
                 let StreamEvent {
                     stream_id,
@@ -165,6 +169,14 @@ mod tests {
         );
         let end = Push::decode(note(STREAM_END, json!({"stream_id": "s1"})));
         assert!(matches!(end, Some(Push::StreamEnd(stream)) if stream == "s1"));
+        let refused = Push::decode(note(
+            protocol::COMPACTION_REFUSED,
+            json!({"agent": "main-a", "session_id": meerkat_core::SessionId::new(), "now": {"kind": "not_saved", "over_window": true}}),
+        ));
+        assert!(
+            matches!(refused, Some(Push::CompactionRefused(n)) if n.agent == "main-a"
+                && n.now == protocol::CompactionRefusal::NotSaved { over_window: true })
+        );
         let notice = Push::decode(note(
             protocol::AGENT_NOTICE,
             json!({"agent": "main-a", "text": "context at 300k"}),

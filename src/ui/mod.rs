@@ -640,6 +640,12 @@ pub enum Msg {
     ///
     /// [`protocol::EMPTY_REPLY`]: crate::daemon::protocol::EMPTY_REPLY
     EmptyReply(crate::daemon::protocol::EmptyReplyNote),
+    /// The daemon said a compaction of the agent's was not saved and it
+    /// does not repair it ([`crate::daemon::placement`]): the plain line,
+    /// once ([`Transcript::compaction_not_saved`]).
+    CompactionNotSaved {
+        over_window: bool,
+    },
     /// The agent's `show_file` reached this client: open `display` (at
     /// `line`) in the side pane when it shows, else tell the user; answer
     /// with [`Effect::ShowFileAck`].
@@ -2202,6 +2208,9 @@ impl App {
             Msg::Previewed { id, read } => self.previewed(id, read),
             Msg::ShowFile { id, display, line } => self.agent_shows(id, &display, line, &mut fx),
             Msg::EmptyReply(note) => self.empty_replies.heard(note),
+            Msg::CompactionNotSaved { over_window } => {
+                self.transcript.compaction_not_saved(over_window);
+            }
             Msg::Highlighted { key, lines } => self.highlighted(key, lines),
             Msg::HighlightFailed(key) => self.highlight_failed(&key),
             Msg::ImageDecoded { tab, key, result } => self.image_decoded(tab, key, result),

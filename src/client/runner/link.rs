@@ -534,6 +534,31 @@ impl Runner {
             Push::ShowFile(note) if note.agent != link.connection.agent() => {}
             // Any agent's: the UI reads only the one its run's turn names.
             Push::EmptyReply(note) => self.send(Msg::EmptyReply(note)),
+            // The daemon repairs a compaction refused for want of a
+            // runtime placement (`daemon::placement`): its reseat ends the
+            // agent's stream, which is opened again without a word; or
+            // the user is told the compaction was not saved.
+            Push::CompactionRefused(note)
+                if note.agent == link.connection.agent() && note.session_id == link.session =>
+            {
+                let session = link.session.clone();
+                match note.now {
+                    protocol::CompactionRefusal::Repairing => self.switches.repairing = true,
+                    protocol::CompactionRefusal::Done => {
+                        if std::mem::take(&mut self.switches.repairing) {
+                            self.rerender(session, Shown::Repaired);
+                        }
+                    }
+                    protocol::CompactionRefusal::NotSaved { over_window } => {
+                        if std::mem::take(&mut self.switches.repairing) {
+                            self.switches.not_saved = Some(over_window);
+                            self.rerender(session, Shown::Repaired);
+                        } else {
+                            self.send(Msg::CompactionNotSaved { over_window });
+                        }
+                    }
+                }
+            }
             Push::ShowFile(note) => self.send(Msg::ShowFile {
                 id: note.id,
                 display: note.display,
@@ -581,7 +606,8 @@ impl Runner {
             | Push::GivenBack(_)
             | Push::AgentNotice(_)
             | Push::HelperEnded(_)
-            | Push::Seated(_) => {}
+            | Push::Seated(_)
+            | Push::CompactionRefused(_) => {}
             Push::Mob(protocol::MobNote {
                 mob_id,
                 change: protocol::MobChange::Hosts,
@@ -609,6 +635,9 @@ impl Runner {
             },
             // The conversation's own stream: the daemon seated the agent
             // again on it (a model switch rebuilt its agent).
+            // The daemon's compaction repair seats the agent again: its
+            // stream is opened again when the repair is over.
+            Push::StreamEnd(stream) if stream == link.stream && self.switches.repairing => {}
             Push::StreamEnd(stream) if stream == link.stream && !self.switches.running => {
                 let session = link.session.clone();
                 self.rerender(session, Shown::Reseated);

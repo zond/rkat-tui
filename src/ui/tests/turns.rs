@@ -2,6 +2,71 @@
 
 use super::*;
 
+/// A compaction the runtime refused for want of a placement draws nothing
+/// from the stream (the daemon repairs it); when the daemon says it was
+/// not saved, the plain line shows once, however often it is said, until
+/// a compaction completes. Another refusal and another failure show
+/// their line at once, from the stream.
+#[test]
+fn a_refused_compaction_is_told_by_the_daemon_once() {
+    use meerkat_core::event::{CompactionFailureReason, CompactionPreservedHistoryFit as Fit};
+    use meerkat_core::memory::{CompactionCommitCoordinationError, CompactionHandoffRefusal};
+    let refused = |refusal| {
+        agent(AgentEvent::CompactionFailed {
+            reason: CompactionFailureReason::projection_handoff_refused(
+                &CompactionCommitCoordinationError::refused(refusal, "facts"),
+                Fit::Unclassified,
+                3,
+            ),
+        })
+    };
+    let said = |app: &App| {
+        notices(app)
+            .iter()
+            .filter(|(level, text)| {
+                *level == NoticeLevel::Warn && text.starts_with("✗ compaction not saved")
+            })
+            .count()
+    };
+    let mut app = App::new(StatusInfo::default());
+    app.update(refused(CompactionHandoffRefusal::RuntimeBindingAbsent));
+    assert_eq!(said(&app), 0, "{:?}", notices(&app));
+    app.update(Msg::CompactionNotSaved { over_window: false });
+    app.update(refused(CompactionHandoffRefusal::RuntimeBindingAbsent));
+    app.update(Msg::CompactionNotSaved { over_window: false });
+    assert_eq!(said(&app), 1, "{:?}", notices(&app));
+    app.update(agent(AgentEvent::CompactionCompleted {
+        summary_tokens: 10,
+        messages_before: 9,
+        messages_after: 2,
+        summary_source: None,
+        estimated_history_tokens_after: None,
+    }));
+    app.update(Msg::CompactionNotSaved { over_window: true });
+    assert_eq!(said(&app), 2, "{:?}", notices(&app));
+    assert!(
+        notices(&app)
+            .iter()
+            .any(|(_, text)| text.contains("cannot go on until a compaction is saved")),
+        "{:?}",
+        notices(&app)
+    );
+    // Other causes: at once, from the stream.
+    let mut app = App::new(StatusInfo::default());
+    app.update(refused(CompactionHandoffRefusal::RuntimeEpochRetired));
+    assert_eq!(said(&app), 1, "{:?}", notices(&app));
+    app.update(agent(AgentEvent::CompactionFailed {
+        reason: CompactionFailureReason::EmptySummary,
+    }));
+    assert!(
+        notices(&app)
+            .iter()
+            .any(|(_, text)| text == "✗ compaction failed: LLM returned empty summary"),
+        "{:?}",
+        notices(&app)
+    );
+}
+
 /// A compaction is one folded line with its figures; its summary, read
 /// from the conversation's record (the event carries none), is drawn only
 /// when the line is opened (a click, or Ctrl-O), and `/export` writes it

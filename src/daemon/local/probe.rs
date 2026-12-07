@@ -136,6 +136,47 @@ impl Local {
         self.core.probe.fail_reloads(count);
     }
 
+    /// Tests: the engine's runtime refused to save a compaction of
+    /// `agent`'s on its current conversation with `refusal` (the history
+    /// as it is `fit`), as the agent's event watcher hears it: the daemon
+    /// reacts as to the engine's `CompactionFailed` (the rig cannot make
+    /// the runtime refuse, and the engine lets no host supply a member's
+    /// compaction coordinator). Whether `agent` has a conversation.
+    pub fn refuse_compaction_for_test(
+        &self,
+        agent: &str,
+        refusal: meerkat_core::memory::CompactionHandoffRefusal,
+        fit: meerkat_core::event::CompactionPreservedHistoryFit,
+    ) -> bool {
+        let Some(session) = self.core.conversations.current(agent) else {
+            return false;
+        };
+        let reason = meerkat_core::event::CompactionFailureReason::projection_handoff_refused(
+            &meerkat_core::memory::CompactionCommitCoordinationError::refused(
+                refusal,
+                "session has no authoritative runtime binding for compaction commit (test)",
+            ),
+            fit,
+            42,
+        );
+        if crate::daemon::placement::is_unplaced(&reason) {
+            crate::daemon::placement::refused(self.agents(), agent, &session, &reason);
+        }
+        true
+    }
+
+    /// Tests: how far `agent`'s compaction repair got
+    /// ([`crate::daemon::placement`]).
+    #[must_use]
+    pub fn placement_for_test(&self, agent: &str) -> Option<crate::daemon::placement::Stage> {
+        self.agents().placement().stage(agent)
+    }
+
+    /// Tests: the next `count` compaction repairs fail.
+    pub fn fail_repairs_for_test(&self, count: u32) {
+        self.core.probe.fail_repairs(count);
+    }
+
     /// Tests: every handle the daemon's start-up binds (`bind_late`,
     /// `bind_agents`, the agents' own) that is unbound, by name
     /// ([`crate::late`]). A started daemon has none.
