@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.17] - 2026-12-07
+
 ### Changed
 
 - The side pane's Helper tab is a list of the agent's helpers first:
