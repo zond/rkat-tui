@@ -118,13 +118,13 @@ pub enum RemoteError {
         said: String,
     },
     /// ssh could not read the user's configuration.
-    #[error(
-        "ssh to {host} failed: {said}. The rkat-tui daemon's ssh cannot read your ssh configuration: when ~/.ssh/config is a link (Nix's home manager links it into /nix/store) and rkat-tui runs inside a sandbox or wrapper, that wrapper must also let the link's target be read"
-    )]
+    #[error("ssh to {host} failed: {said}. {why}")]
     SshConfig {
         host: String,
         /// What ssh said last.
         said: String,
+        /// What is wrong with the configuration, and what mends it.
+        why: String,
     },
     /// The remote shell found no `program` (no `rk`: none installed, or
     /// one older than the rename, which has only `rkat-tui`).
@@ -614,6 +614,73 @@ pub fn named_config(config: &Path, me: u32) -> Vec<String> {
     vec!["-F".to_string(), config.display().to_string()]
 }
 
+/// What to say when ssh could not open the user's configuration and the
+/// daemon's own look ([`config_trouble`]) found nothing more exact.
+const CONFIG_UNREADABLE: &str = "The rkat-tui daemon's ssh cannot read your ssh configuration: when ~/.ssh/config is a link (Nix's home manager links it into /nix/store) and rkat-tui runs inside a sandbox or wrapper, that wrapper must also let the link's target be read";
+
+/// What is wrong with the user's ssh configuration at `config`, as this
+/// process sees it, in words that say what mends it; `None` when the
+/// file is absent or reads fine. An owner ssh would refuse is not
+/// trouble: [`named_config`] takes care of it.
+///
+/// ssh itself is of little help with two of these: a link whose target
+/// is not there counts as no configuration at all (the failure is then
+/// an unknown host or a refused key), and so the daemon looks itself
+/// when ssh has failed.
+#[must_use]
+pub fn config_trouble(config: &Path) -> Option<String> {
+    use std::os::unix::fs::MetadataExt as _;
+    let link = std::fs::symlink_metadata(config).ok()?;
+    let shown = config.display();
+    let wrapper = "if rkat-tui runs inside a sandbox or wrapper, that wrapper must also let it be read (Nix's home manager links the configuration into /nix/store)";
+    let meta = match std::fs::metadata(config) {
+        Ok(meta) => meta,
+        Err(err) if link.file_type().is_symlink() => {
+            let target = std::fs::read_link(config)
+                .map_or_else(|_| "its target".to_string(), |to| to.display().to_string());
+            return Some(format!(
+                "Your ssh configuration {shown} is a link to {target}, which the rkat-tui daemon cannot see ({err}), so ssh ran without your configuration (no host alias, user or key from it): {wrapper}"
+            ));
+        }
+        Err(err) => {
+            return Some(format!(
+                "Your ssh configuration {shown} cannot be looked at by the rkat-tui daemon ({err}), so ssh cannot read it either: {wrapper}"
+            ));
+        }
+    };
+    if let Err(err) = std::fs::File::open(config) {
+        return Some(format!(
+            "Your ssh configuration {shown} cannot be read by the rkat-tui daemon ({err}), so ssh cannot read it either: {wrapper}"
+        ));
+    }
+    let mode = meta.mode() & 0o777;
+    if mode & 0o022 != 0 {
+        return Some(format!(
+            "Your ssh configuration {shown} can be written by others than you (mode {mode:o}), which ssh refuses: `chmod go-w` it"
+        ));
+    }
+    None
+}
+
+/// `failure` with what the daemon's own look at `config` found
+/// ([`config_trouble`]), when it is ssh's own failure and something is
+/// wrong there; else as it was.
+#[must_use]
+pub fn explained(failure: RemoteError, config: Option<&Path>) -> RemoteError {
+    let (RemoteError::Ssh { host, said } | RemoteError::SshConfig { host, said, .. }) = &failure
+    else {
+        return failure;
+    };
+    match config.and_then(config_trouble) {
+        Some(why) => RemoteError::SshConfig {
+            host: host.clone(),
+            said: said.clone(),
+            why,
+        },
+        None => failure,
+    }
+}
+
 /// This process's user id (the owner of its own `/proc` directory).
 fn own_uid() -> Option<u32> {
     use std::os::unix::fs::MetadataExt as _;
@@ -678,6 +745,7 @@ pub fn launch_failure(
         return RemoteError::SshConfig {
             host: host.to_string(),
             said,
+            why: CONFIG_UNREADABLE.to_string(),
         };
     }
     let not_found = lower.contains("command not found")
@@ -890,6 +958,7 @@ impl Transport for Ssh {
                     host: host.to_string(),
                     secs: CALL_BOUND.as_secs(),
                 })?
+                .map_err(|failure| explained(failure, self.config.as_deref()))
         })
     }
 
@@ -918,7 +987,8 @@ impl Transport for Ssh {
                 .map_err(|_| RemoteError::Timeout {
                     host: host.to_string(),
                     secs: READY_BOUND.as_secs(),
-                })??;
+                })?
+                .map_err(|failure| explained(failure, self.config.as_deref()))?;
             reply.into_result::<serde_json::Value>(&host)?;
             Ok(Box::new(SshLink { child, stderr }) as Box<dyn LinkRun>)
         })
@@ -1543,6 +1613,63 @@ mod tests {
             "Bad owner or permissions on /home/you/.ssh/config\r\n",
         );
         assert!(matches!(owner, RemoteError::Ssh { .. }), "{owner}");
+    }
+
+    #[test]
+    fn a_failure_says_what_is_wrong_with_the_configuration_when_something_is() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config");
+        let unknown = || RemoteError::Ssh {
+            host: "box".to_string(),
+            said: "ssh: Could not resolve hostname box".to_string(),
+        };
+
+        // No configuration, or a fine one: the failure is ssh's alone.
+        assert!(config_trouble(&config).is_none(), "no file");
+        assert!(matches!(
+            explained(unknown(), Some(&config)),
+            RemoteError::Ssh { .. }
+        ));
+        let real = dir.path().join("store-config");
+        std::fs::write(&real, "Host box\n").unwrap();
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o444)).unwrap();
+        std::os::unix::fs::symlink(&real, &config).unwrap();
+        assert_eq!(config_trouble(&config), None, "a link to a readable file");
+        assert!(matches!(
+            explained(unknown(), None),
+            RemoteError::Ssh { .. }
+        ));
+
+        // Writable by others: ssh refuses it, and the words say the mend.
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o664)).unwrap();
+        let words = config_trouble(&config).unwrap();
+        assert!(words.contains("mode 664"), "{words}");
+        assert!(words.contains("chmod go-w"), "{words}");
+
+        // A link to nothing: ssh says only that the host is unknown; we
+        // say the link, its target and what a wrapper must allow.
+        std::fs::remove_file(&real).unwrap();
+        let failure = explained(unknown(), Some(&config));
+        assert!(
+            matches!(failure, RemoteError::SshConfig { .. }),
+            "{failure}"
+        );
+        let words = failure.to_string();
+        assert!(words.contains("Could not resolve hostname box"), "{words}");
+        assert!(words.contains(&real.display().to_string()), "{words}");
+        assert!(words.contains("ran without your configuration"), "{words}");
+        assert!(
+            words.contains("wrapper must also let it be read"),
+            "{words}"
+        );
+
+        // Another failure is never reworded.
+        let other = RemoteError::NoSsh("gone".to_string());
+        assert!(matches!(
+            explained(other, Some(&config)),
+            RemoteError::NoSsh(_)
+        ));
     }
 
     /// A stand-in `ssh`: a shell script of `body` in `dir`.

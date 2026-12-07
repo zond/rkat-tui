@@ -24,8 +24,10 @@
   owns (Nix's home manager) and rkat-tui runs inside a wrapper that
   shows root's files as nobody's: ssh refused the file ("Bad owner or
   permissions"), so the daemon now names it with `-F` in that case only.
-  When ssh cannot open the configuration at all, the failure says what
-  the wrapper must allow.
+  When ssh fails and the daemon finds something wrong with the
+  configuration itself (a link whose target it cannot see, which ssh
+  silently treats as no configuration; a file it cannot read; one
+  others can write), the failure says which, and what mends it.
 
 ### Security
 

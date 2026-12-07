@@ -3511,7 +3511,10 @@ top-level agents can be wired, not helpers, one pair per `/wire`.
   where root's files read as nobody's), the daemon names it with
   `-F ~/.ssh/config`, which skips ssh's owner check (and, as `-F` does,
   the system-wide `/etc/ssh/ssh_config`). A wrapper around rkat-tui must
-  let the link's target be read, or ssh cannot open the file;
+  let the link's target be read: ssh treats a link to nothing as no
+  configuration at all, so when ssh fails the daemon looks at the file
+  itself and the failure names the link, its target and what to allow
+  (likewise a file it cannot read, or one others can write);
 - **there:** the same rkat-tui version, its command `rk` on a
   non-interactive shell's `PATH` (or named with `--remote-rk`; an
   install from before the rename, 0.1.15 or older, has only
