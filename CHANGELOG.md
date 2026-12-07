@@ -16,6 +16,15 @@
   input either: the pane's Status tab lists the tasks. Ctrl-T's choice
   still decides what shows when the pane is off or hidden.
 
+### Fixed
+
+- `/wire ssh://…` works when `~/.ssh/config` is a link to a file root
+  owns (Nix's home manager) and rkat-tui runs inside a wrapper that
+  shows root's files as nobody's: ssh refused the file ("Bad owner or
+  permissions"), so the daemon now names it with `-F` in that case only.
+  When ssh cannot open the configuration at all, the failure says what
+  the wrapper must allow.
+
 ### Security
 
 - `serde_json` moves to 1.0.157 for RUSTSEC-2026-0649 and

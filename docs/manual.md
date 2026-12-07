@@ -3505,7 +3505,13 @@ top-level agents can be wired, not helpers, one pair per `/wire`.
 
 - **here:** OpenSSH's `ssh`, and `ssh <host> true` working without a
   prompt. rkat-tui runs ssh with `BatchMode=yes`, stores no credentials
-  and never asks for a password;
+  and never asks for a password. When `~/.ssh/config` is owned by
+  someone ssh does not accept (neither you nor root: a configuration
+  Nix's home manager links into `/nix/store`, seen from inside a wrapper
+  where root's files read as nobody's), the daemon names it with
+  `-F ~/.ssh/config`, which skips ssh's owner check (and, as `-F` does,
+  the system-wide `/etc/ssh/ssh_config`). A wrapper around rkat-tui must
+  let the link's target be read, or ssh cannot open the file;
 - **there:** the same rkat-tui version, its command `rk` on a
   non-interactive shell's `PATH` (or named with `--remote-rk`; an
   install from before the rename, 0.1.15 or older, has only

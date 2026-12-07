@@ -117,6 +117,15 @@ pub enum RemoteError {
         /// What ssh said last.
         said: String,
     },
+    /// ssh could not read the user's configuration.
+    #[error(
+        "ssh to {host} failed: {said}. The rkat-tui daemon's ssh cannot read your ssh configuration: when ~/.ssh/config is a link (Nix's home manager links it into /nix/store) and rkat-tui runs inside a sandbox or wrapper, that wrapper must also let the link's target be read"
+    )]
+    SshConfig {
+        host: String,
+        /// What ssh said last.
+        said: String,
+    },
     /// The remote shell found no `program` (no `rk`: none installed, or
     /// one older than the rename, which has only `rkat-tui`).
     #[error(
@@ -554,6 +563,10 @@ pub trait Transport: Send + Sync {
 pub struct Ssh {
     program: PathBuf,
     extra: Vec<String>,
+    /// The user's own ssh configuration (`~/.ssh/config`), looked at
+    /// before every launch ([`named_config`]); `None`: no home is known,
+    /// or a test's ssh.
+    config: Option<PathBuf>,
 }
 
 impl Default for Ssh {
@@ -561,8 +574,50 @@ impl Default for Ssh {
         Self {
             program: PathBuf::from("ssh"),
             extra: Vec::new(),
+            config: dirs::home_dir().map(|home| home.join(".ssh").join("config")),
         }
     }
+}
+
+/// Whether OpenSSH refuses a user configuration owned by `owner` when it
+/// finds the file itself ("Bad owner or permissions"): it wants the
+/// file's owner to be the user (`me`) or root.
+#[must_use]
+fn owner_refused(owner: u32, me: u32) -> bool {
+    owner != 0 && owner != me
+}
+
+/// The `-F <config>` that makes ssh read the user's configuration at
+/// `config` when it would refuse to on its own: the file is there and
+/// its owner, as this process sees it, is neither this user nor root.
+/// That is a configuration linked into a store root owns (Nix's home
+/// manager) seen from inside a wrapper's user namespace, where root's
+/// files read as nobody's. ssh checks the owner only of the file it
+/// finds by itself, not of one named with `-F`. Empty in every other
+/// case, because `-F` also makes ssh skip the system-wide
+/// configuration.
+#[must_use]
+pub fn named_config(config: &Path, me: u32) -> Vec<String> {
+    use std::os::unix::fs::MetadataExt as _;
+    // Followed, as ssh follows it: the link's target is what is checked.
+    let Ok(meta) = std::fs::metadata(config) else {
+        return Vec::new();
+    };
+    if !owner_refused(meta.uid(), me) {
+        return Vec::new();
+    }
+    tracing::info!(
+        config = %config.display(),
+        owner = meta.uid(),
+        "ssh would refuse this configuration's owner: naming it with -F"
+    );
+    vec!["-F".to_string(), config.display().to_string()]
+}
+
+/// This process's user id (the owner of its own `/proc` directory).
+fn own_uid() -> Option<u32> {
+    use std::os::unix::fs::MetadataExt as _;
+    std::fs::metadata("/proc/self").ok().map(|meta| meta.uid())
 }
 
 impl Ssh {
@@ -571,7 +626,21 @@ impl Ssh {
     #[must_use]
     #[cfg(any(test, feature = "test-support"))]
     pub fn with(program: PathBuf, extra: Vec<String>) -> Self {
-        Self { program, extra }
+        Self {
+            program,
+            extra,
+            config: None,
+        }
+    }
+
+    /// The options before the host: the user's `extra`, and the user's
+    /// configuration by name when ssh would refuse it ([`named_config`]).
+    fn options(&self) -> Vec<String> {
+        let mut options = self.extra.clone();
+        if let (Some(config), Some(me)) = (&self.config, own_uid()) {
+            options.extend(named_config(config, me));
+        }
+        options
     }
 
     /// The one launch: `argv` passed to the program as is (no shell), its
@@ -604,6 +673,13 @@ pub fn launch_failure(
         .unwrap_or("it said nothing")
         .to_string();
     let lower = stderr.to_lowercase();
+    // Before the remote's "no such file": this one is ssh's own, here.
+    if lower.contains("can't open user config file") {
+        return RemoteError::SshConfig {
+            host: host.to_string(),
+            said,
+        };
+    }
     let not_found = lower.contains("command not found")
         || (lower.contains("no such file or directory") && !lower.contains("ssh:"));
     if code == Some(127) || not_found {
@@ -794,7 +870,7 @@ impl Transport for Ssh {
         program: &str,
         request: Request,
     ) -> BoxFuture<'_, Result<Reply, RemoteError>> {
-        let argv = control_argv(host, program, &self.extra);
+        let argv = control_argv(host, program, &self.options());
         let host = host.clone();
         let program = program.to_string();
         Box::pin(async move {
@@ -823,7 +899,7 @@ impl Transport for Ssh {
         remote_limit: usize,
     ) -> BoxFuture<'_, Result<Box<dyn LinkRun>, RemoteError>> {
         Box::pin(async move {
-            let argv = link_argv(&spec, &self.extra, remote_limit)?;
+            let argv = link_argv(&spec, &self.options(), remote_limit)?;
             let mut child = self.spawn(&argv)?;
             let mut stderr = StderrTail::drain(&mut child);
             let request = Request::new(Op::Hold {
@@ -1415,6 +1491,58 @@ mod tests {
             down_from_words("ws/main-ab12", "").contains("it works on another machine"),
             "unknown host"
         );
+    }
+
+    #[test]
+    fn a_configuration_ssh_would_refuse_is_named_and_any_other_is_left_to_ssh() {
+        use std::os::unix::fs::MetadataExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("store-config");
+        std::fs::write(&real, "Host box\n").unwrap();
+        let link = dir.path().join("config");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let owner = std::fs::metadata(&real).unwrap().uid();
+        assert_eq!(own_uid(), Some(owner), "/proc/self is this user's");
+
+        // Ours, or root's as we see it: ssh reads it by itself.
+        assert!(named_config(&link, owner).is_empty(), "our own file");
+        assert!(!owner_refused(0, owner), "root's file");
+        // Someone else's (root's file seen as nobody's in a user
+        // namespace): named, the link itself, so ssh skips its check.
+        assert!(owner_refused(65534, 1000));
+        assert_eq!(
+            named_config(&link, owner + 1),
+            vec!["-F".to_string(), link.display().to_string()]
+        );
+        // No file, or a link to nothing: nothing to name.
+        assert!(named_config(&dir.path().join("none"), owner + 1).is_empty());
+        std::fs::remove_file(&real).unwrap();
+        assert!(named_config(&link, owner + 1).is_empty(), "a dangling link");
+    }
+
+    #[test]
+    fn a_configuration_ssh_cannot_open_says_what_a_wrapper_must_allow() {
+        let failure = launch_failure(
+            &host("box"),
+            "rk",
+            Some(255),
+            "Can't open user config file /home/you/.ssh/config: No such file or directory\r\n",
+        );
+        assert!(
+            matches!(failure, RemoteError::SshConfig { .. }),
+            "{failure}"
+        );
+        let words = failure.to_string();
+        assert!(words.contains("Can't open user config file"), "{words}");
+        assert!(words.contains("the link's target"), "{words}");
+        // The owner check's refusal stays ssh's failure, in ssh's words.
+        let owner = launch_failure(
+            &host("box"),
+            "rk",
+            Some(255),
+            "Bad owner or permissions on /home/you/.ssh/config\r\n",
+        );
+        assert!(matches!(owner, RemoteError::Ssh { .. }), "{owner}");
     }
 
     /// A stand-in `ssh`: a shell script of `body` in `dir`.
