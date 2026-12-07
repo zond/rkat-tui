@@ -288,9 +288,17 @@ async fn a_message_to_an_idle_kept_helper_starts_its_run_and_the_caller_hears_af
     let helper_session = daemon.registry().member_session(&key).unwrap();
     let stored = daemon.transcript(&helper_session).await;
     assert!(typed_in(&stored, "USER-HELLO what is left?"), "{stored:?}");
-    // Both replies' runs are over; the caller was woken by neither.
+    // Both replies' runs are over and both answers are held for the
+    // caller (the second is noted when its run ends, which a slow host
+    // takes a while over); the caller was woken by neither.
     common::until(|| helper_requests(&llm, "KEPT-TASK").len() >= 3).await;
-    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    let agents = Arc::clone(daemon.local().agents());
+    common::until(|| {
+        agents
+            .held_direct(&agent)
+            .contains("answered the user: \"SECOND-REPLY\"")
+    })
+    .await;
     daemon.idle(&agent).await;
     let after_exchange = agent_requests(&llm, "KEPT-TASK");
     assert_eq!(

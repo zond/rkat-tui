@@ -2969,7 +2969,9 @@ written, not that it arrived. A copy is cut at 100 KiB.
 
 The agent keeps a task list with its `task_create` and `task_update` tools,
 which need no approval. Ctrl-T shows it under the input: `☐` pending, `◐`
-in progress, `☑` done, at most five lines. The list belongs to the
+in progress, `☑` done, at most five lines; while the [side
+pane](#side-pane) shows, its Status tab lists the tasks and nothing is
+drawn under the input. The list belongs to the
 session, so a resumed session gets it back and a new one starts empty.
 Ctrl-T saves the choice as `ui.checklist` (`"hidden"` by default, or
 `"shown"`) in the workspace's `tui.toml`; every attached client follows

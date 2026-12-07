@@ -1912,10 +1912,13 @@ impl App {
     }
 
     /// The checklist the panel under the input shows: `Some` while the
-    /// panel is on and the session has tasks.
+    /// panel is on, the session has tasks and the side pane does not show
+    /// (its Status tab lists every task then).
     pub fn checklist_panel(&self) -> Option<&Checklist> {
-        (self.checklist.view.is_shown() && !self.checklist.tasks.is_empty())
-            .then_some(&self.checklist.tasks)
+        (self.checklist.view.is_shown()
+            && !self.checklist.tasks.is_empty()
+            && !self.sidebar_shown())
+        .then_some(&self.checklist.tasks)
     }
 
     /// Ctrl+T: show or hide the checklist and record the choice. With no

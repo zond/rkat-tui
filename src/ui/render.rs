@@ -205,7 +205,8 @@ pub fn draw_at(frame: &mut Frame<'_>, app: &mut App, now: Instant) {
         app.helper_panel()
     };
     let panel_rows = panel.len().min(MAX_PANEL_LINES) as u16;
-    // The checklist comes first under the input, then the helper panel.
+    // The checklist comes first under the input, then the helper panel
+    // (neither while the side pane shows: its Status tab has the tasks).
     let checklist_rows = app.checklist_panel().map_or(0, |list| list.rows()) as u16;
     // Plan mode's question sits directly above the input, the transcript
     // above it still in view (none in a helper's view in place).
@@ -926,7 +927,11 @@ fn draw_input(frame: &mut Frame<'_>, app: &App, area: Rect, now: Instant) {
             " Enter queues · Ctrl-X Ctrl-S interrupts and sends{helpers} · Esc/Ctrl-C interrupts "
         ),
         InputHint::Stash => format!(" Ctrl-S restores the stashed prompt{helpers} "),
-        InputHint::Keys if app.checklist().is_empty() => " ? keys · Shift+Tab mode ".into(),
+        // No tasks, or the side pane's Status tab has them: Ctrl+T shows
+        // nothing here.
+        InputHint::Keys if app.checklist().is_empty() || app.sidebar_shown() => {
+            " ? keys · Shift+Tab mode ".into()
+        }
         InputHint::Keys if app.checklist_panel().is_some() => {
             " ? keys · Shift+Tab mode · Ctrl+T hides the tasks ".into()
         }

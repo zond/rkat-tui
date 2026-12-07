@@ -12,6 +12,15 @@
   helpers; Ctrl+↑/↓ still select a helper from anywhere and bring the
   Helper tab forward.
 
+- While the side pane shows, the task checklist is not drawn under the
+  input either: the pane's Status tab lists the tasks. Ctrl-T's choice
+  still decides what shows when the pane is off or hidden.
+
+### Security
+
+- `serde_json` moves to 1.0.157 for RUSTSEC-2026-0649 and
+  RUSTSEC-2026-0650.
+
 ## [0.1.16] - 2026-12-07
 
 ### Added

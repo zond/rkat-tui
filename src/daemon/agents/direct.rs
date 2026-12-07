@@ -60,6 +60,18 @@ impl DirectNotes {
     fn holds(&self, agent: &str) -> bool {
         self.0.lock().iter().any(|(name, ..)| name == agent)
     }
+
+    /// The notes held for `agent`, joined, left where they are.
+    #[cfg(any(test, feature = "test-support"))]
+    fn peek(&self, agent: &str) -> String {
+        let held = self.0.lock();
+        let texts: Vec<&str> = held
+            .iter()
+            .filter(|(name, ..)| name == agent)
+            .map(|(.., text)| text.as_str())
+            .collect();
+        texts.join("\n\n")
+    }
 }
 
 impl Agents {
@@ -88,6 +100,14 @@ impl Agents {
     #[must_use]
     pub fn take_direct(&self, name: &str, session: &SessionId) -> Option<String> {
         self.direct.take(name, session)
+    }
+
+    /// The notes of direct exchanges held for `name`, not taken: what a
+    /// test waits on.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn held_direct(&self, name: &str) -> String {
+        self.direct.peek(name)
     }
 
     /// A run of `name` started: notes of direct exchanges still held (no

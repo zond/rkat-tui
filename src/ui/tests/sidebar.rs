@@ -1107,6 +1107,40 @@ fn the_panel_under_the_input_hides_while_the_pane_shows() {
     assert!(app.sidebar_helper().is_some());
 }
 
+/// The task checklist under the input is not drawn while the pane shows
+/// (its Status tab lists the tasks); with the pane off, or hidden by a
+/// narrow terminal, it is.
+#[test]
+fn the_checklist_under_the_input_hides_while_the_pane_shows() {
+    let mut app = pane_app();
+    app.update(Msg::Checklist(Checklist::from_items(vec![ChecklistItem {
+        text: "write the parser".into(),
+        state: ItemState::Pending,
+    }])));
+    if !app.checklist.view.is_shown() {
+        app.checklist.view = app.checklist.view.toggled();
+    }
+    let tasks = |buffer: &Buffer, from: u16, to: u16| -> usize {
+        column_rows(buffer, from, to)
+            .iter()
+            .filter(|r| r.contains("write the parser"))
+            .count()
+    };
+    let buffer = draw(&mut app, 120, 24);
+    assert_eq!(
+        tasks(&buffer, 0, DIVIDER_X),
+        0,
+        "shown: none under the input"
+    );
+    assert_eq!(tasks(&buffer, PANE_X, 120), 1, "shown: on the Status tab");
+    assert!(app.checklist_panel().is_none());
+    let buffer = draw(&mut app, 90, 24);
+    assert_eq!(tasks(&buffer, 0, 90), 1, "narrow: under the input");
+    app.update(setting(false));
+    let buffer = draw(&mut app, 120, 24);
+    assert_eq!(tasks(&buffer, 0, 120), 1, "off: under the input");
+}
+
 /// The Status tab lists no helpers (they are the Helper tab's).
 #[test]
 fn the_status_tab_has_no_helpers() {
