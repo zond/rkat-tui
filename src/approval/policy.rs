@@ -193,11 +193,6 @@ pub const READ_ONLY_BUILTINS: &[&str] = &[
     "mob_profile_get",
     "mob_profile_list",
     "mob_profile_list_sources",
-    // Flow queries: the mob's flow ids, a run's status. Running and
-    // cancelling a flow (`mob_run_flow`, `mob_cancel_flow`) are reviewed
-    // with the other mutating `mob_*` tools.
-    "mob_list_flows",
-    "mob_flow_status",
     // A member's inbox, one input's cause and its load (Meerkat 0.9.20):
     // reads of what the mob holds, admitted as `mob_check_member` is (a
     // member the caller owns or manages); they send nothing and wake no
@@ -250,13 +245,6 @@ pub const REVIEWED_BUILTINS: &[&str] = &[
     // its kickoff objective.
     "council",
     "conclude_objective",
-    // The member-scoped mob tools a daemon member is offered that act on
-    // its mob: retiring, wiring and cancelling members (seating is
-    // `assign`'s, `NOT_OFFERED`).
-    "retire_member",
-    "wire_members",
-    "unwire_members",
-    "force_cancel_member",
     // Schedules: each makes the agent (or the target it names) run later,
     // on its own, or changes when it does.
     "meerkat_schedule_create",
@@ -309,7 +297,16 @@ pub const AGENT_SEND_TOOLS: &[&str] = &["send_message"];
 ///   and whether a peer saw a message is what its answer says. The
 ///   engine's comms section that teaches them is not sent
 ///   ([`crate::daemon::comms_text`]).
-pub const NOT_OFFERED: [&str; 11] = [
+/// - The member-scoped mob tools that act on a member's own mob, which
+///   none of ours can use (`docs/evidence.md`, "The engine's tool texts in
+///   our words"): `wire_members` and `unwire_members` (refused in the
+///   workspace's mob; `connect_helpers` wires helpers), `retire_member`
+///   and `force_cancel_member` (the engine admits them only on a member
+///   the caller's own `fork_off` seated, so on a fork alone, which
+///   `retire_helper` covers), and the flow tools `mob_list_flows`,
+///   `mob_run_flow`, `mob_flow_status` and `mob_cancel_flow` (the
+///   workspace's mob has no flows). `member_status` stays.
+pub const NOT_OFFERED: [&str; 19] = [
     "delegate",
     "fork_off",
     "spawn_member",
@@ -321,6 +318,14 @@ pub const NOT_OFFERED: [&str; 11] = [
     "reply_to_peer",
     "acknowledge_arrival",
     "send_status",
+    "wire_members",
+    "unwire_members",
+    "retire_member",
+    "force_cancel_member",
+    "mob_list_flows",
+    "mob_run_flow",
+    "mob_flow_status",
+    "mob_cancel_flow",
 ];
 
 /// Engine tools withheld from every member, though classified

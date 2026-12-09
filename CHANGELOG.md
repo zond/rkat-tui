@@ -4,6 +4,24 @@
 
 ### Changed
 
+- The engine's tools are described to the model in rkat-tui's own short
+  words where the engine's named tools you do not have, its internals or
+  fields nothing reads: `send_message` (the peer_id from `contacts`; a
+  `"steer"` message reaches a working peer at its next step, a `"queue"`
+  one once its current run ends), `shell` (the shell program it runs and
+  its default timeout, 30 s), the task tools (the conversation's own
+  checklist, without the unused priority, labels, owner and metadata
+  fields), `member_status`, `blob_save_file`, the schedule tools' target
+  (an agent schedules itself) and the `mob_*` tools (no `delegate`,
+  `fork_off` or polling advice). `/context` counts the definitions as
+  sent.
+- The engine's `wire_members`, `unwire_members`, `retire_member`,
+  `force_cancel_member` and its flow tools (`mob_list_flows`,
+  `mob_run_flow`, `mob_flow_status`, `mob_cancel_flow`) are no longer
+  offered to agents and helpers: none of them could act on the
+  workspace's agents or their helpers (`connect_helpers` and
+  `retire_helper` do).
+
 - The engine is Meerkat 0.9.21 (from 0.9.19), each engine crate pinned
   to exactly that release. A workspace's state from 0.1.18 opens and its
   conversations resume, and 0.1.18 still opens state this release

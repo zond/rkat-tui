@@ -438,6 +438,17 @@ impl DaemonToolOrigins {
         self.cache.read().contains_key(session)
     }
 
+    /// `session`'s tool definitions as the engine has them, before
+    /// [`super::tool_texts`] (tests: the texts it rewrites, pinned).
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn engine_defs(&self, session: &SessionId) -> Option<Vec<meerkat_core::ToolDef>> {
+        self.service
+            .live_visible_tool_defs(session)
+            .await
+            .ok()
+            .flatten()
+    }
+
     /// How `session`'s next model request projects its tool catalog
     /// (tests: which tools are deferred).
     #[cfg(any(test, feature = "test-support"))]

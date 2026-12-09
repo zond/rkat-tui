@@ -10,13 +10,14 @@
 //! `peers`, which rkat-tui does not offer
 //! ([`crate::approval::policy::NOT_OFFERED`]); neither the spawn spec nor
 //! the profile can leave them out (upstream lukacf/meerkat#2432). The
-//! engine's `send_message` description also points at `send_request` and
-//! `peers`.
+//! engine's `send_message` description, which also points at
+//! `send_request` and `peers`, is sent in our own words
+//! (`super::tool_texts`).
 //!
 //! The daemon's client decorator (`super::schema_compat::SchemaCompat`)
 //! sends every request of the agents and their helpers through
-//! [`for_the_wire`] and [`description`], so what is stored stays as the
-//! engine wrote it and only what is sent changes:
+//! [`for_the_wire`], so what is stored stays as the engine wrote it and
+//! only what is sent changes:
 //!
 //! - in every system message, the whole section and the whole skill block
 //!   are left out, with the blank line that separated them. Both are
@@ -32,9 +33,6 @@
 //!   message names its sender, that a join or leave note needs no answer;
 //!   `send_message`'s own description says that it expects no response
 //!   and what `handling_mode` does.
-//! - `send_message`'s description loses its pointers at the tools it does
-//!   not have ([`SEND_MESSAGE_EDITS`]: copied from the engine's text, so a
-//!   test fails when the engine's description no longer holds one).
 //!
 //! The section names `send_message` too: nothing else in it is ours to
 //! keep (it says only to pass `handling_mode`, which the tool's schema
@@ -43,7 +41,7 @@
 use std::borrow::Cow;
 use std::sync::OnceLock;
 
-use meerkat_core::{Message, SystemMessage, ToolDef, ToolSourceKind};
+use meerkat_core::{Message, SystemMessage};
 
 /// The engine's preloaded skill about the comms tools.
 pub const SKILL: &str = "mob-communication";
@@ -52,20 +50,6 @@ pub const SKILL: &str = "mob-communication";
 /// their entries in the prompt's `<available_skills>` inventory go too
 /// (opened, each would teach them again).
 pub const SKILLS: [&str; 2] = [SKILL, "multi-agent-comms"];
-
-/// The edits `send_message`'s description gets: each engine phrase and
-/// what it is sent as.
-pub const SEND_MESSAGE_EDITS: [(&str, &str); 3] = [
-    (
-        " If you need a correlated reply, use send_request instead.",
-        "",
-    ),
-    (
-        "Call peers first to pick a peer_id.",
-        "Call contacts first to pick a peer_id.",
-    ),
-    ("<peer-id-from-peers>", "<peer-id-from-contacts>"),
-];
 
 /// The texts of the engine every system message is sent without: the comms
 /// section, the rendered [`SKILL`] block, and the inventory entry of each
@@ -183,25 +167,6 @@ pub fn for_the_wire(messages: &[Message]) -> Option<Vec<Message>> {
     )
 }
 
-/// The description the engine's `send_message` is sent with
-/// ([`SEND_MESSAGE_EDITS`]); `None` for every other tool, and when nothing
-/// changes.
-#[must_use]
-pub fn description(def: &ToolDef) -> Option<String> {
-    let comms = def
-        .provenance
-        .as_ref()
-        .is_some_and(|provenance| provenance.kind == ToolSourceKind::Comms);
-    if !comms || def.name.as_str() != "send_message" {
-        return None;
-    }
-    let mut out = def.description.clone();
-    for (from, to) in SEND_MESSAGE_EDITS {
-        out = out.replace(from, to);
-    }
-    (out != def.description).then_some(out)
-}
-
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
@@ -314,42 +279,5 @@ mod tests {
         ];
         assert!(for_the_wire(&messages).is_none());
         assert!(matches!(system_text("PERSONA"), Cow::Borrowed("PERSONA")));
-    }
-
-    /// `send_message`'s description as the engine has it holds every phrase
-    /// edited (a pin move that rewords one fails here), and as sent names
-    /// none of the four tools and points at `contacts`.
-    #[test]
-    fn send_message_s_description_loses_the_tools_we_do_not_offer() {
-        let defs = meerkat_comms::comms_tool_defs();
-        let def = defs
-            .iter()
-            .find(|def| def.name.as_str() == "send_message")
-            .expect("the engine's send_message");
-        for (from, _) in SEND_MESSAGE_EDITS {
-            assert!(
-                def.description.contains(from),
-                "{from}: {}",
-                def.description
-            );
-        }
-        let sent = description(def).expect("changed");
-        for absent in ABSENT {
-            assert!(!sent.contains(absent), "{absent}: {sent}");
-        }
-        assert!(
-            sent.contains("Call contacts first to pick a peer_id."),
-            "{sent}"
-        );
-        assert!(sent.contains("fire-and-forget"), "{sent}");
-        // Another tool, or a host tool of that name, is left as it is.
-        let other = defs
-            .iter()
-            .find(|def| def.name.as_str() == "peers")
-            .expect("peers");
-        assert!(description(other).is_none());
-        let mut host = ToolDef::clone(def);
-        host.provenance = None;
-        assert!(description(&host).is_none());
     }
 }

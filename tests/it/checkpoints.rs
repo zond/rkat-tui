@@ -27,6 +27,11 @@ const ASKED: &str = "rkat-tui checkpoint: this run has made";
 /// The agent's status.
 const STATUS: &str = "Done: read the notes. Left: the summary. Next: write it.";
 
+/// The most model calls a wait here spans (two runs to the limit of 10
+/// with their status runs and reviews, a helper's beside its parent's):
+/// the waits bound each step, not the run (`rig::Client::saw_in_steps`).
+const STEPS: usize = 40;
+
 /// A workspace with `notes.txt` to read.
 fn workspace() -> Workspace {
     let ws = Workspace::new();
@@ -143,20 +148,23 @@ async fn a_run_at_its_limit_is_asked_for_its_status_reviewed_and_continued() {
     let mut rig = Attached::start_with(&ws.root, &llm, setup(&[])).await;
     rig.send(Effect::StartTurn("WORK through the notes".into()));
     assert!(
-        rig.turn_finished().await.is_ok(),
+        rig.turn_finished_in_steps(STEPS).await.is_ok(),
         "a run at its limit is no failed turn"
     );
-    rig.saw(|m| {
+    rig.saw_in_steps(STEPS, |m| {
         notice(
             m,
             "checkpoint after 10 steps: continuing (each read moves the task on)",
         )
     })
     .await;
-    rig.saw(|m| completed(m, "FINISHED")).await;
+    rig.saw_in_steps(STEPS, |m| completed(m, "FINISHED")).await;
     // The status run is shown labelled, as a run the daemon started.
-    rig.saw(|m| matches!(m, Msg::Triggered { label, .. } if label == STATUS_LABEL))
-        .await;
+    rig.saw_in_steps(
+        STEPS,
+        |m| matches!(m, Msg::Triggered { label, .. } if label == STATUS_LABEL),
+    )
+    .await;
     let recorded = llm.recorded();
     // The engine's limit is the setting's: ten model calls, then the
     // status request.
@@ -227,8 +235,8 @@ async fn a_stop_verdict_ends_the_run_and_the_users_continue_goes_on() {
     let mut rig = Attached::start_with(&ws.root, &llm, setup(&[])).await;
     let agent = rig.agent().await;
     rig.send(Effect::StartTurn("WORK".into()));
-    let _ = rig.turn_finished().await;
-    rig.saw(|m| {
+    let _ = rig.turn_finished_in_steps(STEPS).await;
+    rig.saw_in_steps(STEPS,|m| {
         notice(
             m,
             "checkpoint after 10 steps: stopped (it reads the same file again and again). Say \"continue\" to go on, or raise agent.checkpoint_steps",
@@ -243,7 +251,10 @@ async fn a_stop_verdict_ends_the_run_and_the_users_continue_goes_on() {
     );
     assert!(!llm.recorded().iter().any(|r| told_to_go_on(&r.messages)));
     rig.send(Effect::StartTurn("continue".into()));
-    assert_eq!(rig.turn_finished().await.unwrap().text, "WENT ON");
+    assert_eq!(
+        rig.turn_finished_in_steps(STEPS).await.unwrap().text,
+        "WENT ON"
+    );
     let last = llm.recorded().last().cloned().unwrap();
     assert_eq!(tool_results(&last.messages), 10, "the conversation so far");
     no_engine_words(&rig);
@@ -279,10 +290,12 @@ async fn the_cap_stops_a_streak_and_a_user_message_starts_it_again() {
     )
     .await;
     rig.send(Effect::StartTurn("WORK".into()));
-    let _ = rig.turn_finished().await;
-    rig.saw(|m| notice(m, "checkpoint after 10 steps: continuing (it moves on)"))
-        .await;
-    rig.saw(|m| {
+    let _ = rig.turn_finished_in_steps(STEPS).await;
+    rig.saw_in_steps(STEPS, |m| {
+        notice(m, "checkpoint after 10 steps: continuing (it moves on)")
+    })
+    .await;
+    rig.saw_in_steps(STEPS,|m| {
         notice(
             m,
             "checkpoint after 10 steps: stopped (1 automatic continues in a row); say \"continue\" to go on",
@@ -299,8 +312,8 @@ async fn the_cap_stops_a_streak_and_a_user_message_starts_it_again() {
     let agent = rig.agent().await;
     rig.daemon.idle(&agent).await;
     rig.send(Effect::StartTurn("more".into()));
-    let _ = rig.turn_finished().await;
-    rig.saw(|m| completed(m, "ALL DONE")).await;
+    let _ = rig.turn_finished_in_steps(STEPS).await;
+    rig.saw_in_steps(STEPS, |m| completed(m, "ALL DONE")).await;
     assert_eq!(reviews(), 2, "the user's message started the count again");
     let continuing = rig
         .client
@@ -333,15 +346,15 @@ async fn a_failed_or_unclear_review_stops_the_run() {
     let mut rig = Attached::start_with(&ws.root, &llm, setup(&[])).await;
     let agent = rig.agent().await;
     rig.send(Effect::StartTurn("WORK".into()));
-    let _ = rig.turn_finished().await;
+    let _ = rig.turn_finished_in_steps(STEPS).await;
     let failed = rig
-        .saw(|m| matches!(m, Msg::Notice { text, .. } if text.starts_with("checkpoint after 10 steps: stopped (the review failed: ")))
+        .saw_in_steps(STEPS, |m| matches!(m, Msg::Notice { text, .. } if text.starts_with("checkpoint after 10 steps: stopped (the review failed: ")))
         .await;
     assert!(format!("{failed:?}").contains("Say \\\"continue\\\" to go on"));
     rig.daemon.idle(&agent).await;
     rig.send(Effect::StartTurn("again".into()));
-    let _ = rig.turn_finished().await;
-    rig.saw(|m| {
+    let _ = rig.turn_finished_in_steps(STEPS).await;
+    rig.saw_in_steps(STEPS,|m| {
         notice(
             m,
             "checkpoint after 10 steps: stopped (the review's answer was unclear). Say \"continue\" to go on, or raise agent.checkpoint_steps",
@@ -373,8 +386,8 @@ async fn without_a_classifier_model_a_checkpoint_stops() {
     )
     .await;
     rig.send(Effect::StartTurn("WORK".into()));
-    let _ = rig.turn_finished().await;
-    rig.saw(|m| {
+    let _ = rig.turn_finished_in_steps(STEPS).await;
+    rig.saw_in_steps(STEPS,|m| {
         notice(
             m,
             "checkpoint after 10 steps: stopped (no classifier model reviews checkpoints). Say \"continue\" to go on, or raise agent.checkpoint_steps",
@@ -416,8 +429,8 @@ async fn the_status_is_a_claim_that_does_not_decide() {
     let llm = ScriptedLlmClient::new(vec![step; 30]);
     let mut rig = Attached::start_with(&ws.root, &llm, setup(&[])).await;
     rig.send(Effect::StartTurn("WORK".into()));
-    let _ = rig.turn_finished().await;
-    rig.saw(|m| {
+    let _ = rig.turn_finished_in_steps(STEPS).await;
+    rig.saw_in_steps(STEPS,|m| {
         notice(
             m,
             "checkpoint after 10 steps: stopped (it repeats the same read). Say \"continue\" to go on, or raise agent.checkpoint_steps",
@@ -469,16 +482,24 @@ async fn esc_during_a_checkpoint_cancels_it() {
     let llm = ScriptedLlmClient::new(vec![step; 30]);
     let mut rig = Attached::start_with(&ws.root, &llm, setup(&[])).await;
     rig.send(Effect::StartTurn("WORK".into()));
-    common::until(|| llm.recorded().iter().any(|r| asked_status(&r.messages))).await;
+    common::until_in_steps(&llm, STEPS, || {
+        llm.recorded().iter().any(|r| asked_status(&r.messages))
+    })
+    .await;
     // The status run is the agent's open run; the client's turn goes on
     // into it (the agent stays busy) and Esc stops it.
-    rig.saw(|m| matches!(m, Msg::Triggered { label, .. } if label == STATUS_LABEL))
-        .await;
+    rig.saw_in_steps(
+        STEPS,
+        |m| matches!(m, Msg::Triggered { label, .. } if label == STATUS_LABEL),
+    )
+    .await;
     rig.send(Effect::Interrupt);
-    rig.saw(|m| notice(m, "checkpoint after 10 steps: cancelled; nothing continues"))
-        .await;
+    rig.saw_in_steps(STEPS, |m| {
+        notice(m, "checkpoint after 10 steps: cancelled; nothing continues")
+    })
+    .await;
     assert!(matches!(
-        rig.turn_finished().await,
+        rig.turn_finished_in_steps(STEPS).await,
         Err(TurnFailure::Interrupted)
     ));
     let agent = rig.agent().await;
@@ -506,10 +527,15 @@ async fn esc_during_the_review_cancels_the_checkpoint() {
     let llm = ScriptedLlmClient::new(vec![step; 30]);
     let mut rig = Attached::start_with(&ws.root, &llm, setup(&[])).await;
     rig.send(Effect::StartTurn("WORK".into()));
-    common::until(|| llm.recorded().iter().any(|r| is_review(&r.messages))).await;
+    common::until_in_steps(&llm, STEPS, || {
+        llm.recorded().iter().any(|r| is_review(&r.messages))
+    })
+    .await;
     rig.send(Effect::Interrupt);
-    rig.saw(|m| notice(m, "checkpoint after 10 steps: cancelled; nothing continues"))
-        .await;
+    rig.saw_in_steps(STEPS, |m| {
+        notice(m, "checkpoint after 10 steps: cancelled; nothing continues")
+    })
+    .await;
     let agent = rig.agent().await;
     rig.daemon.idle(&agent).await;
     assert!(!llm.recorded().iter().any(|r| told_to_go_on(&r.messages)));
@@ -527,7 +553,7 @@ async fn another_failure_is_no_checkpoint() {
     let mut rig = Attached::start_with(&ws.root, &llm, setup(&[])).await;
     rig.send(Effect::StartTurn("WORK".into()));
     assert!(matches!(
-        rig.turn_finished().await,
+        rig.turn_finished_in_steps(STEPS).await,
         Err(TurnFailure::Failed(_))
     ));
     let agent = rig.agent().await;
@@ -562,7 +588,10 @@ async fn a_project_cannot_set_the_checkpoint_and_set_reaches_the_next_conversati
     let llm = ScriptedLlmClient::new(vec![step; 60]);
     let mut rig = Attached::start_with(&ws.root, &llm, Setup::default()).await;
     rig.send(Effect::StartTurn("TWELVE".into()));
-    assert_eq!(rig.turn_finished().await.unwrap().text, "TWELVE DONE");
+    assert_eq!(
+        rig.turn_finished_in_steps(STEPS).await.unwrap().text,
+        "TWELVE DONE"
+    );
     assert_eq!(llm.recorded().len(), 13);
     let set = rig
         .daemon
@@ -587,8 +616,8 @@ async fn a_project_cannot_set_the_checkpoint_and_set_reaches_the_next_conversati
     assert_ne!(rig.current_session().await, first);
     let before = llm.recorded().len();
     rig.send(Effect::StartTurn("WORK".into()));
-    let _ = rig.turn_finished().await;
-    rig.saw(|m| matches!(m, Msg::Notice { text, .. } if text.starts_with("checkpoint after 10 steps: stopped")))
+    let _ = rig.turn_finished_in_steps(STEPS).await;
+    rig.saw_in_steps(STEPS,|m| matches!(m, Msg::Notice { text, .. } if text.starts_with("checkpoint after 10 steps: stopped")))
         .await;
     let recorded = llm.recorded();
     let asked = recorded
@@ -633,7 +662,10 @@ async fn a_stop_during_a_checkpoint_leaves_the_agent_idle() {
     let agent = connection.agent().to_string();
     let member = json!({"mob_id": "tui", "agent_identity": agent, "content": "WORK"});
     connection.call("mob/member_send", member).await.unwrap();
-    common::until(|| llm.recorded().iter().any(|r| asked_status(&r.messages))).await;
+    common::until_in_steps(&llm, STEPS, || {
+        llm.recorded().iter().any(|r| asked_status(&r.messages))
+    })
+    .await;
     drop(connection);
     daemon.stop().await;
     let calls = llm.recorded().len();
@@ -686,7 +718,10 @@ async fn an_assigned_helper_at_its_limit_is_continued_and_finishes_once() {
         Running::start_with(&setup.command_line(&ws.root), setup.options(&ws.root, &llm)).await;
     let connection = daemon.connect_bound().await;
     daemon.prompt(&connection, "go").await;
-    common::until(|| common::parent_told(&llm, "HELPER-TASK", "scout")).await;
+    common::until_in_steps(&llm, STEPS, || {
+        common::parent_told(&llm, "HELPER-TASK", "scout")
+    })
+    .await;
     let helper = |pred: fn(&[Message]) -> bool| {
         llm.recorded()
             .iter()
@@ -741,18 +776,19 @@ async fn an_assigned_helper_stopped_at_its_checkpoint_is_retired_and_its_parent_
     let llm = ScriptedLlmClient::new(vec![step; 60]);
     let mut rig = Attached::start_with(&ws.root, &llm, setup(&[])).await;
     rig.send(Effect::StartTurn("go".into()));
-    let _ = rig.turn_finished().await;
+    let _ = rig.turn_finished_in_steps(STEPS).await;
+    // The helper's steps are the scripted model's, not the client's.
+    common::until_in_steps(&llm, STEPS, || {
+        llm.recorded()
+            .iter()
+            .any(|r| last_is_user(&r.messages, "Your helper `scout` stopped at its checkpoint"))
+    })
+    .await;
     rig.saw(|m| {
         notice(
             m,
             "helper `scout`: checkpoint after 10 steps: stopped (the helper repeats one read); its parent is told",
         )
-    })
-    .await;
-    common::until(|| {
-        llm.recorded()
-            .iter()
-            .any(|r| last_is_user(&r.messages, "Your helper `scout` stopped at its checkpoint"))
     })
     .await;
     let note = llm
@@ -819,7 +855,7 @@ async fn a_kept_member_stopped_at_its_checkpoint_stays_seated() {
         Running::start_with(&setup.command_line(&ws.root), setup.options(&ws.root, &llm)).await;
     let connection = daemon.connect_bound().await;
     daemon.prompt(&connection, "go").await;
-    common::until(|| {
+    common::until_in_steps(&llm, STEPS, || {
         llm.recorded()
             .iter()
             .any(|r| last_is_user(&r.messages, "Your helper `w1` stopped at its checkpoint"))

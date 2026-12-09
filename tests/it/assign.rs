@@ -1236,3 +1236,176 @@ async fn a_start_the_daemon_stopped_before_the_task_is_retired_and_its_caller_to
     drop(connection);
     daemon.stop().await;
 }
+
+/// What `send_message`'s two modes do to a helper that is working (the
+/// description and the persona say this): a "steer" reaches the helper
+/// inside its run, in its next model request after the tool call it was
+/// making; a "queue" leaves that run alone and is read once the run has
+/// ended, in a run of its own, so a single-use helper is not retired with
+/// it unread and answers it (its answer is the one its parent is told).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_steer_reaches_a_working_helper_in_its_run_and_a_queued_message_after_it() {
+    let ws = Workspace::new();
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let helper = {
+        let gate = Arc::clone(&gate);
+        make(move |messages| {
+            if this_round(messages).contains("QUEUE-NOTE") {
+                return Step::Text("GOT-QUEUE");
+            }
+            if common::after(messages, "s2") {
+                return Step::Text("FIRST-DONE");
+            }
+            if common::after(messages, "s1") {
+                return call("s2", "contacts", json!({}));
+            }
+            hold(&gate, call("s1", "contacts", json!({})))
+        })
+    };
+    let message = |id: &'static str, body: &'static str, mode: &'static str| {
+        make(move |messages| Step::Tool {
+            id,
+            name: "send_message",
+            args: json!({"peer_id": peer_id(messages, "scout").unwrap_or_default(), "body": body, "handling_mode": mode}),
+        })
+    };
+    let llm = Script::new()
+        .helper("HELPER-TASK", helper)
+        .told_finished(Step::Text("NOTED"))
+        .after("m2", Step::Text("SENT"))
+        .after("m1", message("m2", "STEER-NOTE", "steer"))
+        .after("p1", message("m1", "QUEUE-NOTE", "queue"))
+        .after("a1", peers())
+        .otherwise(assign("scout", "HELPER-TASK: work"))
+        .client(30);
+    let daemon = Running::start(&ws.root, &llm).await;
+    let connection = daemon.connect_bound().await;
+    daemon.prompt(&connection, "go").await;
+    // Both sent while the helper's first model call is held.
+    common::until(|| {
+        llm.recorded().iter().any(|r| {
+            !common::is_helper(&r.messages, "HELPER-TASK") && common::after(&r.messages, "m2")
+        })
+    })
+    .await;
+    let sent = llm
+        .recorded()
+        .iter()
+        .find(|r| common::after(&r.messages, "m2"))
+        .map(|r| common::tool_text(&r.messages, "m2") + &common::tool_text(&r.messages, "m1"))
+        .unwrap();
+    assert!(!sent.contains("error"), "{sent}");
+    gate.notify_one();
+    common::until(|| common::parent_told(&llm, "HELPER-TASK", "scout")).await;
+    let helper: Vec<String> = llm
+        .recorded()
+        .iter()
+        .filter(|r| common::is_helper(&r.messages, "HELPER-TASK"))
+        .map(|r| format!("{:?}", r.messages))
+        .collect();
+    let answering = |id: &str| {
+        llm.recorded()
+            .iter()
+            .find(|r| {
+                common::is_helper(&r.messages, "HELPER-TASK") && common::after(&r.messages, id)
+            })
+            .map(|r| format!("{:?}", r.messages))
+            .unwrap()
+    };
+    // The steer: in the run, in the request right after the call it was
+    // sent during.
+    let s1 = answering("s1");
+    assert!(s1.contains("STEER-NOTE"), "{s1}");
+    // The queued message: not in the run at all.
+    assert!(!s1.contains("QUEUE-NOTE"), "{s1}");
+    assert!(!answering("s2").contains("QUEUE-NOTE"));
+    // Read after the run ended (its answer is in that request's history),
+    // and answered.
+    let read = helper.iter().find(|m| m.contains("QUEUE-NOTE")).unwrap();
+    assert!(read.contains("FIRST-DONE"), "{read}");
+    let note = llm
+        .recorded()
+        .iter()
+        .map(|r| common::run_inputs(&r.messages))
+        .find(|inputs| inputs.contains("Your helper `scout` finished its task"))
+        .unwrap();
+    assert!(note.contains("GOT-QUEUE"), "{note}");
+    daemon.idle(&daemon.agent).await;
+    drop(connection);
+    daemon.stop().await;
+}
+
+/// The member-scoped tools on an agent's own helpers (what `member_status`'s
+/// description and the deny list say): the engine answers `member_status`
+/// for a fork (a member its own `fork_off` seated; the preview and tokens
+/// of its last completed turn, none yet while its first runs) and refuses
+/// it for a fresh helper (the daemon seated it). `force_cancel_member` is
+/// not offered: before it was denied it worked on the same terms, so on a
+/// fork alone, which `retire_helper` covers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn member_status_reads_a_fork_not_a_fresh_helper_and_force_cancel_is_not_offered() {
+    let ws = Workspace::new();
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let llm = Script::new()
+        .helper("HELPER-TASK", hold(&gate, Step::Text("H-DONE")))
+        .mentions("FORK-TASK", hold(&gate, Step::Text("F-DONE")))
+        .after("c4", Step::Text("PROBED"))
+        .after(
+            "c3",
+            call("c4", "member_status", json!({"member_id": "forky"})),
+        )
+        .after(
+            "c2",
+            call("c3", "member_status", json!({"member_id": "scout"})),
+        )
+        .after(
+            "c1",
+            call("c2", "force_cancel_member", json!({"member_id": "forky"})),
+        )
+        .after(
+            "f1",
+            call("c1", "force_cancel_member", json!({"member_id": "scout"})),
+        )
+        .after("a1", common::fork("f1", "forky", "FORK-TASK", false))
+        .told_finished(Step::Text("NOTED"))
+        .otherwise(assign("scout", "HELPER-TASK: work"))
+        .client(30);
+    let daemon = Running::start(&ws.root, &llm).await;
+    let connection = daemon.connect_bound().await;
+    daemon.prompt(&connection, "go").await;
+    common::until(|| {
+        llm.recorded()
+            .iter()
+            .any(|r| common::after(&r.messages, "c4"))
+    })
+    .await;
+    let r = llm
+        .recorded()
+        .into_iter()
+        .find(|r| common::after(&r.messages, "c4"))
+        .unwrap();
+    let text = |id: &str| common::tool_text(&r.messages, id);
+    for id in ["c1", "c2"] {
+        assert!(
+            text(id).contains("Tool 'force_cancel_member' is not allowed by policy"),
+            "{id}: {}",
+            text(id)
+        );
+    }
+    assert!(
+        text("c3").contains("Tool 'member_status' is not allowed by policy"),
+        "{}",
+        text("c3")
+    );
+    let fork: serde_json::Value = serde_json::from_str(&text("c4")).unwrap();
+    assert_eq!(fork["status"], "active", "{fork}");
+    assert_eq!(fork["progress"]["run_state"], "run_open", "{fork}");
+    assert!(fork["output_preview"].is_null(), "{fork}");
+    assert_eq!(fork["tokens_used"], 0, "{fork}");
+    gate.notify_waiters();
+    gate.notify_one();
+    gate.notify_one();
+    daemon.idle(&daemon.agent).await;
+    drop(connection);
+    daemon.stop().await;
+}

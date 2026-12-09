@@ -554,3 +554,72 @@ async fn a_schedule_the_agent_deletes_itself_loses_its_usage_record() {
     file_is(&orphan, false).await;
     rig.quit().await;
 }
+
+/// The schedule targets an agent may name (what the schedule tools' target
+/// text says): its own session (`current_session`, recorded as its own
+/// member identity) is created; a schedule that would create a session is
+/// refused, and so is an exact session or a member that is not a peer
+/// wired to the agent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_agent_schedules_itself_and_no_new_or_foreign_session() {
+    let ws = Workspace::new();
+    let due = (chrono::Utc::now() + chrono::Duration::hours(5)).to_rfc3339();
+    let action = json!({"type": "prompt", "prompt": "x"});
+    let targets = [
+        (
+            "t0",
+            json!({"target_kind": "session", "type": "current_session", "action": action}),
+        ),
+        (
+            "t1",
+            json!({"target_kind": "session", "type": "materialize_on_demand_session", "action": action, "create": {"model": "claude-sonnet-4-6"}}),
+        ),
+        (
+            "t2",
+            json!({"target_kind": "session", "type": "exact_session", "session_id": "01a25c69-639e-71a4-9915-f1704135d145", "action": action}),
+        ),
+        (
+            "t3",
+            json!({"target_kind": "identity", "type": "resumable_identity", "identity": "mob_member:{\"schema\":\"meerkat.schedule.mob_member_identity.v2\",\"mob_id\":\"tui\",\"member\":\"other\"}", "action": action}),
+        ),
+        (
+            "t5",
+            json!({"target_kind": "mob", "type": "member", "mob_id": "tui", "member_id": "x", "action": {"type": "send", "content": "x"}}),
+        ),
+    ];
+    let calls: Vec<(&'static str, &'static str, serde_json::Value)> = targets
+        .iter()
+        .map(|(id, target)| {
+            (
+                *id,
+                "meerkat_schedule_create",
+                json!({"name": format!("p-{id}"), "trigger": {"type": "once", "due_at_utc": due}, "target": target}),
+            )
+        })
+        .collect();
+    let llm = ScriptedLlmClient::new(vec![Step::Tools(calls), Step::Text("done")]);
+    let mut rig = Attached::start(&ws.root, &llm).await;
+    reveal(&rig.daemon, &rig.current_session().await).await;
+    rig.send(Effect::StartTurn("go".into()));
+    let _ = rig.turn_finished().await;
+    let last = llm.requests()[1].clone();
+    let text = |id: &str| common::tool_text(&last, id);
+    assert!(
+        text("t0").contains("\"kind\":\"created\""),
+        "{}",
+        text("t0")
+    );
+    assert!(
+        text("t1").contains("schedule_session_creation_not_allowed"),
+        "{}",
+        text("t1")
+    );
+    for id in ["t2", "t3", "t5"] {
+        assert!(
+            text(id).contains("schedule_target_not_a_peer"),
+            "{id}: {}",
+            text(id)
+        );
+    }
+    rig.quit().await;
+}

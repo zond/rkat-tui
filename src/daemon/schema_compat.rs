@@ -31,8 +31,8 @@
 //! part, a tool result with no text), which a proxy would otherwise
 //! replace with a placeholder sentence the model takes for its own words,
 //! and without the engine's instructions about the comms tools rkat-tui
-//! does not offer (`super::comms_text`: in the system prompt and in
-//! `send_message`'s description).
+//! does not offer (`super::comms_text`, in the system prompt), and sends
+//! the engine's tool definitions as [`super::tool_texts`] words them.
 //!
 //! The engine's compaction summary call passes it too
 //! ([`super::compaction_call`]): its usage is recorded for the agent's
@@ -51,7 +51,7 @@ use serde_json::{Map, Value};
 
 use super::compaction_call::{self, SummaryCalls};
 use super::empty_reply::{self, EmptyReplies};
-use super::{blank_text, call_ids, comms_text};
+use super::{blank_text, call_ids, comms_text, tool_texts};
 use crate::endpoints::EndpointRegistry;
 
 /// How deep `$ref`s are inlined into each other (a recursive type stops
@@ -690,11 +690,8 @@ impl SchemaCompat {
                 {
                     return Arc::clone(made);
                 }
-                let mut made = ToolDef::clone(def);
-                made.input_schema = normalize(&def.input_schema);
-                if let Some(description) = comms_text::description(def) {
-                    made.description = description;
-                }
+                let mut made = tool_texts::as_sent(def).unwrap_or_else(|| ToolDef::clone(def));
+                made.input_schema = normalize(&made.input_schema);
                 let made = Arc::new(made);
                 cache.insert(def.name.to_string(), (Arc::clone(def), Arc::clone(&made)));
                 made

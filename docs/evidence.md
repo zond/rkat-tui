@@ -6750,3 +6750,160 @@ family is `memory_search` alone),
 `prepare::tests::a_crossing_fires_once_and_re_arms_below` and
 `one_reminder_at_the_midpoint_and_none_after` (the texts name no
 handover), `persona::tests::the_compaction_section_names_memory_search_only_with_memory`.
+
+## A step's cost on Meerkat 0.9.21 (hosted CI on f2be247 and c3074a4, 2026-12-09)
+
+**Seen**: hosted CI failed on both commits after the pin move with
+`checkpoints::the_cap_stops_a_streak_and_a_user_message_starts_it_again`
+timed out at its wait for the second checkpoint (30 s): each scripted
+step (a model reply and a `read_file`) took 2.0 to 2.3 s on the runner
+(the gate's `auto-mode decision` lines 2 s apart), so the test's twenty
+steps after the first checkpoint did not fit one bound. It passed on the
+same runners at b582838 (0.9.19).
+
+**Measured** (this machine, debug test binary, the same test, alone):
+
+| | 0.9.19 (b582838) | 0.9.21 (3547584) |
+|---|---|---|
+| test wall time | 8.7 s | 26.1 s |
+| CPU (user) | 6.7 s | 26.3 s |
+| event-log appends (`.rkat/events/*.jsonl`) | 210 | 210 |
+| their span (35 model calls) | 7.5 s | 25.3 s |
+| per step (6 appends) | 0.21 s | 0.72 s |
+| fsync/fdatasync calls, whole test (`strace -f`) | 1,141 | 1,161 |
+
+The durable work did not change: the same appends, about 33 syncs per
+step on both (the event log's file, head and directory, the sessions
+WAL, the realm directory). The added time is CPU, about 0.5 s per step in
+a debug build, in a gap with no I/O between the step's commit and the
+gate's decision. Nothing of ours: stack samples (gdb, 14 stops across
+the run) of every busy thread show only engine frames there, the tool
+gateway building its catalog inside `resolve_execution_plan` of each tool
+call: `ToolGateway::tools` → `entry_routing` → `tool_catalog` →
+`live_catalog_for_dispatcher` → `DynamicToolComposite::catalog_entries`
+→ `tools` → … nested through `ExecutionPolicyGatedDispatcher`, two
+`ToolGateway`s, two `DynamicToolComposite`s, `CompositeDispatcher`,
+`MemberSessionAuthorityReceiver`, `DynamicToolComposite`,
+`NameOrderedDispatcher` and a `ToolGateway` to our leaves (our file
+tools' dispatcher, which reports an exact catalog, appears only as a
+leaf). The cause is 0.9.20's fix "a tool keeps its execution contract
+when the dispatcher that owns it is composed more than once" (Meerkat
+CHANGELOG 0.9.20): `ToolGateway::live_catalog_for_dispatcher`
+(`meerkat-core` `gateway.rs`) now calls a child's `tool_catalog()` as
+well as its `tools()` for every child that reports no exact catalog
+(0.9.19 called `tools()` only), and a composite's `tools()` is itself
+built from its children's catalogs, so every composition level doubles
+the work under it. Ruled out on our
+side: the forwarded `stream_response_authorized_counted`, the
+`empty_reply` observation, the gate's checks (a decision is logged
+at the gap's end, and no frame of the gate was in a sample), the kickoff
+change (the test starts no helper) and any write of ours (the only file
+of ours written in the gap's step is the audit line, after it).
+
+No host setting reduces it: the work is CPU, not I/O
+(`LIBSQLITE3_FLAGS` and the stores' journal modes did not change between
+the versions, and the sync counts are equal); the composition levels are
+the engine's.
+
+What a user feels: in a release build the same work is a fraction of
+the debug figure (not measured here; the code is allocation and hashing
+bound, where a release build is typically ten to thirty times faster),
+so tens of milliseconds per tool call; per turn it adds that per call.
+The disk part is unchanged: about 33 syncs per step, a few milliseconds
+on an SSD, tens of milliseconds on a slow disk, as on 0.9.19.
+
+**Done here**: the tests that wait through long runs bound each step,
+not the run: `rig::Client::saw_in_steps` and `turn_finished_in_steps`
+start the 30 s bound again at every model call the client sees (its
+`TurnStarted`), `common::until_in_steps` at every request the scripted
+model records, each up to a number of steps the caller names. Every wait
+of `tests/it/checkpoints.rs` that spans a run uses them; no bound was
+raised. Asked upstream (text in the batch report, not filed yet): list a
+child's catalog once per composition (take both the listing and the
+contracts from one read, or cache a composite's catalog per build), so
+the cost is linear in the levels.
+
+## The engine's tool texts in our words (owner, 2026-12-09)
+
+**Wrong before**: the engine's definitions sent with every request named
+tools we do not offer (`peers`, `send_request`, `generate_image`,
+`delegate`, `fork_off`), its internals ("POSIX-style parsing for policy
+checks; runs via Nushell or fallback shell"), a timeout default without
+its number, fields nothing reads (`display_name`, the task tools'
+priority, labels, owner, metadata, blocks), a "project task list" that is
+the conversation's own checklist, polling guidance against the persona's
+"do not poll", and schedule targets the daemon refuses. Seven
+member-scoped mob tools were offered that no agent or helper can use.
+
+**Rig answers** (each pinned):
+
+- A `send_message` to a working helper: a `"steer"` is in the helper's
+  next request inside its run, right after the tool call it was making;
+  a `"queue"` is not read in that run at all, but after it ends, in a run
+  of its own, so a single-use helper is not retired with it unread and
+  its answer to it is what its parent is told
+  (`assign::a_steer_reaches_a_working_helper_in_its_run_and_a_queued_message_after_it`).
+- `force_cancel_member` and `member_status` on an agent's own helpers:
+  the engine admits both only on a member the caller's own `fork_off`
+  seated. On a fresh `assign` helper both answered "not allowed by
+  policy"; on a fork `force_cancel_member` answered `{"ok": true}` and
+  `member_status` the snapshot (`output_preview` null and `tokens_used`
+  0 during its first run). `force_cancel_member` is denied now
+  (`retire_helper` covers a fork); `member_status` stays, described as a
+  fork's
+  (`assign::member_status_reads_a_fork_not_a_fresh_helper_and_force_cancel_is_not_offered`).
+- Schedule targets an agent may create: `current_session` is created (as
+  its own member identity); `materialize_on_demand_session` is refused
+  (`schedule_session_creation_not_allowed`); an exact session, an
+  identity or a mob member that is not a wired peer are refused
+  (`schedule_target_not_a_peer`)
+  (`schedules::an_agent_schedules_itself_and_no_new_or_foreign_session`).
+  Not pinned: a `host_runnable` target naming a runnable nobody
+  registered was created (the daemon registers none; what its firing
+  does was not tried), and the `spawn_helper`/`fork_helper`/`flow` mob
+  targets were only seen refusing malformed arguments.
+- A helper that may nest (`helpers.max_depth = 2`) carries the agent mob
+  tools inline in every request: 64,256 bytes of definitions, 40,162 of
+  them the mob family, against an agent's 35,474 (before this batch;
+  after it 55,136, 37,290 and 27,921). Giving such helpers the deferral needs a helper's reveal
+  state, search tool and hint lines; not done in this batch
+  (`tool_costs::a_helper_that_may_nest_carries_the_mob_tools_inline`).
+
+**Mechanism**: `daemon::tool_texts` is the one place that says how an
+engine tool is sent: our description (`send_message`, `shell`,
+`member_status`, `task_create`, `task_update`, `task_list`), the
+engine's with phrases replaced (`blob_save_file`, nine agent mob tools),
+field descriptions of our own, and optional fields dropped from the
+schema (`display_name`; the task tools' unread ones). None of those
+argument types refuses an unknown field, so a model that sends a dropped
+one is still accepted. It is applied in the agents' client decorator
+(`schema_compat`, every provider dialect, before normalizing) and in
+`context::def_bytes`, so `/context` and `tool_costs` measure what is
+sent; applied twice it changes nothing. `comms_text` keeps only the
+system-prompt cuts. The `shell` description names the program the
+engine's shell resolves (`bootstrap::approval::resolved_shell_program`)
+and the default timeout, the engine's `DEFAULT_SHELL_TIMEOUT_SECS` (30,
+which the daemon's config does not change; equal to the shell tool's
+`ToolTimeoutPolicy` default, pinned). Every rewritten tool is pinned to a
+SHA-256 of the engine's description and schema it was written for, read
+from an agent's session on the rig
+(`drift_pins::the_engine_tool_texts_we_rewrite_are_the_ones_pinned`,
+which also checks each replaced phrase and each field); a pin move that
+changes one fails there and prints the new digest. Denied with the
+other tools not offered (`policy::NOT_OFFERED`): `wire_members`,
+`unwire_members`, `retire_member`, `force_cancel_member`,
+`mob_list_flows`, `mob_run_flow`, `mob_flow_status`, `mob_cancel_flow`.
+The persona's sentence about `wire_members` is gone.
+
+Found: the engine's `mob_profile_get` example denies `"shell_exec"`, a
+tool that does not exist (the shell is `shell`); sent corrected.
+
+Bytes of tool definitions per request (`tool_costs`, before → after):
+an agent's fresh request 35,474 → 27,921 (comms 8,358 → 4,550, builtin
+9,644 → 7,204, the direct mob tools 4,720 → 3,415); a single-use
+helper's 17,846 after; what `tool_search` hides 81,475 after.
+
+Tests: the three rig tests above, the drift pin,
+`tool_texts::tests::*` (each text as sent, idempotent, the dropped task
+fields optional in the engine's schema), `tool_costs::*` (bytes as
+sent).

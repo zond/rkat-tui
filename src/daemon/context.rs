@@ -148,13 +148,14 @@ impl ToolFamily {
 /// and input schema as JSON (what a provider is sent for it).
 #[must_use]
 pub fn def_bytes(def: &ToolDef) -> usize {
-    // As requested: every request carries the schema normalized
-    // (`super::schema_compat`; normalizing it again changes nothing), and
-    // `send_message`'s description as sent (`super::comms_text`).
-    let description = super::comms_text::description(def);
+    // As requested: every request carries the engine's tools as
+    // `super::tool_texts` words them, and the schema normalized
+    // (`super::schema_compat`); applied again, neither changes anything.
+    let sent = super::tool_texts::as_sent(def);
+    let def = sent.as_ref().unwrap_or(def);
     serde_json::json!({
         "name": def.name.as_str(),
-        "description": description.as_deref().unwrap_or(&def.description),
+        "description": def.description,
         "input_schema": super::schema_compat::normalize(&def.input_schema),
     })
     .to_string()

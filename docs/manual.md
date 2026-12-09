@@ -1418,7 +1418,19 @@ and other long-lived processes cannot be kept running this way.
 
 The engine's `delegate`, `fork_off`, `spawn_member` and
 `spawn_many_members` are not offered; a call of one is refused. A fork
-is still the engine's own: `assign` starts it through `fork_off`.
+is still the engine's own: `assign` starts it through `fork_off`. Nor
+are the engine's member tools that none of ours can use:
+`wire_members`, `unwire_members` (`connect_helpers` wires helpers),
+`retire_member`, `force_cancel_member` (`retire_helper` retires any
+helper of the caller's) and the flow tools (`mob_list_flows`,
+`mob_run_flow`, `mob_flow_status`, `mob_cancel_flow`). `member_status`
+reads a fork's status (a fresh helper's is refused by the engine); it
+shows no live progress, so ask the helper or wait for its note.
+
+A message to a helper that is working (`send_message`) is read according
+to its `handling_mode`: `"steer"` reaches it at its next step, after the
+tool call it is making; `"queue"` once its current run ends, and a
+single-use helper then answers it before it is retired.
 
 ### How the parent hears of it
 
@@ -3024,7 +3036,9 @@ they are not saved with the unsent messages when you quit, and `rk
 ### Task checklist
 
 The agent keeps a task list with its `task_create` and `task_update` tools,
-which need no approval. Ctrl-T shows it under the input: `☐` pending, `◐`
+which need no approval (the model is offered their subject, description
+and status; the engine's priority, labels, owner and metadata fields are
+left out of what it is sent). Ctrl-T shows it under the input: `☐` pending, `◐`
 in progress, `☑` done, at most five lines; while the [side
 pane](#side-pane) shows, its Status tab lists the tasks and nothing is
 drawn under the input. The list belongs to the
@@ -3642,10 +3656,10 @@ only those that target your agent.
 
 Every tool definition rides on every model request, so two families
 stay out of an agent's requests until it asks for them: the eight
-schedule tools (about 38 KB, roughly 9k tokens) and the engine's 17 mob
-tools (`council`, `mob_create`, `mob_spawn_member`, `mob_profile_*` and
-the rest). A fresh conversation's request carries about 56 KB of tool
-definitions instead of 122 KB. Once revealed, a family's definitions
+schedule tools and the engine's 20 mob tools (`council`, `mob_create`,
+`mob_spawn_member`, `mob_profile_*` and the rest), about 81 KB together
+(roughly 20k tokens). A fresh conversation's request carries
+about 28 KB of tool definitions instead. Once revealed, a family's definitions
 travel with every request of that conversation, which a model with a
 small context window feels; searching for one tool by name reveals only
 that one.

@@ -45,7 +45,7 @@ use crate::daemon::context::{FamilySize, family_sizes};
 /// The agent mob tools that are never deferred: the ones rkat-tui does not
 /// offer ([`crate::approval::policy::NOT_OFFERED`]), which every agent's tool access policy denies, so no search may offer
 /// them.
-pub const DIRECT_MOB_TOOLS: [&str; 11] = crate::approval::policy::NOT_OFFERED;
+pub const DIRECT_MOB_TOOLS: [&str; 19] = crate::approval::policy::NOT_OFFERED;
 
 /// The engine's mob tool surface of every member's build, by the session
 /// it was built for: `assign` with `context: "fork"` forks its caller

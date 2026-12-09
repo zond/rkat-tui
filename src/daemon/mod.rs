@@ -70,6 +70,7 @@ pub mod settings;
 pub mod settings_watch;
 pub mod storage;
 pub mod tasks;
+pub mod tool_texts;
 pub mod usage;
 pub mod waited;
 pub mod watches;

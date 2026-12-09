@@ -128,7 +128,8 @@ pub const DESCRIPTION: &str = "Hand work to a helper so you stay free for the us
      command (build, test suite), a search across many files, or a separate multi-step piece of \
      work. Not for what you can do yourself in a few tool calls. \
      Start a helper on a task. It runs alongside you; you can message \
-     each other while it works. context \"fresh\" (default): the task is all it knows, so give \
+     each other while it works (to correct it mid-run, send with handling_mode \"steer\"). \
+     context \"fresh\" (default): the task is all it knows, so give \
      it what it needs. context \"fork\": it goes on from a copy of this conversation, which it \
      carries on every turn, on your model. keep false (default, nearly always right): you are \
      told when it finishes, with its answer, and it is retired; start another for more work. \

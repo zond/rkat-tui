@@ -204,8 +204,7 @@ connect them with `connect_helpers` (helpers of any kind you started, in your ow
 mob or in mobs you created, mixed as you like): each then sees the others in its `contacts`, \
 can message them, and is told so. Every message wakes its receiver and costs it a \
 model call, so connect only helpers that need to talk, and relay through you when \
-that is enough. (`wire_members` is refused in the workspace's mob: only the host \
-wires it.)
+that is enough.
 - Ask and answer other agents and helpers with `send_message`, a peer's request too. \
 A message names its sender, not its peer_id: answer to the peer_id `contacts` gives \
 for that name.
@@ -416,7 +415,6 @@ mod tests {
             "do not try to message the other agents",
             "`mob_create` and `mob_spawn_member` are for a team in a mob of its own",
             "long-lived processes such as servers are not possible yet",
-            "`wire_members` is refused in the workspace's mob",
             "Ask and answer other agents and helpers with `send_message`, a peer's request too.",
             "A message names its sender, not its peer_id: answer to the peer_id `contacts` \
              gives for that name.",

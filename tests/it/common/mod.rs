@@ -69,6 +69,40 @@ pub fn until(mut ready: impl FnMut() -> bool) -> impl Future<Output = ()> {
     })
 }
 
+/// [`until`] across a run of many steps: the bound is on each step, not
+/// on the whole wait. Every model request `llm` records starts [`TIMEOUT`]
+/// again, at most `steps` times (as `rig::Client::saw_in_steps` bounds a
+/// client's wait).
+#[track_caller]
+pub fn until_in_steps(
+    llm: &ScriptedLlmClient,
+    steps: usize,
+    mut ready: impl FnMut() -> bool,
+) -> impl Future<Output = ()> {
+    let at = std::panic::Location::caller();
+    async move {
+        let mut seen = llm.recorded().len();
+        let mut taken = 0;
+        let mut deadline = tokio::time::Instant::now() + TIMEOUT;
+        while !ready() {
+            if tokio::time::Instant::now() >= deadline {
+                timed_out(at, &format!("; a step took longer, after {taken} steps"));
+            }
+            let now = llm.recorded().len();
+            if now > seen {
+                taken += now - seen;
+                seen = now;
+                assert!(
+                    taken <= steps,
+                    "the wait at {at} saw more than {steps} steps"
+                );
+                deadline = tokio::time::Instant::now() + TIMEOUT;
+            }
+            tokio::time::sleep(POLL).await;
+        }
+    }
+}
+
 /// [`until`] with a condition that awaits.
 #[track_caller]
 pub fn until_async(mut ready: impl AsyncFnMut() -> bool) -> impl Future<Output = ()> {

@@ -20,11 +20,13 @@ use rig::Attached;
 use rkat_tui::ui::Effect;
 
 /// A fresh conversation's request carries the direct tools and the search
-/// tool, about 56 KB (122 KB without rkat-tui's own deferral; `skill_read`
-/// adds 373 bytes, `compact_ready` 197): no schedule tool and none of the
-/// agent mob tools (neither `delegate` nor `fork_off` is offered); what is
-/// hidden (the eight schedule tools, 20 mob tools, about 86 KB) `/context`
-/// reports as hidden. Its session's catalog is inexact, so the engine
+/// tool: 35,474 bytes on Meerkat 0.9.21, 27,921 with the engine's tools
+/// in our words and the member-scoped mob tools nothing can use denied
+/// (`daemon::tool_texts`; `skill_read` adds 373 bytes, `compact_ready`
+/// 197): no schedule tool and none of the agent mob tools (neither
+/// `delegate` nor `fork_off` is offered); what is hidden (the eight
+/// schedule tools, 20 mob tools, 81,475 bytes) `/context` reports as
+/// hidden. Its session's catalog is inexact, so the engine
 /// defers nothing itself and its catalog control tools are absent. An
 /// `assign` helper's request carries neither hidden family nor the search
 /// tool.
@@ -94,7 +96,8 @@ async fn an_agent_s_request_carries_every_tool_definition() {
     // with `peers`; above 12,000 with `send_response`), and about 3,700
     // without `reply_to_peer`. 8,358 on 0.9.21: `send_message`'s
     // description gained its attachments and its result's delivery marks.
-    assert!(bytes["comms"] < 9_000, "{report}");
+    // 4,550 with `send_message` in our words (`daemon::tool_texts`).
+    assert!(bytes["comms"] < 5_000, "{report}");
     assert_eq!(main.tools_of("comms").len(), 2, "{report}");
     // rkat-tui's own: small, and kept so. The skill tool is one short
     // definition.
@@ -117,7 +120,7 @@ async fn an_agent_s_request_carries_every_tool_definition() {
             < 10_700,
         "{report}"
     );
-    assert!(total < 56_700, "{report}");
+    assert!(total < 29_000, "{report}");
     // What is hidden: the eight schedule tools and 20 mob tools.
     let session = rig.current_session().await;
     let hidden = deferral.hidden(&session);
@@ -198,7 +201,8 @@ async fn an_agent_s_request_carries_every_tool_definition() {
     assert_eq!(helper.tools_of("web"), ["web_fetch"], "{helper_bytes:?}");
     // A helper never points the user's side pane anywhere.
     assert!(helper.tools_of("view").is_empty(), "{helper_bytes:?}");
-    assert!(helper.total_tool_bytes() < 45_000, "{helper_bytes:?}");
+    // 17,846 bytes with the engine's tools in our words.
+    assert!(helper.total_tool_bytes() < 19_000, "{helper_bytes:?}");
     // The shell alone of its family, for the agent and the helper: no
     // background job, so neither the job controls nor `monitor_start`,
     // which Meerkat 0.9.17 offers beside `shell` unless it is denied.
@@ -368,6 +372,47 @@ async fn every_requested_tool_schema_has_a_type_everywhere() {
         task_list.input_schema["properties"]["status"]["type"], "string",
         "{}",
         task_list.input_schema
+    );
+    rig.quit().await;
+}
+
+/// A helper that may start helpers of its own (`helpers.max_depth` above
+/// 1) carries the engine's agent mob tools in every request: rkat-tui's
+/// deferral (`tool_search`) is the agents' only. Measured on Meerkat
+/// 0.9.21 (`docs/evidence.md`, "The engine's tool texts in our words"):
+/// such a helper's request was 64,256 bytes of tool definitions, 40,162
+/// of them the mob family (the 20 agent mob tools and the 9 member-scoped
+/// ones), before the member-scoped tools nothing here can use were denied
+/// and the engine's texts were sent in our words; after, 55,136 (37,290),
+/// and an agent's 27,921. When the deferral reaches these helpers this
+/// fails and the bound moves down.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_helper_that_may_nest_carries_the_mob_tools_inline() {
+    let ws = Workspace::new();
+    let llm = ScriptedLlmClient::new(vec![assigning(); 12]);
+    let setup = rig::Setup::args(&["--set", "helpers.max_depth=2"]);
+    let mut rig = Attached::start_with(&ws.root, &llm, setup).await;
+    rig.send(Effect::StartTurn("hello".into()));
+    assert_eq!(rig.turn_finished().await.unwrap().text, "ok");
+    common::until(|| common::parent_told(&llm, "say hi", "h1")).await;
+    rig.daemon.idle(&rig.daemon.agent).await;
+    let recorded = llm.recorded();
+    let helper = recorded
+        .iter()
+        .find(|r| common::is_helper(&r.messages, "say hi"))
+        .unwrap();
+    let bytes = helper.tool_bytes();
+    let report = format!("{} bytes: {bytes:?}", helper.total_tool_bytes());
+    assert!(helper.tools.iter().any(|t| t == "mob_create"), "{report}");
+    assert!(helper.tools.iter().any(|t| t == "assign"), "{report}");
+    assert!(!helper.tools.iter().any(|t| t == "tool_search"), "{report}");
+    for name in rkat_tui::approval::policy::NOT_OFFERED {
+        assert!(!helper.tools.iter().any(|t| t == name), "{name}: {report}");
+    }
+    assert!(bytes["mob"] > 25_000, "{report}");
+    eprintln!(
+        "nesting helper {report}; agent {} bytes",
+        recorded[0].total_tool_bytes()
     );
     rig.quit().await;
 }

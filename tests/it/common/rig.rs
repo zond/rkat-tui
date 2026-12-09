@@ -418,6 +418,87 @@ impl Client {
         }
     }
 
+    /// [`Self::saw`] across a run of many steps: the bound is on each
+    /// step, not on the whole wait. Every model call of the agent (its
+    /// `TurnStarted`) starts [`TIMEOUT`] again, at most `steps` times; the
+    /// wait fails when a step takes longer than that, or when the wait
+    /// sees more steps than `steps`. (A scripted step costs a debug build
+    /// about 0.8 s locally and 2 s on the hosted runner on Meerkat 0.9.21,
+    /// `docs/evidence.md`, "A step's cost on Meerkat 0.9.21": a run of
+    /// twenty steps must not share one bound.)
+    #[track_caller]
+    pub fn saw_in_steps(
+        &mut self,
+        steps: usize,
+        pred: impl Fn(&Msg) -> bool,
+    ) -> impl Future<Output = Msg> {
+        let at = std::panic::Location::caller();
+        async move {
+            match self.seen.iter().find(|msg| pred(msg)) {
+                Some(msg) => msg.clone(),
+                None => self.wait_in_steps_at(at, steps, pred).await,
+            }
+        }
+    }
+
+    /// [`Self::turn_finished`] across a run of at most `steps` steps, each
+    /// bounded as [`Self::saw_in_steps`] bounds it.
+    #[track_caller]
+    pub fn turn_finished_in_steps(
+        &mut self,
+        steps: usize,
+    ) -> impl Future<Output = Result<TurnSummary, TurnFailure>> {
+        let at = std::panic::Location::caller();
+        async move {
+            match self
+                .wait_in_steps_at(at, steps, |msg| matches!(msg, Msg::TurnFinished(_)))
+                .await
+            {
+                Msg::TurnFinished(outcome) => outcome,
+                _ => unreachable!(),
+            }
+        }
+    }
+
+    /// The new message matching `pred`, each of at most `steps` steps of
+    /// the agent within [`TIMEOUT`] of the one before.
+    async fn wait_in_steps_at(
+        &mut self,
+        at: crate::common::At,
+        steps: usize,
+        pred: impl Fn(&Msg) -> bool,
+    ) -> Msg {
+        let mut taken = 0;
+        let mut deadline = tokio::time::Instant::now() + TIMEOUT;
+        loop {
+            let msg = match tokio::time::timeout_at(deadline, self.harness.ui_rx.recv()).await {
+                Ok(msg) => msg.expect("runner gone"),
+                Err(_) => {
+                    let tail = &self.seen[self.seen.len().saturating_sub(20)..];
+                    crate::common::timed_out(
+                        at,
+                        &format!(
+                            "; a step took longer, after {taken} steps; the last messages: {tail:#?}"
+                        ),
+                    )
+                }
+            };
+            self.seen.push(msg.clone());
+            if pred(&msg) {
+                return msg;
+            }
+            if matches!(&msg, Msg::Agent(env) if matches!(env.payload, AgentEvent::TurnStarted { .. }))
+            {
+                taken += 1;
+                assert!(
+                    taken <= steps,
+                    "the wait at {at} saw more than {steps} steps"
+                );
+                deadline = tokio::time::Instant::now() + TIMEOUT;
+            }
+        }
+    }
+
     #[track_caller]
     pub fn attached(&mut self) -> impl Future<Output = ()> {
         let at = std::panic::Location::caller();
@@ -871,6 +952,16 @@ impl Running {
     /// before the send (a probe's, so the wait adds no client), never an
     /// idle state that a run not yet started would also show.
     pub async fn prompt(&self, connection: &Connection, text: &str) {
+        self.prompt_in_steps(connection, text, 0).await;
+    }
+
+    /// [`Self::prompt`] whose run may take many steps: each model call it
+    /// starts and each tool call it completes starts [`TIMEOUT`] again, at
+    /// most `steps` times (0: one bound for the whole run, as
+    /// [`Self::prompt`]). A tool call costs a debug build about half a
+    /// second of the engine's on Meerkat 0.9.21 (`docs/evidence.md`, "A
+    /// step's cost on Meerkat 0.9.21").
+    pub async fn prompt_in_steps(&self, connection: &Connection, text: &str, steps: usize) {
         let member = serde_json::json!({"mob_id": "tui", "agent_identity": connection.agent()});
         let (probe, mut notes) = self.connect_with_notes().await;
         probe
@@ -882,20 +973,36 @@ impl Running {
         let mut params = member;
         params["content"] = serde_json::json!(text);
         connection.call("mob/member_send", params).await.unwrap();
-        within(async {
-            loop {
-                let note = notes.recv().await.expect("the probe's connection open");
-                if note.method == "mob/stream_event"
-                    && note.params["stream_id"] == stream
-                    && note.params["event"]
-                        .to_string()
-                        .contains("\"type\":\"run_completed\"")
-                {
-                    return;
-                }
+        let mut taken = 0;
+        let mut deadline = tokio::time::Instant::now() + TIMEOUT;
+        loop {
+            let Ok(note) = tokio::time::timeout_at(deadline, notes.recv()).await else {
+                panic!(
+                    "timed out after {TIMEOUT:?} waiting for the run of {text:?} to end, \
+                     after {taken} steps\nthe daemon's last log lines:\n{}",
+                    crate::common::log_tail(60)
+                );
+            };
+            let note = note.expect("the probe's connection open");
+            if note.method != "mob/stream_event" || note.params["stream_id"] != stream {
+                continue;
             }
-        })
-        .await;
+            let event = note.params["event"].to_string();
+            if event.contains("\"type\":\"run_completed\"") {
+                break;
+            }
+            if steps > 0
+                && (event.contains("\"type\":\"turn_started\"")
+                    || event.contains("\"type\":\"tool_execution_completed\""))
+            {
+                taken += 1;
+                assert!(
+                    taken <= steps,
+                    "the run of {text:?} took more than {steps} steps"
+                );
+                deadline = tokio::time::Instant::now() + TIMEOUT;
+            }
+        }
         let _ = probe
             .call("mob/stream_close", serde_json::json!({"stream_id": stream}))
             .await;

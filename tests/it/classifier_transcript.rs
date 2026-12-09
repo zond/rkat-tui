@@ -85,10 +85,12 @@ async fn a_request_before_a_long_run_of_calls_reaches_the_review_of_a_later_call
     let daemon =
         Running::start_with(&setup.command_line(&ws.root), setup.options(&ws.root, &llm)).await;
     let connection = daemon.connect_bound().await;
+    // Forty calls in one step: each call, not the run, is bounded.
     daemon
-        .prompt(
+        .prompt_in_steps(
             &connection,
             "USER-MR create two merge requests for this branch",
+            60,
         )
         .await;
     let seen = review_of(&classifier, "GLAB-ONE").expect("the glab call was reviewed");
