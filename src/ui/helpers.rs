@@ -179,17 +179,20 @@ impl App {
 
     /// Send the draft written to the helper `header`: it shows in the
     /// helper's view at once as the user's, pending until the daemon
-    /// answers ([`Self::helper_sent`]), and the view follows it. Nothing
-    /// for an empty draft.
+    /// answers ([`Self::helper_sent`]), and the view follows it. The
+    /// comments on selected text that wait go with it, ahead of the
+    /// draft, or alone from an empty one ([`super::comments`]). Nothing
+    /// for an empty draft with no comments.
     pub(super) fn send_to_helper(&mut self, header: BlockId, fx: &mut Vec<Effect>) {
         let text = self.helper_draft_mut(header).take();
-        if text.trim().is_empty() {
+        if text.trim().is_empty() && self.comments().is_empty() {
             return;
         }
         let path = self.transcript.helper_path(header);
         if path.is_empty() {
             return;
         }
+        let text = self.with_comments(text);
         let block = self.transcript.helper_message_sent(header, &text);
         let inputs = &mut self.helper_inputs;
         let id = inputs.next;
@@ -315,6 +318,7 @@ impl App {
             }
             Action::ToggleSidebar => self.toggle_sidebar(fx),
             Action::SidebarFocus => self.focus_sidebar(),
+            Action::Comment => self.comment_key(),
             Action::Newline
             | Action::CtrlD
             | Action::Stash

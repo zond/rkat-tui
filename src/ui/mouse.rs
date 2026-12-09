@@ -202,6 +202,8 @@ impl App {
         } else if let Some(Modal::McpLogin(dialog)) = &mut self.modal {
             // The login's code: into the dialog's field, never the input.
             dialog.type_text(text);
+        } else if let Some(Modal::Comment(dialog)) = &mut self.modal {
+            dialog.type_text(text);
         } else if let Some(Modal::List(picker)) = &mut self.modal
             && picker.editing()
         {
@@ -244,6 +246,7 @@ impl App {
             return false;
         }
         let had_selection = self.mouse.selection.take().is_some();
+        self.drop_held_comment();
         let Some(pos) = self.cell_at(row, column) else {
             self.mouse.press = None;
             self.mouse.last_down = None;
@@ -362,7 +365,16 @@ impl App {
         let lines = self.view_lines(start.line, end.line - start.line + 1);
         let rows = self.row_texts(start.line, &lines);
         let text = sel.extract_rows(start.line, &lines, &rows);
-        self.copy_text(&text);
+        // What was copied is what Alt+C comments on while the selection
+        // shows.
+        let held = self.copy_described(&text, None).map(|copy| {
+            copy.commentable = true;
+            copy.text.clone()
+        });
+        match held {
+            Some(text) => self.hold_for_comment(text),
+            None => self.drop_held_comment(),
+        }
     }
 
     /// What each of `lines` (the view's laid-out lines from `first` on)
@@ -452,12 +464,13 @@ impl App {
         self.copy_described(text, None);
     }
 
-    /// [`Self::copy_text`] with what the text is, for the copy notice.
-    fn copy_described(&mut self, text: &str, what: Option<String>) {
+    /// [`Self::copy_text`] with what the text is, for the copy notice;
+    /// the copy queued (`None`: nothing to copy).
+    fn copy_described(&mut self, text: &str, what: Option<String>) -> Option<&mut QueuedCopy> {
         if text.trim().is_empty() {
             self.transcript
                 .push_notice(NoticeLevel::Info, "nothing to copy");
-            return;
+            return None;
         }
         let (capped, truncated) = selection::cap_clipboard(text);
         self.last_copied = Some(capped.to_string());
@@ -465,7 +478,9 @@ impl App {
             text: capped.to_string(),
             truncated,
             what,
+            commentable: false,
         });
+        self.clipboard.as_mut()
     }
 
     /// `/copy code [N]`: copy the Nth last code block of the answers (1 =
@@ -525,6 +540,7 @@ impl App {
     pub(super) fn clear_selection(&mut self) {
         self.mouse.selection = None;
         self.mouse.press = None;
+        self.drop_held_comment();
     }
 
     /// Which of the lines of block `id` screen row `row` showed in the last

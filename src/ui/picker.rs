@@ -45,6 +45,9 @@ pub enum PickerKind {
     Trust,
     /// `/theme`: the highlighted theme is previewed.
     Theme,
+    /// `/comments` (Alt+C with no selection): the comments waiting for
+    /// the next message.
+    Comments,
 }
 
 impl PickerKind {
@@ -64,6 +67,7 @@ impl PickerKind {
             Self::Rehome => " Workspace state ",
             Self::Trust => " Trust project files ",
             Self::Theme => " Colour theme ",
+            Self::Comments => " Comments ",
         }
     }
 }
@@ -228,6 +232,11 @@ pub enum PickAct {
     /// Delete the state of realm `id` (as `rk --remove-state <id>
     /// --yes`), then the list again.
     RemoveState(String),
+    /// The comment review's Enter: edit comment `n` in its dialog.
+    EditComment(usize),
+    /// The comment review's `d` (or Delete), confirmed: remove comment
+    /// `n`, then the list again.
+    RemoveComment(usize),
 }
 
 impl PickAct {
@@ -246,6 +255,7 @@ impl PickAct {
                 | Self::NewAgent
                 | Self::Rehome(_)
                 | Self::RehomeDiscarding { .. }
+                | Self::EditComment(_)
         )
     }
 }
@@ -2238,6 +2248,8 @@ impl App {
             }
             PickAct::StopHelper(header) => self.stop_helper(header, fx),
             PickAct::ShowEndedHelpers(all) => self.helpers_all = all,
+            PickAct::EditComment(n) => self.edit_comment(n),
+            PickAct::RemoveComment(n) => self.remove_comment(n),
         }
     }
 }

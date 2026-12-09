@@ -1366,10 +1366,10 @@ fn the_slash_menu_renders_above_the_input_with_the_highlight() {
             "",
             "• Sure, let me look.",
             "",
-            "◐ find *.rs ▸",
             " /compact [now | status | prepare [--user] [at <N | Nk | N%>|default]…",
             " /context — context usage and what the context holds",
             " /copy [code] [N] — copy the latest answer or code block (or the Nth)",
+            " /comments — review the comments on selected text that go with your n…",
             " /cost — token usage and cost per model",
             " Tab completes · ↑/↓ choose · Esc closes the menu ────────────────────",
             "› /co",
@@ -1377,10 +1377,10 @@ fn the_slash_menu_renders_above_the_input_with_the_highlight() {
         ]
     );
     // The highlighted row (↓: the second) is reversed, the others are not.
-    assert!(buffer[(3, 6)].modifier.contains(Modifier::REVERSED));
-    assert!(buffer[(69, 6)].modifier.contains(Modifier::REVERSED));
-    assert!(!buffer[(3, 5)].modifier.contains(Modifier::REVERSED));
-    assert_eq!(buffer[(3, 7)].fg, Color::Cyan);
+    assert!(buffer[(3, 5)].modifier.contains(Modifier::REVERSED));
+    assert!(buffer[(69, 5)].modifier.contains(Modifier::REVERSED));
+    assert!(!buffer[(3, 4)].modifier.contains(Modifier::REVERSED));
+    assert_eq!(buffer[(3, 6)].fg, Color::Cyan);
     // Esc closes it: the transcript shows through again and the title
     // goes back to normal.
     app.update(Msg::Key(KeyEvent::from(KeyCode::Esc)));

@@ -216,15 +216,22 @@ pub fn draw_at(frame: &mut Frame<'_>, app: &mut App, now: Instant) {
         _ => Vec::new(),
     };
     let question_rows = u16::try_from(question.len()).unwrap_or(u16::MAX);
+    // The comments on selected text that wait for the next message: one
+    // dim line directly above the input (a helper's view's too: they go
+    // with whichever input sends next).
+    let comments = app.comments_line();
+    let comments_rows = u16::from(comments.is_some());
     let [
         transcript_area,
         question_area,
+        comments_area,
         input_area,
         checklist_area,
         panel_area,
     ] = Layout::vertical([
         Constraint::Min(1),
         Constraint::Length(question_rows),
+        Constraint::Length(comments_rows),
         Constraint::Length(input_rows + 1),
         Constraint::Length(checklist_rows),
         Constraint::Length(panel_rows),
@@ -237,6 +244,16 @@ pub fn draw_at(frame: &mut Frame<'_>, app: &mut App, now: Instant) {
     }
     if !question.is_empty() {
         frame.render_widget(Paragraph::new(question), question_area);
+    }
+    if let Some(text) = comments {
+        let text = truncate_to_width(&text, usize::from(comments_area.width));
+        frame.render_widget(
+            Paragraph::new(Line::styled(
+                text,
+                Style::default().add_modifier(Modifier::DIM),
+            )),
+            comments_area,
+        );
     }
     if let Some(header) = view {
         draw_view_input(frame, app, header, input_area);

@@ -706,6 +706,9 @@ pub enum Modal {
     /// `/mcp login`: the question for a project server, then the
     /// authorize URL and the paste field.
     McpLogin(McpLoginDialog),
+    /// Alt+C: a comment on the selected text, or one of them edited from
+    /// the review.
+    Comment(super::comments::CommentDialog),
 }
 
 #[cfg(test)]

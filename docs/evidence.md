@@ -6486,3 +6486,65 @@ a_long_helper_list_keeps_the_selection_in_view,
 the_panel_under_the_input_hides_while_the_pane_shows,
 the_status_tab_has_no_helpers,
 ctrl_up_down_bring_the_helper_tab_forward_without_the_focus}`.
+
+## Comments on selected text (owner, 2026-12-09)
+
+The owner asked for a way to comment on what the agent wrote: select
+text, write a comment, and have it go with the next message. All of it
+is the client's (`src/ui/comments.rs`); no daemon, protocol or engine
+change, and nothing stored.
+
+**Copy stays immediate.** A drag (or a double or triple click) in the
+transcript or a helper's full view still copies on release, the same
+margin-free text as before (`App::copy_selection`). The copy is marked
+`QueuedCopy::commentable`, so the runtime's notice ends with
+`· Alt+C to comment` (`/copy` is not marked), and the copied text is
+held for as long as the selection shows: any press, a new selection, a
+view change or a resize drops it. Alt+C is taken in `App::update`
+before the rule that any key clears the selection, so it reaches the
+held text; it is a keymap action (`Action::Comment`), which keeps
+`KEYS_HELP` and the keymap test in step. Alt+C was free.
+
+**One list.** Comments made in the transcript or in a helper's view
+join one list, shown as one dim line above whichever input is drawn,
+and go with the next input that sends: the main input to the agent
+(`App::submit_line`, a message only; Ctrl-X Ctrl-S's text too) or a
+helper's input to that helper (`App::send_to_helper`, from the view in
+place or the side pane's Helper tab). A `!` command, a slash command, a
+`#` note and a skill call do not take them. Enter on an empty input
+sends the comments alone only where it did nothing before (the main
+input's `submit`, a helper input's empty draft); a panel selection, the
+plan question and the other meanings of Enter win. A message queued
+behind a running turn has them composed into its text when it is
+typed, so they travel with it.
+
+**Composed client-side as Markdown quotes**, in one pure function
+(`comments::compose`): each comment is its quote, every line behind
+`> ` (a blank line `>`, so no line ends in a space), then a blank line
+and the comment (none for an empty comment); comments a blank line
+apart, then the typed text. It does not say where the text came from:
+the agent has the conversation and the quote is enough. The user's
+block in the transcript shows the message as sent.
+
+**The review** is a `ListPicker` (`PickerKind::Comments`): Enter edits
+a comment in the same dialog (the review comes back on it, Esc keeps
+the comment as it was), `d` or Delete then `y` removes one, as every
+removal in a list asks first. The dialog's field is one line
+(`push_line_text`), as the other dialogs' fields are.
+
+Tests: `ui::comments::tests::{compose_quotes_every_line_then_the_comment_then_the_typed_text,
+compose_with_an_empty_comment_gives_the_quote_alone,
+compose_joins_several_comments_and_needs_no_typed_text,
+the_dialog_s_field_types_and_answers}`,
+`ui::tests::comments::{a_drag_then_alt_c_opens_the_dialog_with_the_copied_text,
+a_long_quote_shows_its_first_lines_and_the_count_of_the_rest,
+enter_saves_the_comment_and_the_line_above_the_input_counts_them,
+the_next_message_carries_the_comments_and_clears_them,
+enter_on_an_empty_input_sends_the_comments_alone,
+a_shell_line_a_command_and_a_skill_call_leave_the_comments_attached,
+a_message_queued_behind_a_running_turn_carries_the_comments,
+the_review_edits_and_removes_comments,
+alt_c_with_a_selection_comments_even_when_comments_wait,
+slash_comments_with_none_says_so,
+the_helper_input_sends_the_comments_to_the_helper}`,
+`ui::tests::mouse::drag_selects_and_queues_clipboard_text`.

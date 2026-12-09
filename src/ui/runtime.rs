@@ -27,7 +27,9 @@ use tokio::sync::mpsc;
 use super::editor::{edit_draft, editor_from_env, run_editor};
 use super::render::draw;
 use super::selection::{Multiplexer, copy_notice, osc52};
-use super::{App, EditorClosed, EditorTarget, Effect, History, LocalEffect, Msg, QueuedCopy};
+use super::{
+    App, EditorClosed, EditorTarget, Effect, History, LocalEffect, Msg, NoticeLevel, QueuedCopy,
+};
 
 /// Render tick interval (~30 fps), while something animates
 /// ([`App::wants_tick`]).
@@ -426,6 +428,12 @@ pub async fn run_ui(
                 write_clipboard(&copy.text, via, terminal.backend_mut()).as_ref(),
             );
             copied_before = true;
+            // A drag's copy says that Alt+C comments on it.
+            let text = if copy.commentable && level == NoticeLevel::Info {
+                format!("{text}{}", super::comments::COPY_HINT)
+            } else {
+                text
+            };
             // A notice produces no effects.
             let _ = app.update(Msg::Notice { level, text });
         }

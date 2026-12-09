@@ -97,6 +97,9 @@ pub enum Action {
     ToggleSidebar,
     /// Alt+O: move the focus between the conversation and the side pane.
     SidebarFocus,
+    /// Alt+C: comment on the selection a drag copied, or review the
+    /// comments waiting for the next message ([`super::comments`]).
+    Comment,
     Edit(EditAction),
     /// Unbound key.
     None,
@@ -141,6 +144,7 @@ pub fn map_key(key: &KeyEvent, input_empty: bool) -> Action {
         KeyCode::Char('p') if alt => Action::ModelPicker,
         KeyCode::Char('s') if alt && !ctrl => Action::ToggleSidebar,
         KeyCode::Char('o') if alt && !ctrl => Action::SidebarFocus,
+        KeyCode::Char('c') if alt && !ctrl => Action::Comment,
         KeyCode::Char(_) if ctrl || alt => Action::None,
         KeyCode::Char(c) => Action::Edit(EditAction::Insert(c)),
         KeyCode::Esc => Action::Escape,
@@ -245,6 +249,21 @@ mod tests {
         assert_eq!(
             map_key(&k(KeyCode::Char('o'), KeyModifiers::ALT), false),
             Action::SidebarFocus
+        );
+        assert_eq!(
+            map_key(&k(KeyCode::Char('c'), KeyModifiers::ALT), true),
+            Action::Comment
+        );
+        // Ctrl-C stays Ctrl-C, with Alt too.
+        assert_eq!(
+            map_key(
+                &k(
+                    KeyCode::Char('c'),
+                    KeyModifiers::ALT | KeyModifiers::CONTROL
+                ),
+                false
+            ),
+            Action::CtrlC
         );
         // Ctrl-S stays the stash, Ctrl-O the detail toggle.
         assert_eq!(

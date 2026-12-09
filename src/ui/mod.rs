@@ -7,6 +7,7 @@
 mod btw;
 pub mod checklist;
 pub mod commands;
+pub mod comments;
 pub mod compaction;
 pub mod complete;
 pub mod connection;
@@ -318,6 +319,9 @@ pub struct QueuedCopy {
     /// What it is, when the copy notice should say (`/copy code`'s
     /// `bash code block, 3 lines`).
     pub what: Option<String>,
+    /// A drag's (or multi-click's) copy of a selection: the notice says
+    /// that Alt+C comments on it ([`comments`]).
+    pub commentable: bool,
 }
 
 /// What the user's external editor opens ([`LocalEffect::ExternalEditor`]).
@@ -1643,6 +1647,9 @@ pub struct App {
     skill_calls: skills::SkillCalls,
     /// The checklist panel ([`checklist::ChecklistPanel`]).
     checklist: checklist::ChecklistPanel,
+    /// Comments on selected text waiting for the next message
+    /// ([`comments::Comments`]).
+    comments: comments::Comments,
     /// The line at the bottom of the screen when something was expanded
     /// or folded ([`Self::keep_bottom`]): the next frame puts it back
     /// there ([`ScrollState::anchor_bottom`]).
@@ -1725,6 +1732,7 @@ impl App {
             shell: shell::ShellRuns::default(),
             skill_calls: skills::SkillCalls::default(),
             checklist: checklist::ChecklistPanel::default(),
+            comments: comments::Comments::default(),
             fold_anchor: None,
             theme: ThemeChoice::default(),
             dirty: true,
@@ -2030,6 +2038,19 @@ impl App {
         }
         match msg {
             Msg::Key(key) => {
+                // Alt+C comments on the selection a drag copied before
+                // any key takes the selection away; with none, it opens
+                // the review (or says how to comment).
+                if self.modal.is_none()
+                    && keymap::map_key(&key, true) == Action::Comment
+                    && self.mode.searching().is_none()
+                    && self.stop_confirmation().is_none()
+                {
+                    self.arming = None;
+                    self.comment_key();
+                    self.dirty = true;
+                    return fx;
+                }
                 if self.mouse.selection.is_some() {
                     self.clear_selection();
                     let ctrl_c = key.code == KeyCode::Char('c')

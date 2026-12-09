@@ -120,6 +120,7 @@ impl App {
             }
             Command::Copy(n) => self.copy_answer(n),
             Command::CopyCode(n) => self.copy_code(n),
+            Command::Comments => self.comments_command(),
             Command::Context => fx.push(Effect::ContextReport(self.context_header())),
             Command::Btw(question) => self.ask_btw(question, now, fx),
             Command::Status => fx.push(Effect::StatusReport),

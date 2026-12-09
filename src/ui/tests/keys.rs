@@ -397,7 +397,10 @@ fn the_at_menu_completes_paths_and_stays_open_for_directories() {
 fn esc_closes_the_slash_menu_until_the_word_changes() {
     let mut app = App::new(StatusInfo::default());
     type_str(&mut app, "/co");
-    assert_eq!(menu_rows(&app), ["/compact", "/context", "/copy", "/cost"]);
+    assert_eq!(
+        menu_rows(&app),
+        ["/compact", "/context", "/copy", "/comments", "/cost"]
+    );
     assert!(app.update(key(KeyCode::Esc)).is_empty());
     assert!(app.menu().is_none());
     assert_eq!(app.input.text(), "/co", "Esc only closes the menu");

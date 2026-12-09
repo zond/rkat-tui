@@ -140,6 +140,13 @@ pub fn draw_modal(
             )
         }
         Modal::Quit(dialog) => (" Quit ".to_string(), quit_lines(dialog, inner_w, t)),
+        Modal::Comment(dialog) => {
+            let title = match dialog.target {
+                crate::ui::comments::CommentTarget::New => " Comment ",
+                crate::ui::comments::CommentTarget::Edit(_) => " Edit comment ",
+            };
+            (title.to_string(), comment_lines(dialog, inner_w))
+        }
         Modal::McpLogin(dialog) => {
             let (mut lines, link) = mcp_login_lines(dialog, inner_w, t);
             if ignoring {
@@ -501,6 +508,48 @@ fn quit_lines(dialog: &QuitDialog, width: usize, t: &Theme) -> Vec<Line<'static>
         "Enter select · d/1 detach · t/2 terminate · Esc stay",
         dim,
     ));
+    lines
+}
+
+/// How many lines of the quoted text the comment dialog shows.
+const COMMENT_QUOTE_LINES: usize = 6;
+
+/// The comment dialog: the start of the selected text, dim (and how many
+/// lines are not shown), the comment's field wrapped, and the keys.
+fn comment_lines(dialog: &crate::ui::comments::CommentDialog, width: usize) -> Vec<Line<'static>> {
+    let dim = Style::default().add_modifier(Modifier::DIM);
+    let quote: Vec<&str> = dialog.quote.trim_end().lines().collect();
+    let mut lines: Vec<Line<'static>> = quote
+        .iter()
+        .take(COMMENT_QUOTE_LINES)
+        .map(|line| Line::styled(truncate_to_width(&sanitize(line), width), dim))
+        .collect();
+    let more = quote.len().saturating_sub(COMMENT_QUOTE_LINES);
+    if more > 0 {
+        lines.push(Line::styled(
+            format!("… {}", crate::text::count(more, "more line")),
+            dim,
+        ));
+    }
+    lines.push(Line::default());
+    // The whole comment, wrapped, the cursor at its end.
+    lines.extend(
+        wrap_text(&format!("Comment: {}▏", sanitize(&dialog.field)), width)
+            .into_iter()
+            .map(Line::from),
+    );
+    lines.push(Line::default());
+    let keys = match dialog.target {
+        crate::ui::comments::CommentTarget::New => {
+            "Enter attaches it to your next message (empty: the quote alone) · Esc drops it"
+        }
+        crate::ui::comments::CommentTarget::Edit(_) => "Enter saves · Esc keeps it as it was",
+    };
+    lines.extend(
+        wrap_text(keys, width)
+            .into_iter()
+            .map(|line| Line::styled(line, dim)),
+    );
     lines
 }
 

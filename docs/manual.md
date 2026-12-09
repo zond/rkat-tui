@@ -2783,6 +2783,7 @@ skill](#skills)); `/help` says so in one line.
 | `/context` | Context usage, compaction policy and what the context holds |
 | `/copy [N]` | Copy the latest (or N-th latest) answer to the clipboard |
 | `/copy code [N]` | Copy the last (or N-th last) code block of the answers, without its fences |
+| `/comments` | Review the [comments on selected text](#comments-on-selected-text) that wait for your next message |
 | `/usage`, `/cost`, `/stats` | Token usage and cost per model |
 | `/helpers [list [all] \| expand\|fold <label>\|all]`, `/tasks` | This conversation's helpers: open, fold or stop one ([Helpers](#helpers)) |
 
@@ -2815,7 +2816,7 @@ pending cancels only the question. One at a time; its tokens count in
 
 #### List dialogs
 
-The lists of `/permissions`, `/schedules`, `/agents`, `/wire`, `/mode`, `/memory`, `/settings`, `/rehome` and `/helpers` show their keys
+The lists of `/permissions`, `/schedules`, `/agents`, `/wire`, `/mode`, `/memory`, `/settings`, `/rehome`, `/helpers` and `/comments` show their keys
 in a footer (`?` lists them too). ↑/↓ or `k`/`j` move; Esc, `q` or Ctrl-C
 close. A list stays open after you act in it and refreshes in place; only
 acts that take you elsewhere close it (choosing a mode, opening a helper,
@@ -2870,6 +2871,7 @@ messages. `!!` or `\!` at the start sends the text as a prompt.
 | Ctrl+Up/Down | Select a helper in the panel (with the side pane showing, in its Helper tab's list, brought forward); Enter on an empty input opens its full view (in the side pane when it shows), where you [write to it](#writing-to-a-helper) (Enter sends) and Ctrl-C asks whether to stop it |
 | Alt+S | Show or hide the [side pane](#side-pane) |
 | Alt+O | Move the focus into the side pane and back |
+| Alt+C | Comment on the text a drag just selected and copied; with nothing selected, review the comments ([Comments on selected text](#comments-on-selected-text)) |
 | Ctrl-G, Ctrl-X Ctrl-E | Edit the input in `$VISUAL`, `$EDITOR` or `vi` |
 | Ctrl-A/E, Alt+B/F, Ctrl/Alt+Left/Right | Line start/end, word left/right |
 | Ctrl-K/U, Ctrl-W, Alt+D, Ctrl/Alt+Backspace | Kill to line end/start, word before/after |
@@ -2964,6 +2966,36 @@ VTE terminals do not. It works over ssh. Inside tmux, set `set -g
 set-clipboard on` (or `allow-passthrough on`, tmux 3.3+); tmux's default
 ignores it. rkat-tui cannot check either, so its notice says the copy was
 written, not that it arrived. A copy is cut at 100 KiB.
+
+#### Comments on selected text
+
+After a drag (or a double or triple click) copies a selection in the
+transcript or in a helper's full view, the copy notice ends with
+`· Alt+C to comment`. While the selection is still highlighted, Alt+C
+opens a small dialog: the selected text, dim (its first six lines and
+how many more there are), and a field for your comment. Enter attaches
+it (an empty comment attaches the quote alone); Esc drops it.
+
+Attached comments wait on a dim line above the input (`2 comments
+attached · Alt+C to review`) and go with the next message you send,
+ahead of what you typed. Each becomes the selected text as a Markdown
+quote (every line behind `> `, a blank one as `>`), a blank line and
+your comment; the
+comments are a blank line apart, and your text follows after another.
+Nothing says where the text came from. The transcript shows the message
+as it was sent. Enter on an empty input sends the comments alone, unless
+Enter means something else there already (a helper selected in the
+panel opens its view). A message queued behind a running turn takes them
+with it. A `!` command, a slash command and a skill call do not: the
+comments wait for the next real message. In a helper's full view they
+are the same list, and go with whichever input sends next: the main
+input to the agent, the helper's input to that helper.
+
+With nothing selected, Alt+C (or `/comments`) opens the list of
+comments: Enter edits one in the same dialog (Esc keeps it as it was),
+`d` or Delete then `y` removes one. Comments last for this session only:
+they are not saved with the unsent messages when you quit, and `rk
+--acp` has none.
 
 ### Task checklist
 

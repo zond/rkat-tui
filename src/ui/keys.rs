@@ -339,6 +339,7 @@ impl App {
             }
             Action::ToggleSidebar => self.toggle_sidebar(fx),
             Action::SidebarFocus => self.focus_sidebar(),
+            Action::Comment => self.comment_key(),
             Action::Newline => self.input.newline(),
             Action::CtrlC => self.ctrl_c(pressed == Pressed::CtrlCArmed, now, fx),
             Action::CtrlD if !self.input.is_empty() => self.input.delete(),
@@ -441,6 +442,8 @@ impl App {
             if !empty {
                 let text = self.input.take();
                 self.submitted.push(text.clone());
+                // Sent as a message: the comments waiting go with it.
+                let text = self.with_comments(text);
                 self.delivery.send_after(text);
             }
             self.turn.push_waiting();
@@ -617,6 +620,19 @@ impl App {
                     }
                 }
             }
+            Some(Modal::Comment(dialog)) => match dialog.key(key) {
+                ModalKey::Stay => {}
+                ModalKey::Close => {
+                    if let Some(Modal::Comment(dialog)) = self.modal.take() {
+                        self.comment_dropped(&dialog);
+                    }
+                }
+                ModalKey::Choose(text) => {
+                    if let Some(Modal::Comment(dialog)) = self.modal.take() {
+                        self.comment_saved(&dialog, text);
+                    }
+                }
+            },
             None => {}
         }
     }

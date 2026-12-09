@@ -482,6 +482,8 @@ fn drag_selects_and_queues_clipboard_text() {
             text: "hello world\n\n› second".into(),
             truncated: false,
             what: None,
+            // A drag's copy: its notice says Alt+C comments on it.
+            commentable: true,
         })
     );
     // The runtime reports how the copy went; the app only queues it.
@@ -632,6 +634,7 @@ fn copy_code_copies_the_nth_last_code_block() {
             text: "  indented line".into(),
             truncated: false,
             what: Some("code block, 1 line".into()),
+            commentable: false,
         })
     );
     submit(&mut app, "/copy code 2");
@@ -641,6 +644,7 @@ fn copy_code_copies_the_nth_last_code_block() {
             text: "cargo test".into(),
             truncated: false,
             what: Some("sh code block, 1 line".into()),
+            commentable: false,
         })
     );
     submit(&mut app, "/copy code 3");
@@ -650,6 +654,7 @@ fn copy_code_copies_the_nth_last_code_block() {
             text: "make\nmake install\n".into(),
             truncated: false,
             what: Some("bash code block, 2 lines".into()),
+            commentable: false,
         })
     );
     submit(&mut app, "/copy code 4");

@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+### Added
+
+- Comments on selected text. After a drag (or a double or triple
+  click) copied a selection in the transcript or a helper's view, the
+  copy notice offers Alt+C: it opens a small dialog with the selected
+  text and a field for your comment. Comments wait on a dim line above
+  the input and go with your next message (to the agent, or to the
+  helper whose input you send from), each as a `>` quote of the text and
+  your words, ahead of what you typed; Enter on an empty input sends
+  them alone. A `!` command, a slash command or a skill call leaves them
+  waiting. Alt+C with nothing selected, or `/comments`, reviews them:
+  Enter edits one, `d` then `y` removes it. They last for the session
+  only.
+
 ## [0.1.17] - 2026-12-07
 
 ### Changed

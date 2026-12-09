@@ -29,6 +29,12 @@ impl App {
 
     pub(super) fn submit(&mut self, now: Instant, fx: &mut Vec<Effect>) {
         if self.input.text().trim().is_empty() {
+            // Enter on an empty input with comments attached sends them
+            // alone ([`super::comments`]).
+            if !self.comments().is_empty() {
+                let message = self.with_comments(String::new());
+                self.send_prompt(message, now, fx);
+            }
             return;
         }
         let raw = self.input.take();
@@ -68,6 +74,9 @@ impl App {
                         .or_else(|| commands::unescape_bang(&raw))
                         .unwrap_or(raw),
                 };
+                // A message, and only a message, takes the comments on
+                // selected text that wait ([`super::comments`]).
+                let prompt = self.with_comments(prompt);
                 self.send_prompt(prompt, now, fx);
             }
         }

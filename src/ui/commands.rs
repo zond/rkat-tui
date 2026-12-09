@@ -332,6 +332,9 @@ pub enum Command {
     /// `/copy code [N]`: copy the Nth last code block of the answers (1,
     /// the default, is the last), without its fences.
     CopyCode(usize),
+    /// `/comments`: review the comments on selected text that wait for
+    /// the next message.
+    Comments,
     /// `/trust`: trust every project input
     /// (`.rkat/mcp.toml`, `.rkat/config.toml`, the workspace realm's
     /// `config.toml`) as it is now; their servers and hooks run from the
@@ -1037,6 +1040,18 @@ pub static COMMANDS: &[CommandSpec] = &[
         parse: parse_copy,
     },
     CommandSpec {
+        name: "comments",
+        aliases: &[],
+        usage: "",
+        summary: "review the comments on selected text that go with your next message",
+        editor: false,
+        help: &[(
+            "/comments",
+            "review the comments on selected text (Alt+C after a drag) that\nwait for your next message: Enter edits one, d then y removes it",
+        )],
+        parse: |rest| arg_free(rest, Command::Comments),
+    },
+    CommandSpec {
         name: "usage",
         aliases: &["cost", "stats"],
         usage: "",
@@ -1314,6 +1329,15 @@ Keys:
                                  focuses it, a click in the conversation returns). On its
                                  Helper tab's list ↑/↓ choose and Enter (or a click) opens the
                                  helper there; Esc in the view goes back to the list
+  Alt+C                          comment on the text a drag (or double/triple click) selected and
+                                 copied, while it is still highlighted: Enter attaches the comment
+                                 (empty: the quote alone), Esc drops it. Comments wait above the
+                                 input and go with your next message (to the agent, or to the helper
+                                 whose input you send from), each as a > quote and your words, ahead
+                                 of what you typed (Enter on an empty input sends them alone); a !
+                                 command, a / command or skill leaves them waiting. With nothing
+                                 selected Alt+C (or /comments) reviews them: Enter edits, d then y
+                                 removes
   Ctrl-R                         search history (Ctrl-R again: older · Enter accept · Esc cancel)
   Ctrl-X Ctrl-S                  send now: interrupt the turn and send your waiting messages,
                                  then the input, as the next run (sends normally when idle)
@@ -1389,7 +1413,7 @@ Help (/help, ?):
   Tab, Shift+Tab                 switch between the commands and the keys
   Up/Down, j/k, PgUp/PgDn        scroll (the mouse wheel too); Home/End: top, bottom
   Esc, q, Ctrl-C                 close (an approval request takes over and the help comes back)
-Lists (/schedules, /permissions, /helpers, /mode, /memory, /wire, /settings, /rehome):
+Lists (/schedules, /permissions, /helpers, /mode, /memory, /wire, /settings, /rehome, /comments):
   Up/Down, j/k                   move; rows wrap (the highlighted one in full); a list stays open
                                  after its acts, refreshed on the same row, until Esc, q or Ctrl-C
                                  (a mode chosen, a helper's full view, an agent switch close it)
@@ -1400,6 +1424,8 @@ Lists (/schedules, /permissions, /helpers, /mode, /memory, /wire, /settings, /re
   Enter (/wire)                  wire this agent to the other workspace's agent (both ways)
   d, then y (/wire)              on a wired row: remove the wire, on both sides when the
                                  other daemon runs
+  Enter (/comments)              edit the comment (Esc in its dialog keeps it as it was)
+  d, Delete, then y (/comments)  remove the comment
   Tab, Shift+Tab (/permissions)  switch between Blocked, In force and Hosts (inside a field Tab
                                  switches what the field does instead)
   Enter, o (Blocked)             approve the blocked call once (exact); a row that shows only part
@@ -1699,6 +1725,7 @@ mod tests {
             "schedules",
             "btw",
             "open",
+            "comments",
         ] {
             assert!(super::spec(name).is_some(), "/{name} has no spec");
         }
@@ -1706,7 +1733,7 @@ mod tests {
         // alias left behind.
         assert!(super::spec("approve").is_none());
         assert!(!help_text().contains("/approve"), "{}", help_text());
-        assert_eq!(seen.len(), 41);
+        assert_eq!(seen.len(), 42);
         // `/help`'s "Commands:" rows come from the specs, in their order.
         let commands = HelpView::Commands.text();
         let mut at = 0;
@@ -2448,6 +2475,7 @@ mod tests {
             Action::HelperPrev | Action::HelperNext => &["Ctrl+Up/Down"],
             Action::ToggleSidebar => &["Alt+S"],
             Action::SidebarFocus => &["Alt+O"],
+            Action::Comment => &["Alt+C"],
             Action::None => &[],
             Action::Edit(edit) => match edit {
                 // The typed characters that mean something in the input.
