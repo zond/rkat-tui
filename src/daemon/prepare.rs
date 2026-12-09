@@ -11,7 +11,8 @@
 //! with whatever else waits then), or the steer is held for the
 //! start of its next run (the call ended the run: an idle agent is never
 //! woken for it). The request gives leeway: find a good stopping point
-//! soon, finish the step in hand, then the instruction, then
+//! soon, finish the step in hand, then the instruction, then the agent's
+//! handover with the engine's `memory_handover` ([`HANDOVER_LINE`]), then
 //! `compact_ready`; the agent picks the moment. What bounds it: one
 //! reminder when the context passes the midpoint to the engine's own
 //! threshold (or a further 10% of the window when there is none) without
@@ -22,7 +23,17 @@
 //! what `/compact` uses), which the engine applies before the run's next
 //! model request. The engine's own threshold stays the backstop: an agent
 //! that ignores the instruction is compacted there as before. Helpers and
-//! forks have no such tool and get no instruction.
+//! forks have no such tool and get no instruction (nor `memory_handover`,
+//! [`crate::approval::policy::HELPER_WITHHELD`]).
+//!
+//! The engine has a notice of its own: at three quarters of its threshold,
+//! once per compaction cycle and only to a session whose tools hold
+//! `memory_handover`, it asks the agent to write its handover. It cannot be
+//! turned off for a session that has the tool, so an agent may get it
+//! before this request (native mode: 60% of the window against 70%); the
+//! request then asks for the handover to be brought up to date, which is
+//! what the engine's notice asked too. With no instruction set there is
+//! no request, and the engine's notice is the only one.
 //!
 //! Nothing is added to the conversation after a compaction. What an agent
 //! needs to know then is standing knowledge, in its instructions (the
@@ -55,6 +66,14 @@ use crate::config::settings::{
 };
 use crate::text::tokens as fmt_ctx_tokens;
 
+/// The sentence of the request between the user's instruction and
+/// [`READY_SUFFIX`]: the agent's own handover (the engine's
+/// `memory_handover`), which every compaction carries exactly. "Bring up
+/// to date" because the engine may have asked for it already, at three
+/// quarters of its own threshold (`docs/manual.md`, "Preparing for a
+/// compaction").
+pub const HANDOVER_LINE: &str = "Record your handover with `memory_handover`, or bring it up to date: your obligations to the user, the decisions made, your next actions, and the ids you will need again (helper names, task ids, file paths).";
+
 /// The steer's last sentence: the one signal the agent gives.
 pub const READY_SUFFIX: &str = "Then call `compact_ready`, which compacts the context. After it, carry on with the task as if nothing had happened: do not stop, sum up or wait for the user.";
 
@@ -63,7 +82,9 @@ pub const READY_SUFFIX: &str = "Then call `compact_ready`, which compacts the co
 pub const CONTEXT_OPENING: &str = "Your context is at ";
 /// How the reminder with a backstop opens.
 pub const BACKSTOP_OPENING: &str = "Compaction happens automatically at ";
-/// How a reminder ends.
+/// What a reminder asks between the instruction and [`REMINDER_CLOSING`].
+pub const REMINDER_HANDOVER: &str = ", record your handover with `memory_handover`";
+/// How a reminder ends (a stored one of every release ends so).
 pub const REMINDER_CLOSING: &str = ", then `compact_ready`.";
 /// What a client's transcript shows for a run the request or a reminder
 /// starts.
@@ -412,10 +433,10 @@ impl Prepare {
     }
 
     /// The request: the context, leeway to finish the step in hand, the
-    /// instruction and the one signal.
+    /// instruction, the handover and the one signal.
     fn request_text(&self, instruction: &str, tokens: u64) -> String {
         format!(
-            "{CONTEXT_OPENING}{} of {} tokens and needs compacting soon. At the next good point in your work (finish the step you are in; do not start a large new piece of work first): {instruction}. {READY_SUFFIX}",
+            "{CONTEXT_OPENING}{} of {} tokens and needs compacting soon. At the next good point in your work (finish the step you are in; do not start a large new piece of work first): {instruction}. {HANDOVER_LINE} {READY_SUFFIX}",
             fmt_ctx_tokens(tokens),
             fmt_ctx_tokens(self.window_or_fallback())
         )
@@ -425,11 +446,11 @@ impl Prepare {
     fn reminder_text(&self, instruction: &str, tokens: u64) -> String {
         match self.backstop() {
             Some(backstop) => format!(
-                "{BACKSTOP_OPENING}{} tokens whether or not you have prepared: do it now: {instruction}{REMINDER_CLOSING}",
+                "{BACKSTOP_OPENING}{} tokens whether or not you have prepared: do it now: {instruction}{REMINDER_HANDOVER}{REMINDER_CLOSING}",
                 fmt_ctx_tokens(backstop)
             ),
             None => format!(
-                "{CONTEXT_OPENING}{} tokens and still growing: do it now: {instruction}{REMINDER_CLOSING}",
+                "{CONTEXT_OPENING}{} tokens and still growing: do it now: {instruction}{REMINDER_HANDOVER}{REMINDER_CLOSING}",
                 fmt_ctx_tokens(tokens)
             ),
         }
@@ -714,9 +735,20 @@ mod tests {
         assert_eq!(tokens, 310_000);
         assert_eq!(
             text,
-            "Your context is at 310k of 1M tokens and needs compacting soon. At the next good point in your work (finish the step you are in; do not start a large new piece of work first): update PLAN.md. Then call `compact_ready`, which compacts the context. After it, carry on with the task as if nothing had happened: do not stop, sum up or wait for the user."
+            "Your context is at 310k of 1M tokens and needs compacting soon. At the next good point in your work (finish the step you are in; do not start a large new piece of work first): update PLAN.md. Record your handover with `memory_handover`, or bring it up to date: your obligations to the user, the decisions made, your next actions, and the ids you will need again (helper names, task ids, file paths). Then call `compact_ready`, which compacts the context. After it, carry on with the task as if nothing had happened: do not stop, sum up or wait for the user."
         );
         assert!(text.ends_with(READY_SUFFIX), "{text}");
+        assert!(
+            text.contains(&format!("{HANDOVER_LINE} {READY_SUFFIX}")),
+            "the handover before the signal: {text}"
+        );
+        assert_eq!(
+            HANDOVER_LINE
+                .matches(meerkat_core::COMPACTION_HANDOVER_TOOL_NAME)
+                .count(),
+            1,
+            "it names the engine's tool"
+        );
         assert_eq!(
             crate::ui::transcript::composed_input(&text),
             Some(PREPARE_LABEL),
@@ -761,7 +793,7 @@ mod tests {
         };
         assert_eq!(
             text,
-            "Compaction happens automatically at 800k tokens whether or not you have prepared: do it now: update PLAN.md, then `compact_ready`."
+            "Compaction happens automatically at 800k tokens whether or not you have prepared: do it now: update PLAN.md, record your handover with `memory_handover`, then `compact_ready`."
         );
         assert_eq!(
             crate::ui::transcript::composed_input(&text),
@@ -804,7 +836,7 @@ mod tests {
         } = w.run_started("main-a").unwrap();
         assert!(reminder && tokens == 410_000, "{text}");
         assert!(
-            text.contains("still growing: do it now: update PLAN.md"),
+            text.contains("still growing: do it now: update PLAN.md, record your handover with `memory_handover`, then `compact_ready`."),
             "{text}"
         );
         assert_eq!(

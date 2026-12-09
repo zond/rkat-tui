@@ -49,7 +49,6 @@ pub fn tool_access_policy() -> meerkat_core::ops::ToolAccessPolicy {
             .into_iter()
             .chain(crate::approval::policy::SHELL_JOB_TOOLS)
             .chain(crate::approval::policy::NOT_OFFERED)
-            .chain(crate::approval::policy::NOT_OFFERED_YET)
             .collect::<meerkat_core::ToolNameSet>(),
     )
 }

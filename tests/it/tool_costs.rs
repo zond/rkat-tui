@@ -21,7 +21,8 @@ use rkat_tui::ui::Effect;
 
 /// A fresh conversation's request carries the direct tools and the search
 /// tool, about 56 KB (122 KB without rkat-tui's own deferral; `skill_read`
-/// adds 373 bytes, `compact_ready` 197): no schedule tool and none of the
+/// adds 373 bytes, `compact_ready` 197, `memory_handover` 1,805; 37 KB
+/// measured on Meerkat 0.9.21): no schedule tool and none of the
 /// agent mob tools (neither `delegate` nor `fork_off` is offered); what is
 /// hidden (the eight schedule tools, 20 mob tools, about 86 KB) `/context`
 /// reports as hidden. Its session's catalog is inexact, so the engine
@@ -215,19 +216,36 @@ async fn an_agent_s_request_carries_every_tool_definition() {
             );
         }
     }
-    // Meerkat 0.9.20's `no_action`: the agent has it (the gate refuses it
-    // in a run the user's words reached), a helper does not; neither has
-    // `memory_handover` (withheld for now) nor the comms tools not offered.
-    assert!(main.tools.iter().any(|t| t == "no_action"), "{report}");
-    assert!(
-        !helper.tools.iter().any(|t| t == "no_action"),
-        "{helper_bytes:?}"
-    );
+    // Meerkat 0.9.20's `no_action` and `memory_handover`: the agent has
+    // both, direct (the gate refuses `no_action` in a run the user's words
+    // reached; the prepare step and the engine's own notice name
+    // `memory_handover`), a helper neither; neither has the tools not
+    // offered.
+    for name in rkat_tui::approval::policy::HELPER_WITHHELD {
+        assert!(main.tools.iter().any(|t| t == name), "{name}: {report}");
+        assert!(
+            !helper.tools.iter().any(|t| t == name),
+            "{name}: {helper_bytes:?}"
+        );
+    }
+    assert!(!deferral.deferrable.contains("memory_handover"));
+    let mut memory = main.tools_of("memory");
+    memory.sort();
+    assert_eq!(memory, ["memory_handover", "memory_search"], "{report}");
+    let handover = main
+        .defs
+        .iter()
+        .find(|def| def.name.as_str() == "memory_handover")
+        .map(|def| common::tool_def_bytes(def))
+        .unwrap();
+    // 1,805 bytes on 0.9.21 (its description says what to write and that
+    // it is carried exactly), on every request; the agent's request is
+    // 37,279 bytes with it, well inside the bound below.
+    eprintln!("memory_handover {handover} bytes");
+    assert!(handover < 2_000, "{handover}: {report}");
+    assert!(bytes["memory"] < 3_000, "{report}");
     for (who, request) in [("agent", main), ("helper", helper)] {
-        for withheld in rkat_tui::approval::policy::NOT_OFFERED
-            .into_iter()
-            .chain(rkat_tui::approval::policy::NOT_OFFERED_YET)
-        {
+        for withheld in rkat_tui::approval::policy::NOT_OFFERED {
             assert!(
                 !request.tools.iter().any(|t| t == withheld),
                 "{who} is offered {withheld}: {report}"

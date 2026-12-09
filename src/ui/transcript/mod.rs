@@ -2578,13 +2578,30 @@ pub fn compaction_summary_text(text: &str) -> &str {
         .trim()
 }
 
+/// The summary a compaction's summary row holds, without the engine's
+/// lead-in: its text blocks only. A row that carries the agent's handover
+/// (`memory_handover`) holds it as a structured block beside them, which
+/// the model reads as JSON and the user's folded line leaves out.
+#[must_use]
+pub fn summary_row_text(user: &meerkat_core::UserMessage) -> String {
+    let texts: Vec<&str> = user
+        .content
+        .iter()
+        .filter_map(|block| match block {
+            meerkat_core::types::ContentBlock::Text { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    compaction_summary_text(&texts.join("\n")).to_string()
+}
+
 /// The text of the latest compaction summary in a conversation's
 /// committed `messages`, without its lead-in (`None`: none there).
 #[must_use]
 pub fn latest_compaction_summary(messages: &[meerkat_core::Message]) -> Option<String> {
     messages.iter().rev().find_map(|message| match message {
         meerkat_core::Message::User(user) if user.transcript_role.is_compaction_summary() => {
-            Some(compaction_summary_text(&user.text_content()).to_string())
+            Some(summary_row_text(user))
         }
         _ => None,
     })

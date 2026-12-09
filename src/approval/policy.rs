@@ -212,8 +212,9 @@ pub const READ_ONLY_BUILTINS: &[&str] = &[
     // ([`HELPER_WITHHELD`]).
     meerkat_core::NO_ACTION_TOOL_NAME,
     // The agent's own structured handover across a compaction (Meerkat
-    // 0.9.20): it writes only to the session's own record. Withheld for
-    // now ([`NOT_OFFERED_YET`]).
+    // 0.9.20): it writes only to the session's own record. Offered to the
+    // agents, whose prepare step names it (`crate::daemon::prepare`);
+    // helpers are not offered it ([`HELPER_WITHHELD`]).
     meerkat_core::COMPACTION_HANDOVER_TOOL_NAME,
     // The member-scoped mob query a daemon member is offered (a member's
     // state; its own mob's roster is `contacts`').
@@ -323,18 +324,23 @@ pub const NOT_OFFERED: [&str; 11] = [
     "send_status",
 ];
 
-/// Engine tools withheld from every member for now, though classified
-/// ([`READ_ONLY_BUILTINS`]): `memory_handover` (Meerkat 0.9.20), until the
-/// smart compaction's prepare step (`crate::daemon::prepare`) folds it in.
-/// Withheld, the engine's notice of a near compaction is not given either:
-/// it names the tool only where the session's surface holds it.
-pub const NOT_OFFERED_YET: [&str; 1] = [meerkat_core::COMPACTION_HANDOVER_TOOL_NAME];
-
-/// Engine tools offered to the agents and withheld from every helper:
-/// `no_action`, which ends a turn with no answer. A helper's run answers
-/// its caller (the engine counts its task as the host's work, which
-/// `no_action` may end), so a helper answers in prose.
-pub const HELPER_WITHHELD: [&str; 1] = [meerkat_core::NO_ACTION_TOOL_NAME];
+/// Engine tools offered to the agents and withheld from every helper
+/// (fresh, forked, a council's participant, a member of a mob an agent
+/// created):
+///
+/// - `no_action`, which ends a turn with no answer. A helper's run answers
+///   its caller (the engine counts its task as the host's work, which
+///   `no_action` may end), so a helper answers in prose.
+/// - `memory_handover`, the agent's own notes carried across a compaction.
+///   The smart compaction's prepare step (`crate::daemon::prepare`), which
+///   names it, is the agents' only; a helper's work is its task and its
+///   answer. Withheld, the engine's notice of a near compaction is not
+///   given to a helper either: it names the tool only where the session's
+///   surface holds it (`tell_compaction_is_near`).
+pub const HELPER_WITHHELD: [&str; 2] = [
+    meerkat_core::NO_ACTION_TOOL_NAME,
+    meerkat_core::COMPACTION_HANDOVER_TOOL_NAME,
+];
 
 /// What a tool call does, as far as the policy is concerned.
 ///

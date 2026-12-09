@@ -218,6 +218,203 @@ async fn a_crossing_steers_the_instruction_and_compact_ready_compacts() {
     again.quit().await;
 }
 
+/// Short turns after the handover's run, before the compaction that folds
+/// it.
+const LATER_TURNS: usize = 5;
+
+/// The arguments of the handover the tests record.
+fn handover_args() -> serde_json::Value {
+    json!({
+        "obligations": ["OBLIG-1: tell the user the parser fix is in"],
+        "decisions": ["DECIDED-1: keep the old wire format"],
+        "next_actions": ["NEXT-1: run the parser tests"],
+        "ids": [{"label": "helper", "id": "ID-reviewer-7"}],
+    })
+}
+
+/// The handover the tests record, as the engine reads one.
+fn assert_is_the_handover(handover: &meerkat_core::CompactionHandover) {
+    assert_eq!(
+        handover.obligations,
+        ["OBLIG-1: tell the user the parser fix is in"]
+    );
+    assert_eq!(handover.decisions, ["DECIDED-1: keep the old wire format"]);
+    assert_eq!(handover.next_actions, ["NEXT-1: run the parser tests"]);
+    assert_eq!(
+        serde_json::to_value(&handover.ids).unwrap(),
+        json!([{"label": "helper", "id": "ID-reviewer-7"}])
+    );
+}
+
+/// The engine's `memory_handover` folded into the prepare step: the agent
+/// has it as a direct tool (a helper does not, `a_helpers_context_does_not_fire_it`),
+/// the request names it before `compact_ready`, and a call of it is
+/// admitted by the gate as a read-only builtin with no question (in the
+/// default mode; the engine answers with its receipt). The compaction
+/// `compact_ready` asks for folds only what came before the open run, so
+/// the next request still holds the call and its receipt as they were;
+/// a later compaction folds them (`/compact`, once the run is older than
+/// the recent turns a compaction keeps), and the request after it
+/// carries the handover on the summary row, exactly as recorded, where the
+/// model reads it beside the summary's text (the provider is sent a
+/// structured block as its JSON text). The user's folded line shows the
+/// summary's text alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_handover_recorded_before_compact_ready_reaches_the_next_contexts() {
+    use meerkat_core::Message;
+    use rkat_tui::daemon::prepare::HANDOVER_LINE;
+    let ws = Workspace::new();
+    let gate = Arc::new(Notify::new());
+    let mut script = history();
+    script.push(glob("g1", 60_000));
+    script.push(gated(&gate, glob("g2", 61_000)));
+    script.push(Step::ToolUsage {
+        id: "h1",
+        name: "memory_handover",
+        args: handover_args(),
+        input: 61_000,
+    });
+    script.push(Step::ToolUsage {
+        id: "c1",
+        name: "compact_ready",
+        args: json!({}),
+        input: 61_000,
+    });
+    script.push(Step::Text("SUMMARY of the earlier turns"));
+    script.push(Step::Text("continued"));
+    // Turns enough that the run of the call is older than the recent turns
+    // a compaction keeps (the engine's `recent_turn_budget`, 4).
+    script.extend(vec![Step::Text("ok"); LATER_TURNS]);
+    // `/compact`: the summary, then the quiet run's reply.
+    script.push(Step::Text("SECOND SUMMARY"));
+    script.push(Step::Text("compacted"));
+    script.push(Step::Text("after"));
+    let llm = ScriptedLlmClient::new(script);
+    let mut rig = rig(&llm, &ws, "warn", 50_000).await;
+    turns(&mut rig, 5).await;
+    let first = &llm.recorded()[0];
+    assert!(
+        first.tools.iter().any(|tool| tool == "memory_handover"),
+        "a direct tool: {:?}",
+        first.tools
+    );
+
+    rig.send(Effect::StartTurn("work".into()));
+    once_asked(&mut rig, &gate).await;
+    assert_eq!(rig.turn_finished().await.unwrap().text, "continued");
+    let recorded = llm.recorded();
+    let steer = recorded[6..=7]
+        .iter()
+        .find(|r| steered(r))
+        .expect("the request");
+    assert!(
+        steer
+            .user()
+            .contains(&format!("{INSTRUCTION}. {HANDOVER_LINE} {READY_SUFFIX}")),
+        "{}",
+        steer.user()
+    );
+    // Admitted with no question, and recorded: the engine's receipt.
+    assert!(
+        !rig.seen.iter().any(|msg| matches!(msg, Msg::Escalation(..))
+            || matches!(msg, Msg::Approval(notice)
+                if notice.tool == "memory_handover" && (!notice.allowed || notice.tier == "classifier"))),
+        "nothing was asked or reviewed"
+    );
+    let receipt = common::tool_result(&recorded[8].messages, "h1");
+    assert!(!receipt.is_error, "{receipt:?}");
+    assert!(receipt.text_content().contains("OBLIG-1"), "{receipt:?}");
+    assert_eq!(started(&rig), 1);
+    // The run's own rows are kept: the call and its receipt are in the
+    // request after the summary, the handover not yet on the summary row.
+    let after = recorded.last().unwrap();
+    assert!(after.user().contains("SUMMARY of the earlier turns"));
+    assert!(
+        common::tool_text(&after.messages, "h1").contains("OBLIG-1"),
+        "{:?}",
+        after.messages
+    );
+
+    // A compaction that folds the call (it keeps the recent turns as they
+    // are, so a few come first): the handover goes on the summary row.
+    turns(&mut rig, LATER_TURNS).await;
+    rig.daemon.idle(&rig.daemon.agent).await;
+    rig.send(Effect::CompactNow);
+    rig.wait_for(|msg| matches!(msg, Msg::CompactionRun(false)))
+        .await;
+    assert_eq!(started(&rig), 2);
+    rig.send(Effect::StartTurn("next".into()));
+    assert_eq!(rig.turn_finished().await.unwrap().text, "after");
+    let next = llm.recorded().last().unwrap().clone();
+    let summary = next
+        .messages
+        .iter()
+        .find_map(|m| match m {
+            Message::User(user) if user.transcript_role.is_compaction_summary() => Some(user),
+            _ => None,
+        })
+        .expect("the summary row");
+    assert!(summary.text_content().contains("SECOND SUMMARY"));
+    let carried = meerkat_core::CompactionHandover::of_summary_row(&Message::User(summary.clone()))
+        .expect("the summary row carries the handover");
+    assert_is_the_handover(&carried);
+    // What the model reads of the row: the summary, then the handover.
+    for part in [
+        "SECOND SUMMARY",
+        "OBLIG-1",
+        "DECIDED-1",
+        "NEXT-1",
+        "ID-reviewer-7",
+    ] {
+        assert!(summary.text_content().contains(part), "{part}");
+    }
+    assert!(
+        !format!("{:?}", next.messages).contains("\"h1\""),
+        "the call itself was folded"
+    );
+    // The user's folded line: the summary's text alone.
+    assert_eq!(
+        rkat_tui::ui::transcript::latest_compaction_summary(&rig.messages().await).as_deref(),
+        Some("SECOND SUMMARY")
+    );
+    rig.quit().await;
+}
+
+/// With no prepare instruction there is no request of ours, and the
+/// engine's own notice stands alone: at three quarters of its threshold
+/// (auto at 5% of 1M: 50k, so 37.5k), once per compaction cycle, naming
+/// `memory_handover` (the agents have it). It comes into the request after
+/// the reading that crossed it, and not again in the same cycle.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn without_an_instruction_the_engine_s_notice_stands_alone() {
+    const NOTICE: &str = "Your context is close to being compacted";
+    let ws = Workspace::new();
+    let mut script = history();
+    script.push(Step::TextUsage("near", 40_000));
+    script.push(Step::TextUsage("told", 41_000));
+    script.push(Step::TextUsage("still", 42_000));
+    let llm = ScriptedLlmClient::new(script);
+    let setup = Setup::args(&[
+        "--set",
+        "auto.compact=auto",
+        "--set",
+        "auto.compact_auto_percent=5",
+        "--set",
+        "auto.compact_warn_percent=5",
+    ]);
+    let mut rig = Attached::start_with(&ws.root, &llm, setup).await;
+    turns(&mut rig, 8).await;
+    let recorded = llm.recorded();
+    let notices = |r: &Recorded| format!("{:?}", r.messages).matches(NOTICE).count();
+    assert_eq!(notices(&recorded[5]), 0, "below the line");
+    assert_eq!(notices(&recorded[6]), 1, "{:?}", recorded[6].messages);
+    assert!(format!("{:?}", recorded[6].messages).contains("`memory_handover`"));
+    assert_eq!(notices(&recorded[7]), 1, "once per cycle");
+    assert_eq!(asked(&rig), 0, "nothing of ours");
+    assert_eq!(started(&rig), 0);
+    rig.quit().await;
+}
+
 /// An agent that ignores the request is reminded once, past the midpoint
 /// to the engine's own threshold (30k and 50k: 40k), with the automatic
 /// compaction named; until then `/compact status` shows the request
@@ -247,7 +444,7 @@ async fn an_ignored_request_is_reminded_once_then_compacted_automatically() {
     assert_eq!(rig.turn_finished().await.unwrap().text, "ignored it");
     let recorded = llm.recorded();
     assert!(recorded[6..=7].iter().any(steered));
-    let reminder = "Compaction happens automatically at 50k tokens whether or not you have prepared: do it now: update PLAN.md with where you are, then `compact_ready`.";
+    let reminder = "Compaction happens automatically at 50k tokens whether or not you have prepared: do it now: update PLAN.md with where you are, record your handover with `memory_handover`, then `compact_ready`.";
     assert!(
         recorded[8].user().contains(reminder),
         "{}",

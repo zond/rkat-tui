@@ -98,7 +98,8 @@ pub const COMPACTION_HEADING: &str = "# After a compaction";
 /// The section every agent's and helper's instructions carry about a
 /// compaction of its context: what it means, that it is no reason to stop,
 /// where the earlier details are (with semantic memory on: `memory`, the
-/// only case in which `memory_search` exists) and that the helpers it
+/// only case in which `memory_search` exists), for an agent that its
+/// `memory_handover` is carried across exactly, and that the helpers it
 /// holds are listed by `contacts`. Standing knowledge, so nothing is
 /// appended to the conversation after a compaction: an appended note is a
 /// System row, which every compaction keeps, so one per compaction
@@ -109,8 +110,10 @@ pub fn compaction_persona(memory: bool, helper: bool) -> String {
         "carry on with your task where you left off: do not stop to report the compaction; \
          your final message is still your result."
     } else {
-        "carry on with the task where you left off (the summary, your plan or your notes say \
-         where): do not stop to report the compaction or wait for the user."
+        "carry on with the task where you left off (your handover, the summary, your plan or \
+         your notes say where): do not stop to report the compaction or wait for the user. What \
+         you recorded with `memory_handover` comes through every compaction exactly as you \
+         wrote it: rely on it, and keep it current."
     };
     let search = if memory {
         " Details from before it are not lost: `memory_search` finds them. Search with phrases \
@@ -537,7 +540,7 @@ mod tests {
         let agent = compaction_persona(true, false);
         assert_eq!(
             agent,
-            "# After a compaction\n\nWhen your context has been compacted (you see a summary of the earlier conversation in its place), carry on with the task where you left off (the summary, your plan or your notes say where): do not stop to report the compaction or wait for the user. Details from before it are not lost: `memory_search` finds them. Search with phrases from earlier messages (tool output is not indexed); a score near 0.5 is no match (it is the floor, not a weak hit); what a compaction summarised becomes searchable once the turn ends. Call `contacts` and retire with `retire_helper` the helpers you no longer need.\n"
+            "# After a compaction\n\nWhen your context has been compacted (you see a summary of the earlier conversation in its place), carry on with the task where you left off (your handover, the summary, your plan or your notes say where): do not stop to report the compaction or wait for the user. What you recorded with `memory_handover` comes through every compaction exactly as you wrote it: rely on it, and keep it current. Details from before it are not lost: `memory_search` finds them. Search with phrases from earlier messages (tool output is not indexed); a score near 0.5 is no match (it is the floor, not a weak hit); what a compaction summarised becomes searchable once the turn ends. Call `contacts` and retire with `retire_helper` the helpers you no longer need.\n"
         );
         let plain = compaction_persona(false, false);
         assert!(!plain.contains("memory_search"), "{plain}");
@@ -547,6 +550,9 @@ mod tests {
         assert!(!helper.contains("memory_search") && !helper.contains("wait for the user"));
         assert!(helper.contains("your final message is still your result"));
         assert!(helper.contains("If you started helpers, call `contacts`"));
+        // The handover is the agents' (helpers are not offered the tool).
+        assert!(!helper.contains("memory_handover"), "{helper}");
+        assert!(plain.contains("`memory_handover` comes through every compaction"));
         assert!(compaction_persona(true, true).contains("`memory_search` finds them"));
         // Said once: the helper paragraph of the agents' section does not
         // say it.

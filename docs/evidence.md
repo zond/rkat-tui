@@ -42,7 +42,7 @@ the `##` section named after it):
   queued messages and commands to match Claude Code" (`/compact`); "P3b and
   the 0.9.11 adoption"; "A compaction the runtime refused to save, said
   plainly"; "A compaction refused for want of a placement, repaired by
-  the daemon".
+  the daemon"; "`memory_handover` in the prepare step".
 - **Models and endpoints:** "Phase 4 (models, endpoints, cost)"; "Runtime,
   endpoints and structure: first review fixes"; "Anthropic thinking per
   model"; "`/model` in attach mode switches in place (`rkat/set_model`)";
@@ -6577,10 +6577,9 @@ releases' sources and changelog (0.9.20 and 0.9.21):
   else started; withheld from helpers (`policy::HELPER_WITHHELD`; a
   helper's task waits for its answer). `acknowledge_arrival` and
   `send_status`: `NOT_OFFERED`; the comms section that teaches them is
-  cut whole by `comms_text`. `memory_handover`: classified read-only and
-  withheld (`NOT_OFFERED_YET`); withheld, the engine gives no
-  "compaction is near" notice either (`tell_compaction_is_near` checks the
-  visible surface). `mob_member_inbox`, `mob_member_input_cause`,
+  cut whole by `comms_text`. `memory_handover`: classified read-only,
+  withheld at first, then offered to the agents ("`memory_handover` in
+  the prepare step" below). `mob_member_inbox`, `mob_member_input_cause`,
   `mob_member_load`: reads with `mob_check_member`'s admission, read-only,
   hidden behind `tool_search` with the other mob tools (20 now).
 - **The shell's `stdin`.** `ShellArgs` and `ActionKind::Shell` carry it;
@@ -6639,3 +6638,67 @@ releases' sources and changelog (0.9.20 and 0.9.21):
   So going back is possible only while none of those was written.
 
 None of the asks CLAUDE.md lists as open shipped, but #2651 (above).
+
+## `memory_handover` in the prepare step (coordinator, 2026-12-09)
+
+What the engine does (0.9.21 sources). The factory mounts
+`memory_handover` with the compactor on every build
+(`meerkat` `factory.rs`, step 12c; `meerkat-session` `handover.rs`,
+provenance `Memory`). A call answers with a receipt, a structured block
+`{"recorded": {…}}`. A compaction carries the handover on its summary row
+as a structured block `{"handover": {…}}`, read from the receipts of the
+calls among the rows it discards, over the handover on the newest
+summary row it folds (`meerkat-core` `agent/compact.rs`
+`carried_handover`, `carry_handover`). Rows it keeps carry nothing: a
+compaction keeps the open run's request and newest round, folds only the
+rows before the open run when there are any (`compaction_scope`), and
+keeps the last `recent_turn_budget` (4) turns, so a call made just
+before `compact_ready` stays in the context as the call itself and goes
+onto the summary row at a later compaction. The provider gets a
+structured block as its JSON text (`meerkat-anthropic` `client.rs`
+`content_block_to_anthropic_part`, `text_projection`). The engine's own
+notice (`agent/state.rs` `tell_compaction_is_near`): at a check that
+does not compact, when a measure reaches three quarters of its trigger
+line (`meerkat-session` `compactor.rs` `compaction_is_near`: the input,
+history or projected size against the trigger's threshold, or the
+request's bytes against the byte trigger), once per compaction cycle, only when the tool
+is in the visible surface, as a `SystemNotice` naming the tool. Nothing
+public turns it off for a session that has the tool (a facade build
+refuses a compactor of the host's, `agent_builder.rs` `compactor`).
+
+What we chose. The agents have the tool, direct (not behind
+`tool_search`), read-only to the gate; every helper is denied it
+(`policy::HELPER_WITHHELD`, beside `no_action`: the prepare step is the
+agents'), so no helper gets the engine's notice. `NOT_OFFERED_YET` is
+gone. The prepare request gains `prepare::HANDOVER_LINE` between the
+user's instruction and `READY_SUFFIX` ("record … or bring it up to
+date": the engine may have asked first), the reminder
+`REMINDER_HANDOVER` before its unchanged closing (stored reminders of
+earlier releases still read as the daemon's). The agents' compaction
+section says the handover comes through exactly. `/compact` is left as
+it is: its compaction happens before its prompt is read, so there is no
+moment to ask for a handover. The owner's wish was one request, ours;
+the engine's notice cannot be turned off, so in native mode (trigger at
+80% of the window, notice at 60%) and auto mode (notice at 3/4 of
+`compact_auto_percent`) it comes before our default 70%, and our request
+asks to bring the handover up to date: two requests, not contradictory.
+With no `compact_prepare` (the default) the engine's notice is the only
+one; in warn mode (trigger `u64::MAX`) only the byte line can raise it.
+The UI's folded compaction line and its restore read only the summary
+row's text blocks (`ui::transcript::summary_row_text`), not the
+handover's JSON.
+
+Tests: `compact_prepare::the_handover_recorded_before_compact_ready_reaches_the_next_contexts`
+(the request names the tool; the call is admitted with no question and
+answered by its receipt; kept verbatim after the `compact_ready`
+compaction; on the summary row, exactly, after a later `/compact`),
+`compact_prepare::without_an_instruction_the_engine_s_notice_stands_alone`
+(at 37.5k of a 50k trigger, once per cycle),
+`tool_costs::an_agent_s_request_carries_every_tool_definition` (the agent
+has both `HELPER_WITHHELD` tools, a helper neither; `memory_handover`
+1,805 bytes, the memory family 2,809, the request 37,279),
+`prepare::tests::a_crossing_fires_once_and_re_arms_below` and
+`one_reminder_at_the_midpoint_and_none_after` (the texts),
+`persona::tests::the_compaction_section_names_memory_search_only_with_memory`.
+`compact::the_summary_request_carries_no_tools_and_its_own_params`
+passes unchanged.

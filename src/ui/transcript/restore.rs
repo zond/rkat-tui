@@ -31,9 +31,7 @@ pub fn blocks_from_messages(messages: &[Message]) -> Vec<Block> {
             Message::User(user) if user.transcript_role.is_compaction_summary() => {
                 blocks.push(Block::Compaction {
                     line: "compacted: the earlier conversation, summarised".to_string(),
-                    summary: Some(Ok(
-                        super::compaction_summary_text(&user.text_content()).to_string()
-                    )),
+                    summary: Some(Ok(super::summary_row_text(user))),
                     collapsed: true,
                 });
             }
@@ -440,18 +438,29 @@ mod tests {
     }
 
     /// The summary a compaction left restores as its folded line holding
-    /// the summary without the engine's lead-in; it is never the user's
-    /// band.
+    /// the summary without the engine's lead-in, and without the handover
+    /// the row may carry; it is never the user's band.
     #[test]
     fn a_compaction_summary_restores_as_its_folded_line() {
         let summary = format!(
             "{}The user is refactoring the parser.",
             meerkat_core::COMPACTION_SUMMARY_PREFIX
         );
+        // A row that carries the agent's handover holds it as a structured
+        // block beside the text (the model reads it; the line does not).
+        let mut row = UserMessage::compaction_summary(summary);
+        let mut handover = meerkat_core::CompactionHandover::default();
+        handover.obligations = vec!["OBLIG-1".into()];
+        row.content.push(handover.summary_block().unwrap());
+        assert!(row.text_content().contains("OBLIG-1"));
         let blocks = blocks_from_messages(&[
-            Message::User(UserMessage::compaction_summary(summary)),
+            Message::User(row.clone()),
             Message::User(UserMessage::text("next")),
         ]);
+        assert_eq!(
+            crate::ui::transcript::latest_compaction_summary(&[Message::User(row)]).as_deref(),
+            Some("The user is refactoring the parser.")
+        );
         assert_eq!(
             blocks,
             vec![
