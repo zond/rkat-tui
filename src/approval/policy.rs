@@ -155,9 +155,10 @@ pub const SHELL_JOB_TOOLS: [&str; 4] = [
 
 /// Why `shell` with `background` and the [`SHELL_JOB_TOOLS`] are refused:
 /// what the agent reads, with what to do instead.
-/// (The engine drops the shell's background mode from the catalog of an
-/// agent that has the mob tools: `docs/evidence.md`, "Background shell
-/// jobs".)
+/// (Through Meerkat 0.9.19 the engine dropped the shell's background mode
+/// from the catalog of an agent that has the mob tools, `docs/evidence.md`,
+/// "Background shell jobs"; from 0.9.20 it keeps it and this refusal is
+/// what an agent reads too.)
 /// A helper comes first: the user cannot reach an agent while its own
 /// call runs.
 pub const BACKGROUND_SHELL_UNAVAILABLE: &str = "background shell jobs are not available here; `assign` a helper to run the command and report, so you stay free for the user (where you have `assign`; long-lived processes such as servers are not possible yet), or else run it in the foreground, with `timeout_secs` for a long one";
@@ -197,6 +198,23 @@ pub const READ_ONLY_BUILTINS: &[&str] = &[
     // with the other mutating `mob_*` tools.
     "mob_list_flows",
     "mob_flow_status",
+    // A member's inbox, one input's cause and its load (Meerkat 0.9.20):
+    // reads of what the mob holds, admitted as `mob_check_member` is (a
+    // member the caller owns or manages); they send nothing and wake no
+    // one. They come with the mob tools, where those are offered.
+    "mob_member_inbox",
+    "mob_member_input_cause",
+    "mob_member_load",
+    // Ends the agent's turn with a typed declaration that it takes no
+    // action (Meerkat 0.9.20): nothing outside the session changes. The
+    // gate refuses it in a run the user's words reached
+    // (`ApprovalEngine::no_action_refusal`); helpers are not offered it
+    // ([`HELPER_WITHHELD`]).
+    meerkat_core::NO_ACTION_TOOL_NAME,
+    // The agent's own structured handover across a compaction (Meerkat
+    // 0.9.20): it writes only to the session's own record. Withheld for
+    // now ([`NOT_OFFERED_YET`]).
+    meerkat_core::COMPACTION_HANDOVER_TOOL_NAME,
     // The member-scoped mob query a daemon member is offered (a member's
     // state; its own mob's roster is `contacts`').
     "member_status",
@@ -286,7 +304,12 @@ pub const AGENT_SEND_TOOLS: &[&str] = &["send_message"];
 ///   answer is enough. Agents and helpers answer a message with
 ///   `send_message` to the sender's `peer_id` (`contacts`), a send the gate
 ///   can attribute to its recipient.
-pub const NOT_OFFERED: [&str; 9] = [
+/// - `acknowledge_arrival` and `send_status` (Meerkat 0.9.20; the owner's
+///   decision): a message needs no acknowledgement that sends nothing,
+///   and whether a peer saw a message is what its answer says. The
+///   engine's comms section that teaches them is not sent
+///   ([`crate::daemon::comms_text`]).
+pub const NOT_OFFERED: [&str; 11] = [
     "delegate",
     "fork_off",
     "spawn_member",
@@ -296,7 +319,22 @@ pub const NOT_OFFERED: [&str; 9] = [
     "peers",
     "list_members",
     "reply_to_peer",
+    "acknowledge_arrival",
+    "send_status",
 ];
+
+/// Engine tools withheld from every member for now, though classified
+/// ([`READ_ONLY_BUILTINS`]): `memory_handover` (Meerkat 0.9.20), until the
+/// smart compaction's prepare step (`crate::daemon::prepare`) folds it in.
+/// Withheld, the engine's notice of a near compaction is not given either:
+/// it names the tool only where the session's surface holds it.
+pub const NOT_OFFERED_YET: [&str; 1] = [meerkat_core::COMPACTION_HANDOVER_TOOL_NAME];
+
+/// Engine tools offered to the agents and withheld from every helper:
+/// `no_action`, which ends a turn with no answer. A helper's run answers
+/// its caller (the engine counts its task as the host's work, which
+/// `no_action` may end), so a helper answers in prose.
+pub const HELPER_WITHHELD: [&str; 1] = [meerkat_core::NO_ACTION_TOOL_NAME];
 
 /// What a tool call does, as far as the policy is concerned.
 ///
@@ -314,6 +352,11 @@ pub enum ActionKind {
         working_dir: Option<String>,
         /// Background execution requested.
         background: bool,
+        /// Text the call writes to the command's standard input (a
+        /// script for `sh -s` or `python3 -`, data for a filter): judged
+        /// as part of what the call runs ([`Action::subjects`], the
+        /// classifier's arguments), and a call with any is never Tier 1.
+        stdin: Option<String>,
     },
     /// `read_file`.
     FileRead {
@@ -451,6 +494,7 @@ impl<'a> Action<'a> {
                     command: input.command,
                     working_dir: input.working_dir,
                     background: input.background,
+                    stdin: input.stdin,
                 })
             }
             (ToolFamily::Native, n) if TUI_OWNED_BUILTINS.contains(&n) => ActionKind::Withheld,
@@ -551,7 +595,12 @@ impl<'a> Action<'a> {
             Err(_) => raw.to_string(),
         };
         match &self.kind {
-            ActionKind::Shell { command, .. } => vec![command.clone()],
+            // The text a call feeds the command's standard input is a
+            // second subject: a deny rule matches it as a script (any
+            // segment), an allow rule must cover it too.
+            ActionKind::Shell { command, stdin, .. } => std::iter::once(command.clone())
+                .chain(stdin.iter().filter(|text| !text.is_empty()).cloned())
+                .collect(),
             ActionKind::FileRead { path } => vec![display(path)],
             ActionKind::Search { path, .. } => {
                 vec![path.as_deref().map_or_else(|| ".".to_string(), display)]
@@ -648,7 +697,13 @@ pub struct ShellArgs {
     /// Run as a background job.
     #[serde(default)]
     pub background: bool,
+    /// Text written to the command's standard input (Meerkat 0.9.20).
+    pub stdin: Option<String>,
 }
+
+/// Why a shell call that feeds its command text on standard input is
+/// reviewed: the text is part of what runs.
+pub const STDIN_REVIEWED: &str = "the command reads text the call gives on its standard input (a script or data), which is reviewed with the command";
 
 /// Environment for tier classification.
 #[derive(Debug, Clone, Copy)]
@@ -918,12 +973,16 @@ fn builtin_tier(action: &Action<'_>, ctx: &PolicyContext<'_>) -> Result<TierDeci
             command,
             working_dir,
             background,
+            stdin,
         } => {
             if *background {
                 return Ok(TierDecision::new(
                     Tier::Unavailable,
                     BACKGROUND_SHELL_UNAVAILABLE,
                 ));
+            }
+            if stdin.as_deref().is_some_and(|text| !text.is_empty()) {
+                return Err(STDIN_REVIEWED.to_string());
             }
             shell::allowlisted_in(command, working_dir.as_deref(), ctx).map_err(|e| e.0)?;
             Ok(TierDecision::new(
@@ -1961,7 +2020,8 @@ mod tests {
             ActionKind::Shell {
                 command: "ls".into(),
                 working_dir: Some("src".into()),
-                background: false
+                background: false,
+                stdin: None,
             }
         );
         for bad in [

@@ -126,6 +126,10 @@ pub enum AllowRuleError {
     /// The subject does not make a valid rule.
     #[error(transparent)]
     Rule(#[from] RulesError),
+    /// A shell call that feeds its command text on standard input: one
+    /// rule cannot name the command and that text.
+    #[error("a command given text on its standard input is allowed once, never by a rule")]
+    StandardInput,
 }
 
 /// The literal allow rule "allow + add rule" adds for `tool` and its first
@@ -159,6 +163,12 @@ pub fn answered(
         EscalationAnswer::AllowAndAddRule => {
             // A literal rule over the canonical subject: matches exactly
             // this command or path, no glob semantics to escape.
+            if prompt.tool == "shell" && prompt.subjects.len() > 1 {
+                return (
+                    HumanDecision::AllowOnce,
+                    Some(AllowRuleError::StandardInput),
+                );
+            }
             match allow_rule(&prompt.tool, prompt.subjects.first().map(String::as_str)) {
                 Ok(rule) => (HumanDecision::AllowAndAddRule(Box::new(rule)), None),
                 Err(err) => (HumanDecision::AllowOnce, Some(err)),
@@ -575,6 +585,15 @@ mod tests {
             panic!("allow and add rule");
         };
         assert_eq!(describe_rule(&rule), "allow shell git push");
+        // A command fed text on standard input is allowed once: no rule
+        // names both.
+        let fed = RecordedPrompt {
+            subjects: vec!["sh -s".into(), "git push".into()],
+            ..prompt()
+        };
+        let (decision, why) = answered(EscalationAnswer::AllowAndAddRule, &fed);
+        assert_eq!(decision, HumanDecision::AllowOnce);
+        assert!(matches!(why, Some(AllowRuleError::StandardInput)));
         assert_eq!(
             decided(false, Some(RemoteAnswer::Deny), Some("use git mv")),
             HumanDecision::Deny {

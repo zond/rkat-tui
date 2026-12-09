@@ -2185,9 +2185,9 @@ checksum = "47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3"
 
 [[package]]
 name = "meerkat"
-version = "0.9.19"
+version = "0.9.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9fbb43dbc7b50d4d7590262160c9de8fb5b32c6a6e132ff21e2eaf2857674075"
+checksum = "62354888969c04a4481049c62a9893b48a9a47101eb51eaeb759c8130c9141cd"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2233,9 +2233,9 @@ dependencies = [
 
 [[package]]
 name = "meerkat-anthropic"
-version = "0.9.19"
+version = "0.9.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b36c23fd618554be9f511af23a5aa6d6c5672fd2e1c51ba10693199dc08eda6b"
+checksum = "f3fd3234a600f1448489f60f55cdda8bfed07d42ffe714f16736fabd63094b77"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -2258,9 +2258,9 @@ dependencies = [
 
 [[package]]
 name = "meerkat-atif"
-version = "0.9.19"
+version = "0.9.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f796bc2da7e5abb8b9ff2685f1b7585eb24164ebb8ec1fa04e716ffe34fa8a73"
+checksum = "9f874a629cc95dd1c2e461f681836e37dc5fb696f8ee3f278b35b52595a626cc"
 dependencies = [
  "chrono",
  "meerkat-core",
@@ -2271,9 +2271,9 @@ dependencies = [
 
 [[package]]
 name = "meerkat-auth-core"
-version = "0.9.19"
+version = "0.9.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "08ca16a6e9db2f8d9e087953c152090a8896b2692ad0c36bd2c807704447d207"
+checksum = "752daafcdcfa17703512e2e8eabfce1179f123f33e7fc69e086229beda6d3a23"
 dependencies = [
  "async-trait",
  "axum",
@@ -2305,9 +2305,9 @@ dependencies = [
 
 [[package]]
 name = "meerkat-authorization-contracts"
-version = "0.9.19"
+version = "0.9.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fe00c149682b22edca95d79d40debc4c69808fa699f46c342dd9faf74d329f67"
+checksum = "223fb8d5c52e5845a55df8905f1576af98a87ccc210c9429e67b99b7298f1a4b"
 dependencies = [
  "meerkat-core",
  "serde",
@@ -2319,9 +2319,9 @@ dependencies = [
 
 [[package]]
 name = "meerkat-capabilities"
-version = "0.9.19"
+version = "0.9.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8e286308074afb49c779733ffa4384d3c1a479cd615f6ff7820753339a8e9144"
+checksum = "5b3b998d6df0e3e020130f3f05f47d3a209bf5f4602848addb0546470e235b3b"
 dependencies = [
  "inventory",
  "meerkat-core",
@@ -2332,9 +2332,9 @@ dependencies = [
 
 [[package]]
 name = "meerkat-client"
-version = "0.9.19"
+version = "0.9.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8d06baa7afcaceb3fd49b95631b6456b7bfe1b52d6cdd5e5cdae5d850849c1b9"
+checksum = "94d8a71d0efa9edae7ab7904c1d214f0af8e9fc04a0e1cca35cf3575b5441b60"
 dependencies = [
  "meerkat-anthropic",
  "meerkat-core",
@@ -2345,9 +2345,9 @@ dependencies = [
 
 [[package]]
 name = "meerkat-comms"
-version = "0.9.19"
+version = "0.9.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4c446db558ea6e9287de0e3d3d23026e37dd21ed5d2aa94aaf771535148491a8"
+checksum = "0b9651ff6c5d53a599eac8d07c29d0ffbebcab5822c1620791fb9560343dda06"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2381,9 +2381,9 @@ dependencies = [
 
 [[package]]
 name = "meerkat-contracts"
-version = "0.9.19"
+version = "0.9.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cc42e9839674050bf9953e6bc234a2ae02e43d22112c366aaddad997b86d5767"
+checksum = "be20ff55db50bcb239fd577dc26508b8559170105e0b9105ea6bbab3a04dafcb"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -2403,9 +2403,9 @@ dependencies = [
 
 [[package]]
 name = "meerkat-copilot"
-version = "0.9.19"
+version = "0.9.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e89e8342615f9c8fd78ae8dc9566644abbe506e82b42513ebb7783fac3414ec6"
+checksum = "36a0fcae5882a6d391b245dedd4cb538072bc8322c7ebbbb8291e3b36ee2b266"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -2426,9 +2426,9 @@ dependencies = [
 
 [[package]]
 name = "meerkat-core"
-version = "0.9.19"
+version = "0.9.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2c332a17d2211e8be53deb4e903bbee68fbbb3221f577570ad5b3cf55a2f3a85"
+checksum = "2c7b3670f50f535edd65b03b4a97804f31310bfb4f24de409d518fbf15ff6075"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2462,9 +2462,9 @@ dependencies = [
 
 [[package]]
 name = "meerkat-gemini"
-version = "0.9.19"
+version = "0.9.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4fd680b25cca1c6211f02b852c881f422c5947f3855e321b18eac54d97064ea7"
+checksum = "1d2e5adfbeaf4e4f3850068c892f41f501717ffbb8a196ea0307c2ce21c8c07f"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -2488,9 +2488,9 @@ dependencies = [
 
 [[package]]
 name = "meerkat-hooks"
-version = "0.9.19"
+version = "0.9.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "782a4e67ce19ef50f51b20a5c835fe2f65c478ed89964acf38a2ce809bf2a5b8"
+checksum = "6aad5a7a532844e16706748167cfd837cb87cb40ec888e96c8a0bc06391bf853"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2512,9 +2512,9 @@ dependencies = [
 
 [[package]]
 name = "meerkat-jobs"
-version = "0.9.19"
+version = "0.9.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "01965a2a5f785bff250df1f078412181395ab56fa0c88452d21e19f6c5042268"
+checksum = "8c87b13b0cef70e981531c3e84f8d5c0e64d97de9c649c769401864d81d6778e"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2532,9 +2532,9 @@ dependencies = [
 
 [[package]]
 name = "meerkat-live"
-version = "0.9.19"
+version = "0.9.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e22d8a92cd4d9a37fe77f68408ba0e0c7c20643851525facafd47c0ab7c1e5c0"
+checksum = "514205159755a665f05d27d24fad456c32a2f51730e078f60066fb8457691c24"
 dependencies = [
  "async-trait",
  "axum",
@@ -2552,9 +2552,9 @@ dependencies = [
 
 [[package]]
 name = "meerkat-llm-core"
-version = "0.9.19"
+version = "0.9.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c47dba9d1b67141be9e230b5bc837e3dd0f77aee0b3831d7b319354b5a1f79d2"
+checksum = "dda26d584a48fb3835d0a2f3f97e89275d104a74d5c69ae40f7d5ec8cf4ae244"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -2578,9 +2578,9 @@ dependencies = [
 
 [[package]]
 name = "meerkat-machine-derive"
-version = "0.9.19"
+version = "0.9.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0378fd0ae873593c7249e6c5244045ffb8ff7dfa977d59937cdcebd33dc17200"
+checksum = "468df2f6a63d93688be2e55971b9d7b58e44f2c5b72963e1aa6af870c2dd97d3"
 dependencies = [
  "quote",
  "syn 2.0.119",
@@ -2588,18 +2588,18 @@ dependencies = [
 
 [[package]]
 name = "meerkat-machine-dsl"
-version = "0.9.19"
+version = "0.9.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "42e4eb87c2076d4f8acb594931c27d8610cec7d94b7fa7b5e3728ef81ea68a65"
+checksum = "4ea8dbb83aa61e2839967cdc2afe9607d8c8b60578359a4a9ca42924ba87b12a"
 dependencies = [
  "meerkat-machine-dsl-core",
 ]
 
 [[package]]
 name = "meerkat-machine-dsl-core"
-version = "0.9.19"
+version = "0.9.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dd02bb25d0553c06c3de4786935f705ade8861a66a6854015c8b7440f081b2dc"
+checksum = "4a09eedfdc54828674099821b4c295f7b892359d0f82b6947ce1b15abb4700a9"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2608,9 +2608,9 @@ dependencies = [
 
 [[package]]
 name = "meerkat-machine-kernels"
-version = "0.9.19"
+version = "0.9.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e542d8f03eab09bacbd1f67dba875914d6f55f1cd69b3636edba11f626187521"
+checksum = "62ec22d6951f06db4d0a568794a54c1b3e4f6e42009201bf4f6c9262bc29e2f2"
 dependencies = [
  "indexmap",
  "meerkat-authorization-contracts",
@@ -2622,9 +2622,9 @@ dependencies = [
 
 [[package]]
 name = "meerkat-machine-schema"
-version = "0.9.19"
+version = "0.9.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f64e9e1105432ed680f95efdd167a9983e4dbb2f00e64ee62fa478c212613e62"
+checksum = "5d6b8a7b44a83381accc549f3d7b11b20d44c423388255523f2585518890b5d1"
 dependencies = [
  "indexmap",
  "meerkat-authorization-contracts",
@@ -2637,9 +2637,9 @@ dependencies = [
 
 [[package]]
 name = "meerkat-mcp"
-version = "0.9.19"
+version = "0.9.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4ba42cb50af6739b31ec1e3d88e4700c5422856588e44b617377dfbbde05f15f"
+checksum = "26bedcb0f0c3162445d699c8e8a89cccc3c0feeb8b647470a3a83bbf3278aed0"
 dependencies = [
  "async-trait",
  "futures",
@@ -2666,9 +2666,9 @@ dependencies = [
 
 [[package]]
 name = "meerkat-memory"
-version = "0.9.19"
+version = "0.9.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3c2cf28426b4515bc72a45343cf7faad6b6ca3be5913be18c917116700be4451"
+checksum = "efd897660c7324f5f35d99190134bee3de9bfcafae3dbadcb22da8a7f30a140f"
 dependencies = [
  "async-trait",
  "hnsw_rs",
@@ -2689,9 +2689,9 @@ dependencies = [
 
 [[package]]
 name = "meerkat-mob"
-version = "0.9.19"
+version = "0.9.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e5b9157f0bd31ea60e295a059395deb2638feeb42b15befb5e74eac26e380bd7"
+checksum = "9c97d2de4561f497ef08a5e17e0b60041b02c5d9f31f58d04f00e3a78ac40292"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2729,9 +2729,9 @@ dependencies = [
 
 [[package]]
 name = "meerkat-mob-mcp"
-version = "0.9.19"
+version = "0.9.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d1a72e625075ec6c086fcbf13aefb344c02ec7a151e4bbec3ca3525ad0258576"
+checksum = "b851955b477a2779ee5ea2b29ab9a67232727e8d794c883850be42697e35b7a3"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2760,18 +2760,18 @@ dependencies = [
 
 [[package]]
 name = "meerkat-models"
-version = "0.9.19"
+version = "0.9.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e5052958ea9d1098b83a1b8036c7c6b6470f9d776145147fbfc1f2bda4574037"
+checksum = "844ce65209a58fd725d3ec821dcaa8652eddb56512040a3de28867a010aea15e"
 dependencies = [
  "meerkat-core",
 ]
 
 [[package]]
 name = "meerkat-openai"
-version = "0.9.19"
+version = "0.9.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fd8bca7399c1f3e66b4222477e2540e6067d349626d2108cf6a265a673b0bebb"
+checksum = "71951d97e54e7bd32b2eafe1049348374045a03224e54f316e3dcb8c434e4a3c"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -2797,9 +2797,9 @@ dependencies = [
 
 [[package]]
 name = "meerkat-providers"
-version = "0.9.19"
+version = "0.9.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6585e0713badd7c021640e5ea2d4be327fcd63eb684c55944719f2ac5587064f"
+checksum = "a585585ea89f36ceb2422f119cbccb23532e982170deb76bc998830e1002809b"
 dependencies = [
  "meerkat-auth-core",
  "meerkat-llm-core",
@@ -2807,9 +2807,9 @@ dependencies = [
 
 [[package]]
 name = "meerkat-rpc"
-version = "0.9.19"
+version = "0.9.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d3db0eb9c37c34178b5e16ca43195c92bde9ad08383638219be1947a0d95d2a2"
+checksum = "f4d6cde9bce9883933be96897e8d4038f92520f755538f2e3b3d4667f2a0aa99"
 dependencies = [
  "async-trait",
  "axum",
@@ -2844,9 +2844,9 @@ dependencies = [
 
 [[package]]
 name = "meerkat-runtime"
-version = "0.9.19"
+version = "0.9.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c3cce0876af0d55d2857c9d4a724232145515117f10e87e277ab166c7230c14f"
+checksum = "5b7057dc719f19f82d25395c4116dd7fe23e19200dcd0e1530f7b226973dca52"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2879,9 +2879,9 @@ dependencies = [
 
 [[package]]
 name = "meerkat-sandbox"
-version = "0.9.19"
+version = "0.9.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b50c021c0f83cbd77a390d59f390fda82a4f2cbbd56d97e0f47a9f9cee748369"
+checksum = "3befbad979e8a6154b54678bed806e794a9d331a5ee8c1b4757b34a1a922240f"
 dependencies = [
  "meerkat-core",
  "nix 0.29.0",
@@ -2890,9 +2890,9 @@ dependencies = [
 
 [[package]]
 name = "meerkat-schedule"
-version = "0.9.19"
+version = "0.9.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "002261682ae6bf2a93b1c61952b5e8566891192a244102f463962f02bf8567d8"
+checksum = "c5ac3a65b1a47aabcde25796b572cfc84c71806c8339b3b47d507e6b3a50b2f6"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2916,9 +2916,9 @@ dependencies = [
 
 [[package]]
 name = "meerkat-session"
-version = "0.9.19"
+version = "0.9.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f14475867a825182fc7bcd7a3ef16740b6002cb901e41c4b39540f6e8440df41"
+checksum = "0c962f818524c5b16de07298d5050a7c645c55802f4d5b3cd925190add35f853"
 dependencies = [
  "async-trait",
  "futures",
@@ -2942,9 +2942,9 @@ dependencies = [
 
 [[package]]
 name = "meerkat-skills"
-version = "0.9.19"
+version = "0.9.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "09718db52172c54ea0b4d2edc34c45b6d77fc9de1ca84cb64740a1e00d8689a4"
+checksum = "023d763f8fbbee833a9d43166a3027ab1389c5b79313d26791b6e7c91bdfd486"
 dependencies = [
  "async-trait",
  "indexmap",
@@ -2953,6 +2953,7 @@ dependencies = [
  "meerkat-core",
  "regex",
  "reqwest",
+ "rustix 1.1.6",
  "serde",
  "serde-saphyr",
  "serde_json",
@@ -2965,9 +2966,9 @@ dependencies = [
 
 [[package]]
 name = "meerkat-sqlite"
-version = "0.9.19"
+version = "0.9.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "db9ed2ad503bb28dc4649d0c9f5c8044ef7a0b4b787f181c033c8adc0a72be12"
+checksum = "4bf078cbc23695a0f3823339228c3ad70af3e994c3908f63134c6206786b3ad8"
 dependencies = [
  "notify",
  "rusqlite",
@@ -2977,9 +2978,9 @@ dependencies = [
 
 [[package]]
 name = "meerkat-store"
-version = "0.9.19"
+version = "0.9.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "17218447cbeb95898522319e5aa5f2dd2521bf4ae0a49c707945fa967c11e460"
+checksum = "55c9af73b82355e431c24a592040d6122d7b6517b5efa8c960bffda2387397da"
 dependencies = [
  "async-trait",
  "chrono",
@@ -3002,9 +3003,9 @@ dependencies = [
 
 [[package]]
 name = "meerkat-tools"
-version = "0.9.19"
+version = "0.9.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ff250534449e84a1d09aebd31925232d38ff389dd0409e069d7f9b0c66a863d5"
+checksum = "524cfeb435f629eca4167e623e0c2efd366bbc1c28f4f0dfebe9280062ffbdaf"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -3044,9 +3045,9 @@ dependencies = [
 
 [[package]]
 name = "meerkat-workgraph"
-version = "0.9.19"
+version = "0.9.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a4f88cb5702ac1ba696119d05669597dd074273395323e0d594aa2ba0c355f06"
+checksum = "5160efa12116ddfb4a15f87336df2e97f3ad2575e5855a5e66284f1a55a359e9"
 dependencies = [
  "async-trait",
  "chrono",

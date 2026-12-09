@@ -93,7 +93,8 @@ the `##` section named after it):
   to upstream `main`"; "The pin moves to the 0.9.11 integration"; "P3b and
   the 0.9.11 adoption"; "The engine moves to crates.io 0.9.11"; "The
   engine moves to crates.io 0.9.12"; "The engine moves to crates.io
-  0.9.13"; "Steers are attributed by input id".
+  0.9.13"; "Steers are attributed by input id"; "The engine moves to
+  crates.io 0.9.21".
 
 ## Open asks
 
@@ -6548,3 +6549,93 @@ alt_c_with_a_selection_comments_even_when_comments_wait,
 slash_comments_with_none_says_so,
 the_helper_input_sends_the_comments_to_the_helper}`,
 `ui::tests::mouse::drag_selects_and_queues_clipboard_text`.
+
+## The engine moves to crates.io 0.9.21 (2026-12-09)
+
+Every `meerkat-*` line names `version = "=0.9.21"`; `cargo update -p
+meerkat` moved the 38 engine crates and nothing else (`rmcp` stays 1.8,
+`curve25519-dalek` 4.1.3, `chrono`, `chrono-tz` and `humantime` stay;
+`deny.toml`'s reasons now name 0.9.21). The crate compiled at once with
+our forwarding fixes below. What changed for us, read from the two
+releases' sources and changelog (0.9.20 and 0.9.21):
+
+- **New trait methods on the wrappers.** `AgentLlmClient` gained
+  `on_reasoning_effort_unavailable`, `refresh_reasoning_effort_source`
+  and `stream_response_authorized_counted` (the compaction summary now
+  comes that way when the run counts its model requests, `agent/compact.rs`);
+  `AgentLlmRequestAttempt` gained `stream_response_counted`.
+  `SchemaCompat` forwards all four (the counted summary call decorated as
+  its sibling, one helper `authorized_call`), `empty_reply::Observed` the
+  last. Pinned by `layout::forwarding_wrappers_override_every_method_of_their_engine_trait`.
+- **New builtin tools.** `no_action` (ends a turn with a typed reason;
+  the engine refuses it itself in a turn that starts with an operator
+  prompt, `TURN_ANSWERS_OPERATOR_PROMPT_CONTEXT_KEY`, and counts a mob's
+  delegated work as host work it may end): offered to the agents,
+  read-only, and refused by our gate (`ApprovalEngine::no_action_refusal`,
+  `DenyReason::Unavailable`) in a run the user's words reached, which the
+  engine does not see when the user's message joined a run something
+  else started; withheld from helpers (`policy::HELPER_WITHHELD`; a
+  helper's task waits for its answer). `acknowledge_arrival` and
+  `send_status`: `NOT_OFFERED`; the comms section that teaches them is
+  cut whole by `comms_text`. `memory_handover`: classified read-only and
+  withheld (`NOT_OFFERED_YET`); withheld, the engine gives no
+  "compaction is near" notice either (`tell_compaction_is_near` checks the
+  visible surface). `mob_member_inbox`, `mob_member_input_cause`,
+  `mob_member_load`: reads with `mob_check_member`'s admission, read-only,
+  hidden behind `tool_search` with the other mob tools (20 now).
+- **The shell's `stdin`.** `ShellArgs` and `ActionKind::Shell` carry it;
+  a non-empty one is a second rule subject (deny matches it as a script,
+  allow must cover it), keeps the call out of Tier 1 (`STDIN_REVIEWED`),
+  reaches the classifier in the call's arguments, is shown in the dialog
+  under `STDIN_HEADER`, and such a call gets no rule grant (session grant
+  or "allow and add a rule": `AllowRuleError::StandardInput`).
+- **Kickoff notices.** From 0.9.20 a member spawned with a first message
+  sends each wired peer `mob.kickoff_starting` and `mob.kickoff_started`,
+  and each wakes the peer for a model turn. `assign`'s fresh helper was
+  spawned with its task and wired to its caller, so every `assign` cost
+  the caller two extra turns (found by `assign::an_assigned_helper_runs_beside_its_parent_talks_both_ways_and_retires_when_done`,
+  whose parent woke on them and assigned again). The task now goes as
+  work once the helper is seated (`assign::give_task`); a refused send
+  retires the helper. The cost: a daemon killed between the seat and the
+  send leaves the helper idle without its task (its parent is told it
+  went idle with no answer).
+- **The operation-owner hold.** 0.9.20 holds a member whose operation
+  owner (the session that seated it: an `assign` helper's caller) was
+  retired or respawned: deliveries and wakes are refused
+  (`MobError::MemberOperationOwnerEnded`) across restarts, until the
+  host's `MobHandle::release_member_from_operation_owner`. Every reseat,
+  switch and leave of ours stops the conversation's helpers before the
+  agent's retire (`mobs::cancel_helpers`), deepest first, so nothing is
+  left to hold; no release call was needed. Pinned by
+  `owner_hold::helpers_after_a_reseat_take_work_and_none_is_left_held`
+  (a kept helper and a nested one under a reseated agent take work and
+  answer) and `owner_hold::a_helper_left_behind_its_retired_owner_is_held_until_released`
+  (the engine's hold and its release, shown by retiring the agent by
+  hand with its helper seated).
+- **Smaller.** `ResumedRunFailed` has words in `rkat/inputs`; the typed
+  `empty_provider_response` cause is read in `ui::failures` (the words
+  stay for abnormal stops, retries and the `RetryExhausted` report, which
+  carry no cause); the WorkGraph Flow reconciler's busy loop (#2651) is
+  fixed in `meerkat-mob-mcp` `workgraph_flow.rs`, and it stays off here.
+  `send_message`'s description grew (attachments, delivery marks): the
+  comms family is 8,358 bytes (`tool_costs`). An agent's shell keeps its
+  background mode beside the mob tools now, so the engine no longer
+  refuses `background: true` first and the gate's own refusal
+  (`BACKGROUND_SHELL_UNAVAILABLE`) is what the agent reads
+  (`shell_jobs::a_background_shell_is_refused_and_the_job_tools_are_withheld`,
+  expectation changed). A scheduled turn's request ends with the
+  engine's request-only `Scheduled wake: {…}` line
+  (`schedules::a_schedule_the_agent_creates_fires_its_turn`, expectation
+  changed).
+- **Stored state.** `state_fixtures` passes untouched. By hand, with the
+  0.1.18 release binaries and a local stand-in for an OpenAI-compatible
+  server (no model called): a conversation made by 0.1.18 lists, loads
+  with its history and takes a turn under this build over `rk --acp`, and
+  0.1.18 then lists, loads and runs it again. The engine's changelog and
+  sources name rows 0.9.19 refuses: a mob journal's
+  `member_operation_owner_recorded` (the mob is quarantined,
+  `store_unreadable`), an input ended `resumed_run_failed`, and a
+  WorkGraph store raised to version 5 by named audiences (not used here).
+  So going back is possible only while none of those was written.
+
+None of the asks CLAUDE.md lists as open shipped, but #2651 (above).

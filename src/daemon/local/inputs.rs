@@ -161,6 +161,9 @@ fn abandon_words(reason: &meerkat_runtime::input_state::InputAbandonReason) -> O
         }
         Reason::RequeueExpired => "it waited too long across a restart".to_string(),
         Reason::ResumeRefused => "its run could not be resumed after a restart".to_string(),
+        Reason::ResumedRunFailed => {
+            "its run, resumed after a restart, failed; what it did of this message is not known, so it is not run again: send it again if it still needs doing".to_string()
+        }
         _ => return None,
     })
 }
@@ -335,7 +338,7 @@ impl Local {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
 
@@ -430,6 +433,16 @@ mod tests {
             InputFate::Dropped {
                 why: Some("its run failed 3 times".into())
             }
+        );
+        // Meerkat 0.9.20: a run resumed after a restart failed; whether
+        // the input was carried out is not known, and the words say so.
+        let InputFate::Dropped { why: Some(why) } = abandoned(InputAbandonReason::ResumedRunFailed)
+        else {
+            panic!("a resumed run's failure has words");
+        };
+        assert!(
+            why.contains("not known") && why.contains("send it again"),
+            "{why}"
         );
         assert_eq!(
             input_fate(&seed(Phase::Abandoned, None)),

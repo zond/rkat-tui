@@ -2,6 +2,43 @@
 
 ## [Unreleased]
 
+### Changed
+
+- The engine is Meerkat 0.9.21 (from 0.9.19), each engine crate pinned
+  to exactly that release. A workspace's state from 0.1.18 opens and its
+  conversations resume, and 0.1.18 still opens state this release
+  touched in ordinary use; but a few records the new engine can write
+  (a message whose resumed run failed after a restart, a helper held
+  after its owner ended) make 0.1.18 refuse that conversation or mob.
+  Back up the workspace's realm directory
+  (`~/.rkat/tui/workspaces/<id>/`) before upgrading if you may go back.
+- A shell call may now give its command text on standard input (a script
+  for `sh -s` or `python3 -`, data for a filter). The approval gate
+  judges that text with the command: such a call is never approved
+  without review as a read-only command, a deny rule matches the text as
+  it matches a command, an allow rule allows the call only when it covers
+  the text too, and the classifier reviews both. The approval dialog
+  shows the text below the command; "allow and add a rule" allows such a
+  call once (no rule can name both).
+- An agent may end a turn nobody typed (a helper's note, another agent's
+  message, a schedule) with the engine's `no_action` and a reason,
+  instead of an answer. In a run your words reached (one you started, or
+  one your message joined) the call is refused and the agent is told to
+  answer you. Helpers do not have it.
+- An agent's `mob_*` tools include three reads of a member: its inbox,
+  what one of its inputs answers, and its load. Like the other `mob_*`
+  tools they wait behind `tool_search`.
+- The engine's `acknowledge_arrival`, `send_status` and (for now)
+  `memory_handover` are not offered; the engine's text about them is not
+  sent either.
+- An `assign` helper's task is sent to it as its first message once it is
+  seated, no longer as the engine's kickoff: from Meerkat 0.9.20 a kickoff
+  notifies every wired member twice (starting, started), and each notice
+  cost the calling agent a model turn of its own.
+- A message the engine ends because its run, resumed after a restart,
+  failed says so in plain words: whether it was carried out is not known,
+  so it is not run again.
+
 ## [0.1.18] - 2026-12-09
 
 ### Added

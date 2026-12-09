@@ -127,7 +127,7 @@ The README is the front page; the full user manual is `docs/manual.md`.
 ## Engine dependency
 
 `Cargo.toml` depends on every `meerkat-*` crate at one crates.io release,
-currently 0.9.19, each line pinned exactly (`version = "=0.9.19"`, as
+currently 0.9.21, each line pinned exactly (`version = "=0.9.21"`, as
 upstream asks of downstreams); there are no git sources. Moving the version is the pin
 move: change the version in every dependency line, `cargo update -p
 meerkat`, `cargo check --all-targets --all-features`, adapt to API drift by
@@ -158,7 +158,7 @@ repository). Open upstream issues this code waits on:
 - #2184: updating a stored mob definition (the agents' override profile,
   `src/daemon/mob.rs` `main_profile`). 0.9.15 ships the update, but each
   member's roster row keeps the override profile it was seated with
-  (still so in 0.9.19), so the override stays until a rebuild can drop
+  (still so in 0.9.21), so the override stays until a rebuild can drop
   it (`docs/evidence.md`, "Meerkat 0.9.15's fixes for our asks").
 - #2126 (upstream's design note, merged 2026-11-09; nothing implements
   it yet): rewinding a session in place under the same identity;
@@ -222,7 +222,10 @@ repository). Open upstream issues this code waits on:
 - #2411 (filed 2026-11-18): an empty completion fails a run nobody waits
   on (a peer's message, a daemon-started input), after three retries.
   Our recognition of it by the engine's wording and its quiet line
-  (`src/ui/failures.rs`) goes or simplifies when it ships.
+  (`src/ui/failures.rs`) goes or simplifies when it ships. 0.9.21 types
+  the empty natural-stop reply (`empty_provider_response`), which
+  `src/ui/failures.rs` reads; the words stay for abnormal stops, retries
+  and `RetryExhausted`.
 - #2235: a peer message that waits for an idle receiver's next run. The
   roster note's states and "do not message an idle agent with no client"
   (`src/daemon/agents/notes.rs`, the persona) go then.
@@ -230,7 +233,9 @@ repository). Open upstream issues this code waits on:
 - #2350: moving a tool call that is already running in the foreground to
   the background (Ctrl-B Ctrl-B). Background shell jobs themselves wait on
   #2180 (`approval::policy::SHELL_JOB_TOOLS`, `BACKGROUND_SHELL_UNAVAILABLE`
-  go when a mob member's shell keeps its `Detached` contract).
+  go when a mob member's shell keeps its `Detached` contract). From
+  0.9.20 an agent's shell keeps its background mode beside the mob
+  tools; the gate's `BACKGROUND_SHELL_UNAVAILABLE` refuses it.
 
 - #2433 (filed 2026-11-20): engine events for facts we poll for (a
   spawned or forked member listed, wireable and registered; a session
@@ -257,10 +262,16 @@ repository). Open upstream issues this code waits on:
 - #2433 also asks (comment of 2026-11-27) for an event when an MCP
   server starts or stops awaiting authorization; the 2 s look
   (`src/daemon/mcp_auth.rs` `McpAuth::follow`) goes then.
-- #2651 (filed 2026-11-30): the WorkGraph Flow reconciler
-  never sleeps once a mob's machine state has changed (one core busy in
-  an idle host). `src/daemon/engine.rs` does not start it; nothing of
-  ours needs it back (`docs/evidence.md`, "An idle daemon at 100% CPU").
+- #2651 (filed 2026-11-30, fixed in 0.9.20): the WorkGraph Flow
+  reconciler's busy loop. `src/daemon/engine.rs` still does not start
+  it; nothing of ours needs it (`docs/evidence.md`, "An idle daemon at
+  100% CPU").
+- Not filed: Meerkat 0.9.20's kickoff notices (`mob.kickoff_starting`,
+  `mob.kickoff_started`) wake every wired peer of a member spawned with
+  a first message for a model turn each. `assign` therefore seats a
+  fresh helper without a first message and sends its task as work
+  (`src/daemon/assign.rs` `give_task`); a host switch for the notices
+  would let the first message come back.
 - #3108 (filed 2026-12-06): a sandboxed launch placed in a cgroup, or
   given an out-of-memory score, alone (the launch's init is not dumpable
   and the confined `/proc` is read-only, so a host cannot set one). Until

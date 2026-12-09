@@ -49,6 +49,7 @@ pub fn tool_access_policy() -> meerkat_core::ops::ToolAccessPolicy {
             .into_iter()
             .chain(crate::approval::policy::SHELL_JOB_TOOLS)
             .chain(crate::approval::policy::NOT_OFFERED)
+            .chain(crate::approval::policy::NOT_OFFERED_YET)
             .collect::<meerkat_core::ToolNameSet>(),
     )
 }
@@ -1103,7 +1104,13 @@ impl HelperCustomizer {
         if let Some(dir) = self.registry.scratch_of_session(&owner.session) {
             give_scratch(spec, &dir, true);
         }
-        deny_tools(spec, depth.nesting_denied());
+        let denied: Vec<&str> = depth
+            .nesting_denied()
+            .iter()
+            .copied()
+            .chain(crate::approval::policy::HELPER_WITHHELD)
+            .collect();
+        deny_tools(spec, &denied);
         if depth == Depth::MayNest {
             // A helper that may start helpers is told their models (its
             // instructions are given again on every build).

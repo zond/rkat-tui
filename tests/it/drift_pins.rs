@@ -48,10 +48,16 @@ fn shell_args_match_the_live_shell_tool_schema() {
     let local = shell_args_fields();
     assert_eq!(
         local,
-        ["command", "working_dir", "timeout_secs", "background"]
-            .map(String::from)
-            .into_iter()
-            .collect::<BTreeSet<_>>(),
+        [
+            "command",
+            "working_dir",
+            "timeout_secs",
+            "background",
+            "stdin"
+        ]
+        .map(String::from)
+        .into_iter()
+        .collect::<BTreeSet<_>>(),
         "ShellArgs' own field set changed"
     );
     // Upstream lists `background` only when its job manager exports

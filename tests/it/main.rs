@@ -65,6 +65,7 @@ mod memory_tools;
 mod mob_destroy;
 mod mobs;
 mod models;
+mod owner_hold;
 mod peer_requests;
 mod permission_sync;
 mod permissions_dialog;

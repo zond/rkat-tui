@@ -268,6 +268,15 @@ mod tests {
                 );
             }
         }
+        // Meerkat 0.9.20's section teaches two more tools not offered; it
+        // is cut whole, so neither reaches a member's prompt.
+        for absent in ["acknowledge_arrival", "send_status"] {
+            assert!(
+                crate::approval::policy::NOT_OFFERED.contains(&absent),
+                "{absent}"
+            );
+            assert!(texts[0].contains(&format!("**{absent}**")), "{absent}");
+        }
     }
 
     /// A prompt as the engine assembles it (persona, skill block, tool

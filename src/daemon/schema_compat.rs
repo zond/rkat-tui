@@ -594,6 +594,81 @@ impl SchemaCompat {
         }
     }
 
+    /// A request-local authorized call (the engine's compaction summary
+    /// among them), counted by `counter` when the engine passes one
+    /// (`stream_response_authorized_counted`, forwarded with the request to
+    /// the inner client so its physical dispatches are counted there).
+    #[allow(clippy::too_many_arguments)]
+    async fn authorized_call(
+        &self,
+        messages: &[Message],
+        tools: &[Arc<ToolDef>],
+        max_tokens: u32,
+        temperature: Option<f32>,
+        provider_params: Option<&ProviderParamsOverride>,
+        authorization: Option<meerkat_core::LlmRequestAuthorization>,
+        counter: Option<&meerkat_core::ModelRequestCounter>,
+    ) -> Result<LlmStreamResult, AgentError> {
+        self.allowed()?;
+        // The engine's compaction summary comes this way (an agent's turn
+        // is prepared as an attempt): measured, and on Anthropic sent
+        // without a cache write nothing reads (`compaction_call`).
+        let summary = compaction_call::is_summary_request(messages, tools, authorization.as_ref());
+        let without_cache = if summary {
+            compaction_call::without_cache_write(
+                self.inner.provider(),
+                tools,
+                provider_params,
+                self.inner.default_provider_tag(),
+            )
+        } else {
+            None
+        };
+        let provider_params = without_cache.as_ref().or(provider_params);
+        let authorized = authorization.is_some();
+        let tools = self.tools(tools);
+        let sent = as_sent(self.inner.provider(), messages);
+        let messages = sent.as_deref().unwrap_or(messages);
+        let result = match counter {
+            Some(counter) => {
+                self.inner
+                    .stream_response_authorized_counted(
+                        messages,
+                        &tools,
+                        max_tokens,
+                        temperature,
+                        provider_params,
+                        authorization,
+                        counter,
+                    )
+                    .await
+            }
+            None => {
+                self.inner
+                    .stream_response_authorized(
+                        messages,
+                        &tools,
+                        max_tokens,
+                        temperature,
+                        provider_params,
+                        authorization,
+                    )
+                    .await
+            }
+        };
+        if summary {
+            self.summary_returned(
+                &result,
+                messages.len(),
+                tools.len(),
+                without_cache.is_some(),
+                authorized,
+            );
+        }
+        self.returned(&result);
+        result
+    }
+
     /// The client's model may run ([`check_client`]).
     fn allowed(&self) -> Result<(), AgentError> {
         match &self.endpoints {
@@ -731,48 +806,46 @@ impl AgentLlmClient for SchemaCompat {
         provider_params: Option<&ProviderParamsOverride>,
         authorization: Option<meerkat_core::LlmRequestAuthorization>,
     ) -> Result<LlmStreamResult, AgentError> {
-        self.allowed()?;
-        // The engine's compaction summary comes this way (an agent's turn
-        // is prepared as an attempt): measured, and on Anthropic sent
-        // without a cache write nothing reads (`compaction_call`).
-        let summary = compaction_call::is_summary_request(messages, tools, authorization.as_ref());
-        let without_cache = if summary {
-            compaction_call::without_cache_write(
-                self.inner.provider(),
-                tools,
-                provider_params,
-                self.inner.default_provider_tag(),
-            )
-        } else {
-            None
-        };
-        let provider_params = without_cache.as_ref().or(provider_params);
-        let authorized = authorization.is_some();
-        let tools = self.tools(tools);
-        let sent = as_sent(self.inner.provider(), messages);
-        let messages = sent.as_deref().unwrap_or(messages);
-        let result = self
-            .inner
-            .stream_response_authorized(
-                messages,
-                &tools,
-                max_tokens,
-                temperature,
-                provider_params,
-                authorization,
-            )
-            .await;
-        if summary {
-            self.summary_returned(
-                &result,
-                messages.len(),
-                tools.len(),
-                without_cache.is_some(),
-                authorized,
-            );
-        }
-        self.returned(&result);
-        result
+        self.authorized_call(
+            messages,
+            tools,
+            max_tokens,
+            temperature,
+            provider_params,
+            authorization,
+            None,
+        )
+        .await
+    }
+
+    async fn stream_response_authorized_counted(
+        &self,
+        messages: &[Message],
+        tools: &[Arc<ToolDef>],
+        max_tokens: u32,
+        temperature: Option<f32>,
+        provider_params: Option<&ProviderParamsOverride>,
+        authorization: Option<meerkat_core::LlmRequestAuthorization>,
+        counter: &meerkat_core::ModelRequestCounter,
+    ) -> Result<LlmStreamResult, AgentError> {
+        self.authorized_call(
+            messages,
+            tools,
+            max_tokens,
+            temperature,
+            provider_params,
+            authorization,
+            Some(counter),
+        )
+        .await
+    }
+
+    fn on_reasoning_effort_unavailable(&self) -> meerkat_core::ReasoningEffortUnavailable {
+        self.inner.on_reasoning_effort_unavailable()
+    }
+
+    async fn refresh_reasoning_effort_source(&self) {
+        self.inner.refresh_reasoning_effort_source().await;
     }
 
     fn request_pressure(

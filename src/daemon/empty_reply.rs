@@ -1,6 +1,6 @@
 //! A model reply the engine reads as empty, made diagnosable.
 //!
-//! Meerkat 0.9.19 fails a model call whose result has no visible text, no
+//! Meerkat 0.9.21 (as 0.9.19) fails a model call whose result has no visible text, no
 //! image and no tool call (`meerkat-core` `agent/state.rs`
 //! `response_reads_as_empty_output`): it retries the call, then ends the
 //! run with `AgentError::llm_empty_response`, whose words say nothing of
@@ -35,7 +35,7 @@ use crate::late::Late;
 const REASON_CHARS: usize = 64;
 
 /// Whether a reply of `blocks` that stopped for `stop` is empty, by the
-/// engine's rule: it mirrors `meerkat-core` 0.9.19 `agent/state.rs`
+/// engine's rule: it mirrors `meerkat-core` 0.9.21 `agent/state.rs`
 /// `response_reads_as_empty_output` (private there). A refusal, a content
 /// filter or a full context window is not empty (the engine fails those
 /// otherwise), nor is a paused server-tool turn with server tool content;
@@ -221,6 +221,24 @@ impl AgentLlmRequestAttempt for Observed {
         assistant_message_id: AssistantMessageId,
     ) -> Result<LlmStreamResult, AgentError> {
         let result = self.inner.stream_response(assistant_message_id).await;
+        self.replies.observe(
+            self.provider,
+            &self.model,
+            Some(assistant_message_id),
+            &result,
+        );
+        result
+    }
+
+    async fn stream_response_counted(
+        &self,
+        assistant_message_id: AssistantMessageId,
+        counter: &meerkat_core::ModelRequestCounter,
+    ) -> Result<LlmStreamResult, AgentError> {
+        let result = self
+            .inner
+            .stream_response_counted(assistant_message_id, counter)
+            .await;
         self.replies.observe(
             self.provider,
             &self.model,

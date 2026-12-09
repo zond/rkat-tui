@@ -23,7 +23,7 @@ use rkat_tui::ui::Effect;
 /// tool, about 56 KB (122 KB without rkat-tui's own deferral; `skill_read`
 /// adds 373 bytes, `compact_ready` 197): no schedule tool and none of the
 /// agent mob tools (neither `delegate` nor `fork_off` is offered); what is
-/// hidden (the eight schedule tools, 17 mob tools, about 67 KB) `/context`
+/// hidden (the eight schedule tools, 20 mob tools, about 86 KB) `/context`
 /// reports as hidden. Its session's catalog is inexact, so the engine
 /// defers nothing itself and its catalog control tools are absent. An
 /// `assign` helper's request carries neither hidden family nor the search
@@ -92,8 +92,9 @@ async fn an_agent_s_request_carries_every_tool_definition() {
     assert_eq!(comms, ["contacts", "send_message"], "{report}");
     // 8,977 bytes on 0.9.16 with `contacts` in place of `peers` (9,364
     // with `peers`; above 12,000 with `send_response`), and about 3,700
-    // without `reply_to_peer`.
-    assert!(bytes["comms"] < 4_500, "{report}");
+    // without `reply_to_peer`. 8,358 on 0.9.21: `send_message`'s
+    // description gained its attachments and its result's delivery marks.
+    assert!(bytes["comms"] < 9_000, "{report}");
     assert_eq!(main.tools_of("comms").len(), 2, "{report}");
     // rkat-tui's own: small, and kept so. The skill tool is one short
     // definition.
@@ -117,7 +118,7 @@ async fn an_agent_s_request_carries_every_tool_definition() {
         "{report}"
     );
     assert!(total < 56_700, "{report}");
-    // What is hidden: the eight schedule tools and 17 mob tools.
+    // What is hidden: the eight schedule tools and 20 mob tools.
     let session = rig.current_session().await;
     let hidden = deferral.hidden(&session);
     let hidden_report = format!("{hidden:?}");
@@ -131,8 +132,9 @@ async fn an_agent_s_request_carries_every_tool_definition() {
     use rkat_tui::daemon::context::ToolFamily;
     assert_eq!(of(ToolFamily::Schedule).tools, 8, "{hidden_report}");
     assert!(of(ToolFamily::Schedule).bytes > 30_000, "{hidden_report}");
-    // 17: `fork_off` is not offered.
-    assert_eq!(of(ToolFamily::Mob).tools, 17, "{hidden_report}");
+    // 20: `fork_off` is not offered; Meerkat 0.9.20 added
+    // `mob_member_inbox`, `mob_member_input_cause` and `mob_member_load`.
+    assert_eq!(of(ToolFamily::Mob).tools, 20, "{hidden_report}");
     assert!(of(ToolFamily::Mob).bytes > 25_000, "{hidden_report}");
     let hidden_bytes: usize = hidden.iter().map(|size| size.bytes).sum();
     // The persona's hint lines and the search tool cost a small fraction
@@ -207,6 +209,25 @@ async fn an_agent_s_request_carries_every_tool_definition() {
             "{who}: {report}"
         );
         for withheld in rkat_tui::approval::policy::SHELL_JOB_TOOLS {
+            assert!(
+                !request.tools.iter().any(|t| t == withheld),
+                "{who} is offered {withheld}: {report}"
+            );
+        }
+    }
+    // Meerkat 0.9.20's `no_action`: the agent has it (the gate refuses it
+    // in a run the user's words reached), a helper does not; neither has
+    // `memory_handover` (withheld for now) nor the comms tools not offered.
+    assert!(main.tools.iter().any(|t| t == "no_action"), "{report}");
+    assert!(
+        !helper.tools.iter().any(|t| t == "no_action"),
+        "{helper_bytes:?}"
+    );
+    for (who, request) in [("agent", main), ("helper", helper)] {
+        for withheld in rkat_tui::approval::policy::NOT_OFFERED
+            .into_iter()
+            .chain(rkat_tui::approval::policy::NOT_OFFERED_YET)
+        {
             assert!(
                 !request.tools.iter().any(|t| t == withheld),
                 "{who} is offered {withheld}: {report}"

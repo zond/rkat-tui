@@ -56,6 +56,36 @@ const NAME_RULE: &str =
 /// only `assign` reaches it, [`super::deferral::ForkRoutes`]).
 const FORK_OFF: &str = "fork_off";
 
+/// Send a fresh helper `name`, just seated, its first task as work. When
+/// the send is refused the helper is stopped (nothing would ever run it)
+/// and the call fails, saying so.
+async fn give_task(
+    handle: &meerkat_mob::MobHandle,
+    name: &str,
+    task: String,
+) -> Result<(), String> {
+    let identity = AgentIdentity::from(name);
+    let sent = match handle.member(&identity).await {
+        Ok(member) => member
+            .send(task, meerkat_core::types::HandlingMode::Queue)
+            .await
+            .map(drop),
+        Err(err) => Err(err),
+    };
+    match sent {
+        Ok(()) => Ok(()),
+        Err(err) => {
+            let key = crate::mobs::HelperKey::new(handle.mob_id().clone(), identity);
+            if let Err(stop) = crate::mobs::stop_helper(handle, &key).await {
+                tracing::warn!(helper = %key, error = %stop, "a helper whose task was refused stays seated");
+            }
+            Err(format!(
+                "the helper `{name}` was seated but its task was refused ({err}), so it was retired; call `assign` again"
+            ))
+        }
+    }
+}
+
 /// Why `name` is no helper's name (`None`: it is one).
 #[must_use]
 pub fn name_refusal(name: &str) -> Option<String> {
@@ -333,8 +363,13 @@ impl Assigner {
             })?;
         let seated = match start {
             HelperStart::Fresh => {
+                // Seated without a first message, its task sent as work
+                // once it is: from Meerkat 0.9.20 a first message is a
+                // kickoff, and each kickoff notice (`mob.kickoff_starting`,
+                // then `mob.kickoff_started`) wakes every wired peer for a
+                // model turn of its own, the caller's included. A task
+                // sent as work notifies nobody.
                 let mut spec = SpawnMemberSpec::new(role, AgentIdentity::from(name.as_str()))
-                    .with_initial_message(task)
                     .with_auto_wire_parent(true);
                 spec.model_override = model;
                 let witness = meerkat_mob::CreationSourceCapture::classify(
@@ -342,14 +377,18 @@ impl Assigner {
                 )
                 .into_admitted_witness(crate::tools::ASSIGN);
                 spec = spec.with_creation_source(witness);
-                handle
+                let spawned = handle
                     .spawn_spec_with_generated_owner_context(spec, caller.clone())
                     .await
                     .map(|_| ())
                     .map_err(|err| match err {
                         meerkat_mob::MobError::MemberAlreadyExists(_) => name_in_use(&name),
                         err => format!("the helper `{name}` was not started: {err}"),
-                    })
+                    });
+                match spawned {
+                    Ok(()) => give_task(&handle, &name, task).await,
+                    Err(err) => Err(err),
+                }
             }
             HelperStart::Fork => self.fork(caller, id, context, &name, task).await,
         };

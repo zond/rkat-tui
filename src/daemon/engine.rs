@@ -1098,13 +1098,13 @@ fn mob_state(
     // The engine's WorkGraph Flow reconciler is not started. Nothing here
     // can create a flow binding for it to recover (the
     // `meerkat_workgraph_flow_*` tools exist only on the engine's public MCP
-    // surface, which this daemon does not serve), and in Meerkat 0.9.19 its
-    // loop never sleeps once the mob's machine state has changed once: each
-    // pass waits on a clone of the mob handle's own state receiver, which
-    // has never marked a state as seen, so the wait is over at once and the
-    // loop reopens `workgraph.sqlite3` about 800 times a second (one core
-    // busy in an idle daemon). `docs/evidence.md`, "An idle daemon at 100%
-    // CPU".
+    // surface, which this daemon does not serve). Through Meerkat 0.9.19 its
+    // loop never slept once the mob's machine state had changed (one core
+    // busy in an idle daemon; lukacf/meerkat#2651, `docs/evidence.md`, "An
+    // idle daemon at 100% CPU"); 0.9.20 fixed it (`meerkat-mob-mcp`
+    // `workgraph_flow.rs`: each pass brings its state receivers up to date
+    // before it waits), but nothing here needs the reconciler, so it stays
+    // off.
     runtime.set_mob_state(Arc::clone(&state));
     Ok(state)
 }

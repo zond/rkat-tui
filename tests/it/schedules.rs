@@ -117,10 +117,29 @@ async fn a_schedule_the_agent_creates_fires_its_turn() {
     );
     let outcome = rig.turn_finished().await;
     assert_eq!(outcome.unwrap().text, "checked");
-    let last = llm.requests()[2].last().cloned().unwrap();
+    // The prompt is the run's last conversational message; Meerkat 0.9.20
+    // adds the request-only `Scheduled wake: {…}` line after it (never
+    // stored).
+    let request = &llm.requests()[2];
+    let last = request
+        .iter()
+        .rev()
+        .find(|message| {
+            !matches!(message, meerkat_core::Message::User(user)
+                if user.text_content().starts_with("Scheduled wake: "))
+        })
+        .cloned()
+        .unwrap();
     assert!(
         matches!(&last, meerkat_core::Message::User(user) if user.text_content() == "check the build"),
         "{last:?}"
+    );
+    assert!(
+        request.last().is_some_and(
+            |message| matches!(message, meerkat_core::Message::User(user)
+            if user.text_content().starts_with("Scheduled wake: "))
+        ),
+        "{request:?}"
     );
     // The audit log names the run's trigger.
     let triggered: Vec<_> = audit_lines(&ws.root)

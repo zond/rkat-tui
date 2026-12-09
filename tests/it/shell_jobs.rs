@@ -51,13 +51,14 @@ async fn a_background_shell_is_refused_and_the_job_tools_are_withheld() {
         seen[0].schemas[shell]
     );
 
-    // The engine refuses it before the gate sees it: the agent's catalog
-    // lost the shell's background mode (the engine ask in the evidence;
-    // when this changes, the gate's own refusal below applies to the agent
-    // too). Nothing ran.
+    // The gate refuses it, typed, with what to do instead. Through Meerkat
+    // 0.9.19 the engine refused it first (the agent's catalog lost the
+    // shell's background mode beside the mob tools); 0.9.20 keeps the
+    // mode, so the gate's own refusal applies to the agent too. Nothing
+    // ran.
     let refused = common::tool_text(&seen[1].messages, "bg");
     assert!(
-        refused.contains("requested tool execution mode Detached is not supported"),
+        refused.contains(rkat_tui::approval::policy::BACKGROUND_SHELL_UNAVAILABLE),
         "{refused}"
     );
     // The foreground command after it ran: the refusal is the background

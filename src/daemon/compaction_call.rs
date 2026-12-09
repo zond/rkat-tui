@@ -4,9 +4,10 @@
 //! Anthropic, sent without a prompt-cache write nothing reads
 //! ([`without_cache_write`]).
 //!
-//! Meerkat 0.9.19 sends the summary request through the session's
+//! Meerkat 0.9.21 sends the summary request through the session's
 //! decorated client (`meerkat-core` `agent/compact.rs`,
-//! `stream_response_authorized`) with no tools, its own provider params
+//! `stream_response_authorized`, or `stream_response_authorized_counted`
+//! when the run counts its model requests) with no tools, its own provider params
 //! and a rewritten history that ends in the compactor's prompt. The engine
 //! validates the call's full usage, but `CompactionCompleted` carries only
 //! its output (`summary_tokens`). The wrapper records each summary call's

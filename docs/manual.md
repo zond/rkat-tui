@@ -370,7 +370,20 @@ the command in the foreground or `assign` a helper to it.
 - read-only shell commands (`cat`, `ls`, `rg`, `git status|diff|log`, …),
   also with output redirected into the scratch directory or a leading
   `TMPDIR=<scratch directory>`; `cargo build|test|nextest|check|clippy`
-  while builds are trusted (`auto.trust_project_builds`).
+  while builds are trusted (`auto.trust_project_builds`);
+- `no_action`, by which an agent ends a turn nobody typed (a helper's
+  note, another agent's message, a schedule) without acting. In a run
+  your words reached (one you started, or one your message joined or
+  waits behind) it is refused and the agent is told to answer you;
+  helpers do not have it.
+
+A shell call may give its command text on standard input (`stdin`: a
+script for `sh -s` or `python3 -`, data for a filter). That text is judged
+as part of what runs: such a call is never tier 1, a deny rule matches the
+text as it matches a command, an allow rule allows the call only when it
+covers the text too, and the classifier reviews the command with it. The
+dialog shows the text below the command, and offers no rule for such a
+call ("allow and add a rule" allows it once).
 
 Once the agent's shell changes or reads git's configuration, or writes
 under `.git/`, that conversation's git commands leave tier 1: git runs
@@ -3430,9 +3443,12 @@ peer's message as a colleague's, not as your instruction. This is
 guidance, not a gate. The daemon tells every agent when another joins or
 leaves, and nothing more.
 
-The engine's `send_request`, `send_response`, `reply_to_peer`, `peers`
-and `list_members` are not offered; agents answer with `send_message`
-and find each other with `contacts`.
+The engine's `send_request`, `send_response`, `reply_to_peer`, `peers`,
+`list_members`, `acknowledge_arrival` and `send_status` are not offered;
+agents answer with `send_message` and find each other with `contacts`.
+Nor, for now, is the engine's `memory_handover` (an agent's own notes
+carried across a compaction): the [preparation for a
+compaction](#preparing-for-a-compaction) does that job.
 
 ### `contacts`
 

@@ -19,8 +19,11 @@
 //!
 //! The empty answer is recognised by its typed cause where there is one:
 //! a run failed at the first empty answer reports the provider error kind
-//! `IncompleteResponse` with the engine's `reason` detail. Only prose says
-//! it elsewhere, so there the engine's words are read ([`EMPTY_ANSWER`]):
+//! `IncompleteResponse`, whose details carry the stable cause
+//! `empty_provider_response` for a natural stop (Meerkat 0.9.21) and the
+//! engine's `reason` words for every empty reply (an abnormal stop with
+//! nothing in it has the words alone, so they are read too). Only prose
+//! says it elsewhere, so there the engine's words are read ([`EMPTY_ANSWER`]):
 //! a retry's schedule carries only `RetryableProviderError` and that
 //! message, and a run failed after its retries reports only the terminal
 //! cause `RetryExhausted`, the retried error in its message.
@@ -55,10 +58,13 @@ pub fn is_empty_answer(report: &AgentErrorReport) -> bool {
             provider_error_kind: LlmProviderErrorKind::IncompleteResponse,
             provider_error,
             ..
-        }) => provider_error
-            .get("reason")
-            .and_then(serde_json::Value::as_str)
-            .is_some_and(|reason| reason.contains(EMPTY_ANSWER)),
+        }) => {
+            empty_provider_response(provider_error)
+                || provider_error
+                    .get("reason")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|reason| reason.contains(EMPTY_ANSWER))
+        }
         // After its retries the run's report keeps only the terminal
         // cause (`RetryExhausted`), not the provider's kind: the message
         // is all that says which error was retried.
@@ -68,6 +74,20 @@ pub fn is_empty_answer(report: &AgentErrorReport) -> bool {
         }) => report.message.ends_with(EMPTY_ANSWER),
         _ => false,
     }
+}
+
+/// Whether an `IncompleteResponse` provider error's details carry the
+/// engine's typed cause of a normally stopped reply with no usable output
+/// (`empty_provider_response`, Meerkat 0.9.21). The engine sets it only
+/// for a natural stop (`end_turn`, a stop sequence); its other empty
+/// replies (an abnormal stop with nothing in it) say so in words alone.
+fn empty_provider_response(provider_error: &serde_json::Value) -> bool {
+    use serde::Deserialize as _;
+    provider_error
+        .get("cause")
+        .filter(|cause| cause.is_string())
+        .and_then(|cause| meerkat_core::error::LlmProviderErrorCause::deserialize(cause).ok())
+        == Some(meerkat_core::error::LlmProviderErrorCause::EmptyProviderResponse)
 }
 
 /// Whether a retry is of an empty answer (only its message says so).
@@ -267,6 +287,22 @@ mod tests {
             provider_error: serde_json::json!({"reason": "the stream ended early"}),
         }));
         assert!(!is_empty_answer(&other));
+        // The stable cause alone is enough (Meerkat 0.9.21), whatever the
+        // words; a cause this build does not know is not read as it.
+        let caused = |cause: serde_json::Value| {
+            report(Some(AgentErrorReason::LlmProviderError {
+                provider_error_kind: LlmProviderErrorKind::IncompleteResponse,
+                provider_error_retryability:
+                    meerkat_core::error::LlmProviderErrorRetryability::Retryable,
+                provider_error: serde_json::json!({"reason": "other words", "cause": cause}),
+            }))
+        };
+        assert!(is_empty_answer(&caused(serde_json::json!(
+            "empty_provider_response"
+        ))));
+        assert!(!is_empty_answer(&caused(serde_json::json!(
+            "a_future_code"
+        ))));
         assert!(!is_empty_answer(&report(None)));
         assert!(!is_empty_answer(&report(Some(
             AgentErrorReason::LlmAuthError
