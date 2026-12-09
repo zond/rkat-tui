@@ -452,6 +452,8 @@ pub struct HelperRegistry {
     roots: RwLock<HashMap<HelperKey, SessionId>>,
     /// Whom each helper and each agent-created mob works for.
     bindings: HelperBindings,
+    /// The fresh helpers' starts under way ([`super::starts`]).
+    starts: super::starts::HelperStarts,
     /// Running helpers, in spawn order.
     live: Mutex<IndexMap<HelperKey, HelperTag>>,
     /// Each destroyed mob, as the host's after-destroy hook reports it
@@ -502,6 +504,7 @@ impl HelperRegistry {
     #[must_use]
     pub fn persistent(realm_root: &Path) -> Self {
         let mut registry = Self::with_bindings(HelperBindings::open_or_empty(realm_root));
+        registry.starts = super::starts::HelperStarts::open(realm_root);
         registry.scratch =
             crate::approval::scratch::ScratchDirs::in_temp(realm_root.display().to_string());
         registry
@@ -512,6 +515,7 @@ impl HelperRegistry {
             sessions: RwLock::new(HashMap::new()),
             roots: RwLock::new(HashMap::new()),
             bindings,
+            starts: super::starts::HelperStarts::in_memory(),
             live: Mutex::new(IndexMap::new()),
             destroyed: tokio::sync::broadcast::channel(DESTROYED_QUEUE).0,
             scratch: crate::approval::scratch::ScratchDirs::off(),
@@ -556,6 +560,12 @@ impl HelperRegistry {
     #[must_use]
     pub fn endings(&self) -> &std::sync::Arc<super::endings::HelperEndings> {
         &self.endings
+    }
+
+    /// The fresh helpers' starts under way ([`super::starts`]).
+    #[must_use]
+    pub fn starts(&self) -> &super::starts::HelperStarts {
+        &self.starts
     }
 
     /// The user's messages to helpers that wait for an answer

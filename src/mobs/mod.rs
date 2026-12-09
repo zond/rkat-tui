@@ -57,6 +57,9 @@
 //!   ([`endings`]).
 //! - **The user's own words.** The user may write to a helper from its
 //!   view; its answer is followed and told to its caller ([`direct`]).
+//! - **Starts that converge.** A fresh helper's start is recorded until
+//!   its task was sent; one a stopped daemon left unfinished is retired
+//!   at the next start and its caller told ([`starts`]).
 
 pub mod registry;
 
@@ -67,6 +70,7 @@ pub mod direct;
 pub mod endings;
 pub(crate) mod follow;
 pub mod profiles;
+pub mod starts;
 
 use std::sync::Arc;
 

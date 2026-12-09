@@ -6578,8 +6578,9 @@ releases' sources and changelog (0.9.20 and 0.9.21):
   helper's task waits for its answer). `acknowledge_arrival` and
   `send_status`: `NOT_OFFERED`; the comms section that teaches them is
   cut whole by `comms_text`. `memory_handover`: classified read-only,
-  withheld at first, then offered to the agents ("`memory_handover` in
-  the prepare step" below). `mob_member_inbox`, `mob_member_input_cause`,
+  withheld, offered to the agents for one unreleased commit, withheld
+  again until lukacf/meerkat#3507 (`NOT_OFFERED_UNTIL_3507`; "`memory_handover`
+  in the prepare step" below). `mob_member_inbox`, `mob_member_input_cause`,
   `mob_member_load`: reads with `mob_check_member`'s admission, read-only,
   hidden behind `tool_search` with the other mob tools (20 now).
 - **The shell's `stdin`.** `ShellArgs` and `ActionKind::Shell` carry it;
@@ -6595,9 +6596,36 @@ releases' sources and changelog (0.9.20 and 0.9.21):
   the caller two extra turns (found by `assign::an_assigned_helper_runs_beside_its_parent_talks_both_ways_and_retires_when_done`,
   whose parent woke on them and assigned again). The task now goes as
   work once the helper is seated (`assign::give_task`); a refused send
-  retires the helper. The cost: a daemon killed between the seat and the
-  send leaves the helper idle without its task (its parent is told it
-  went idle with no answer).
+  retires the helper. The cost was a gap: a daemon killed between the
+  seat and the send left the helper seated without its task. Closed by a
+  record of starts under way (`mobs::starts`, `<realm>/tui_helper_starts.json`,
+  the owner's idea): written atomically before the seat, naming the
+  helper, its tag (owner, path, kind) and the daemon run; removed once
+  the send is accepted, the seat failed, or a refused send's helper was
+  retired (one the engine would not retire keeps its record, so the
+  in-process failure goes the same way). A record of starts, not of
+  helpers started properly, so an earlier build's helpers are never
+  taken for unfinished ones; the run id keeps a leftover apart from a
+  start of this run under the same name. At a start every leftover's
+  helper, still seated, is settled with nothing told, its retire owed
+  and made, right after the mobs are restored and before any agent is
+  admitted or client served (`starts::retire_unfinished`); once the
+  agents are admitted (each marked interrupted) its caller is told
+  through the endings' own path as a failure
+  (`endings::START_UNFINISHED`: retired, did no work, `assign` again if
+  still wanted), which holds the note for the user's next message, and
+  the record goes. A retire the engine refuses keeps the record for the
+  next start; an unreadable file is logged and taken as empty. Not
+  closed: the window between the mob's restore and that retire, in which
+  a run the engine resumed could reach the helper (no engine hook comes
+  earlier). Forks have no such gap: `fork_member_then_run_detached` takes
+  the task out of the spec (no kickoff) and seats the child and admits
+  its turn on one task a dropped call cannot cancel, its job durable
+  (`ForkJobRecord`). Pinned by
+  `assign::a_start_the_daemon_stopped_before_the_task_is_retired_and_its_caller_told`
+  (with the test switch `HelperStarts::stop_before_task`: the start goes
+  no further once seated, the record stays) and
+  `starts::tests::{an_unsettled_start_is_left_over_for_the_next_run_only, a_settled_start_leaves_no_record, a_damaged_or_unreadable_file_is_taken_as_none}`.
 - **The operation-owner hold.** 0.9.20 holds a member whose operation
   owner (the session that seated it: an `assign` helper's caller) was
   retired or respawned: deliveries and wakes are refused
@@ -6666,11 +6694,11 @@ is in the visible surface, as a `SystemNotice` naming the tool. Nothing
 public turns it off for a session that has the tool (a facade build
 refuses a compactor of the host's, `agent_builder.rs` `compactor`).
 
-What we chose. The agents have the tool, direct (not behind
-`tool_search`), read-only to the gate; every helper is denied it
-(`policy::HELPER_WITHHELD`, beside `no_action`: the prepare step is the
-agents'), so no helper gets the engine's notice. `NOT_OFFERED_YET` is
-gone. The prepare request gains `prepare::HANDOVER_LINE` between the
+What was built (c3074a4, never released). The agents had the tool,
+direct (not behind `tool_search`), read-only to the gate; every helper
+was denied it (`policy::HELPER_WITHHELD`, beside `no_action`: the
+prepare step is the agents'), so no helper got the engine's notice.
+`NOT_OFFERED_YET` was gone. The prepare request gained `prepare::HANDOVER_LINE` between the
 user's instruction and `READY_SUFFIX` ("record … or bring it up to
 date": the engine may have asked first), the reminder
 `REMINDER_HANDOVER` before its unchanged closing (stored reminders of
@@ -6688,17 +6716,37 @@ The UI's folded compaction line and its restore read only the summary
 row's text blocks (`ui::transcript::summary_row_text`), not the
 handover's JSON.
 
-Tests: `compact_prepare::the_handover_recorded_before_compact_ready_reaches_the_next_contexts`
-(the request names the tool; the call is admitted with no question and
+Its tests (gone with it): `compact_prepare::the_handover_recorded_before_compact_ready_reaches_the_next_contexts`
+(the request named the tool; the call was admitted with no question and
 answered by its receipt; kept verbatim after the `compact_ready`
-compaction; on the summary row, exactly, after a later `/compact`),
+compaction; on the summary row, exactly, after a later `/compact`) and
 `compact_prepare::without_an_instruction_the_engine_s_notice_stands_alone`
-(at 37.5k of a 50k trigger, once per cycle),
-`tool_costs::an_agent_s_request_carries_every_tool_definition` (the agent
-has both `HELPER_WITHHELD` tools, a helper neither; `memory_handover`
-1,805 bytes, the memory family 2,809, the request 37,279),
+(at 37.5k of a 50k trigger, once per cycle). Measured then:
+`memory_handover` 1,805 bytes on every request, the agent's request
+37,279.
+
+Withdrawn (the owner's decision, the same day). The owner prefers the
+smart compaction alone: the user's instruction, at the user's level, the
+model saying when it is ready; the engine's fixed notice is a second
+request in other words at another level. As long as the tool is visible
+the notice comes, so the tool is withheld from every member again,
+classified read-only, under `policy::NOT_OFFERED_UNTIL_3507`; withheld,
+`tell_compaction_is_near` returns at once. Asked upstream:
+lukacf/meerkat#3507 (filed 2026-12-09), a host switch for the notice
+that keeps the tool; when it ships the tool can be offered with the
+notice off and the handover folded into the prepare step as above.
+`HANDOVER_LINE` and `REMINDER_HANDOVER` are gone, as is the persona's
+sentence; nothing released carried those wordings, so no stored state
+needs them recognised (the reminder's closing, which recognition reads,
+never changed). Kept: `ui::transcript::summary_row_text` (a summary row
+of a session that had the tool still reads as its text alone).
+
+Tests now: `compact_prepare::no_member_has_memory_handover_and_the_engine_s_notice_never_comes`
+(past 75% of a 50k trigger, with and without `compact_prepare`, no
+request offers the tool or carries the notice),
+`tool_costs::an_agent_s_request_carries_every_tool_definition` (neither
+the agent nor a helper is offered `NOT_OFFERED_UNTIL_3507`; the memory
+family is `memory_search` alone),
 `prepare::tests::a_crossing_fires_once_and_re_arms_below` and
-`one_reminder_at_the_midpoint_and_none_after` (the texts),
-`persona::tests::the_compaction_section_names_memory_search_only_with_memory`.
-`compact::the_summary_request_carries_no_tools_and_its_own_params`
-passes unchanged.
+`one_reminder_at_the_midpoint_and_none_after` (the texts name no
+handover), `persona::tests::the_compaction_section_names_memory_search_only_with_memory`.

@@ -40,8 +40,8 @@ pub const NESTING_TOOLS: [&str; 6] = [
 /// every helper's, a scheduled helper target's):
 /// [`crate::approval::policy::TUI_OWNED_BUILTINS`], the shell's job controls
 /// ([`crate::approval::policy::SHELL_JOB_TOOLS`]) and the engine tools
-/// rkat-tui does not offer ([`crate::approval::policy::NOT_OFFERED`])
-/// denied.
+/// rkat-tui does not offer ([`crate::approval::policy::NOT_OFFERED`],
+/// [`crate::approval::policy::NOT_OFFERED_UNTIL_3507`]) denied.
 #[must_use]
 pub fn tool_access_policy() -> meerkat_core::ops::ToolAccessPolicy {
     meerkat_core::ops::ToolAccessPolicy::DenyList(
@@ -49,6 +49,7 @@ pub fn tool_access_policy() -> meerkat_core::ops::ToolAccessPolicy {
             .into_iter()
             .chain(crate::approval::policy::SHELL_JOB_TOOLS)
             .chain(crate::approval::policy::NOT_OFFERED)
+            .chain(crate::approval::policy::NOT_OFFERED_UNTIL_3507)
             .collect::<meerkat_core::ToolNameSet>(),
     )
 }

@@ -201,6 +201,11 @@ pub fn plain_reason(reason: &str) -> String {
     }
 }
 
+/// Why a helper whose start the daemon did not finish ended
+/// ([`HelperEndings::start_unfinished`]), as its parent's note says it
+/// ("Your helper `x` failed: …").
+pub const START_UNFINISHED: &str = "it was started, but the daemon stopped before it got its task, so it was retired and did no work; call `assign` again if the work is still wanted";
+
 /// One helper's ending, for the daemon to tell its parent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ended {
@@ -1374,6 +1379,23 @@ impl HelperEndings {
             }
             None => false,
         }
+    }
+
+    /// The fresh helper `key` (`tag`) was seated by an earlier daemon that
+    /// stopped before it sent the helper its task, and it was retired at
+    /// this start ([`super::starts::retire_unfinished`]): its parent is
+    /// told so, as a failure ([`START_UNFINISHED`]), whatever else settled
+    /// it meanwhile.
+    pub fn start_unfinished(&self, key: &HelperKey, tag: HelperTag) {
+        let _ = self.settle(key);
+        self.tell(Ended {
+            key: key.clone(),
+            tag,
+            how: How::Failed {
+                reason: START_UNFINISHED.to_string(),
+            },
+            with: Vec::new(),
+        });
     }
 
     /// The helper `key` is ended with the conversation it worked for (its

@@ -28,24 +28,21 @@
 - An agent's `mob_*` tools include three reads of a member: its inbox,
   what one of its inputs answers, and its load. Like the other `mob_*`
   tools they wait behind `tool_search`.
-- The engine's `acknowledge_arrival` and `send_status` are not offered;
-  the engine's text about them is not sent either.
-- Agents have the engine's `memory_handover`: their own notes
-  (obligations to you, decisions, next actions, ids such as helper names,
-  task ids and file paths) that every compaction carries exactly, beside
-  the summary. The preparation for a compaction (`[auto]
-  compact_prepare`) asks the agent to record or update it before
-  `compact_ready`, and the agents' instructions say it comes through.
-  Calling it needs no approval. The engine itself also asks for it once
-  per compaction cycle, at three quarters of its own threshold (60% of
-  the window by default, before the preparation's 70%), so with no
-  `compact_prepare` set that is the one request the agent gets. Helpers
-  do not have it. The compaction's folded line shows the summary's text
-  only.
+- The engine's `acknowledge_arrival`, `send_status` and
+  `memory_handover` are not offered; the engine's text about them is not
+  sent either. Offered, `memory_handover` would bring the engine's own
+  fixed "your context is close to being compacted" request, which cannot
+  be turned off yet (lukacf/meerkat#3507); the preparation for a
+  compaction (`[auto] compact_prepare`) stays the one request an agent
+  gets.
 - An `assign` helper's task is sent to it as its first message once it is
   seated, no longer as the engine's kickoff: from Meerkat 0.9.20 a kickoff
   notifies every wired member twice (starting, started), and each notice
-  cost the calling agent a model turn of its own.
+  cost the calling agent a model turn of its own. The start is recorded
+  until the task is sent, so a daemon that stops in between does not
+  leave a helper with nothing to do: the next start retires it, and the
+  agent that called `assign` is told, with your next message, to call it
+  again if the work is still wanted.
 - A message the engine ends because its run, resumed after a restart,
   failed says so in plain words: whether it was carried out is not known,
   so it is not run again.

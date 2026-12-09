@@ -735,6 +735,19 @@ impl HeldNotes {
         (!texts.is_empty()).then(|| texts.join("\n\n"))
     }
 
+    /// Tests: the notes held for `agent`, joined, not taken.
+    #[cfg(any(test, feature = "test-support"))]
+    fn peek(&self, agent: &str) -> String {
+        self.held
+            .lock()
+            .notes
+            .iter()
+            .filter(|held| held.agent == agent)
+            .map(|held| held.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    }
+
     /// Whether a note is held for `agent`.
     pub(crate) fn holds(&self, agent: &str) -> bool {
         self.held
@@ -880,6 +893,14 @@ impl Agents {
     #[must_use]
     pub fn take_held(&self, name: &str, session: &SessionId) -> Option<String> {
         self.held.take(name, session, None)
+    }
+
+    /// The notes of helpers' endings held for `name`, not taken: what a
+    /// test waits on.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn held_notes(&self, name: &str) -> String {
+        self.held.peek(name)
     }
 
     /// Tell each parent of `batch` its helpers' endings (one note per

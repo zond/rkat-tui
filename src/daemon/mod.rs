@@ -597,6 +597,12 @@ impl Daemon {
         let (mut composed, deliveries) = engine::compose(parts, options.policy)?;
         let audit = composed.audit.clone();
         mob::ensure_mob(&composed.state, &composed.root).await?;
+        // The helpers an earlier daemon seated and stopped before giving
+        // their task are retired before any agent is admitted or client
+        // served; their callers are told once the agents are
+        // (`start_agents`).
+        let unfinished =
+            crate::mobs::starts::retire_unfinished(&composed.state, &composed.root.registry).await;
         // After the mobs are restored: the follower's first read sees them.
         let follow = true;
         #[cfg(any(test, feature = "test-support"))]
@@ -684,6 +690,7 @@ impl Daemon {
         let first_agent = start_agents(
             &agents,
             &composed,
+            unfinished,
             #[cfg(any(test, feature = "test-support"))]
             options.test.before_catalogs.clone(),
         )
@@ -1152,6 +1159,7 @@ fn open_wires(
 async fn start_agents(
     agents: &Arc<agents::Agents>,
     composed: &engine::Composed,
+    unfinished: Vec<crate::mobs::starts::StartRecord>,
     #[cfg(any(test, feature = "test-support"))] before_catalogs: Option<Arc<tokio::sync::Notify>>,
 ) -> Result<FirstAgent, DaemonError> {
     let (first, session, created) = agents.start().await?;
@@ -1167,6 +1175,16 @@ async fn start_agents(
     // ended with the user's next message (each restored agent is marked
     // interrupted as it is admitted, `Agents::start`).
     agents.settle_left_helpers().await;
+    // The helpers whose start the last daemon did not finish, retired
+    // before the agents were admitted: each caller is told (with the
+    // user's next message, as above), and the record goes.
+    let registry = &agents.core().registry;
+    for record in unfinished {
+        registry
+            .endings()
+            .start_unfinished(&record.key, record.tag.clone());
+        registry.starts().resolved(&record);
+    }
     // Their tool catalogs. An idle agent's is read at once, before the
     // daemon serves; but the engine's read waits behind a running turn
     // (`live_visible_tool_defs`, up to `CATALOG_READ`), and a run the

@@ -375,10 +375,7 @@ the command in the foreground or `assign` a helper to it.
   note, another agent's message, a schedule) without acting. In a run
   your words reached (one you started, or one your message joined or
   waits behind) it is refused and the agent is told to answer you;
-  helpers do not have it;
-- `memory_handover`, an agent's notes for its next context
-  ([Preparing for a compaction](#preparing-for-a-compaction)); helpers
-  do not have it.
+  helpers do not have it.
 
 A shell call may give its command text on standard input (`stdin`: a
 script for `sh -s` or `python3 -`, data for a filter). That text is judged
@@ -1449,7 +1446,12 @@ run shows as one folded line (`✓ helper review-x finished: …`), which a
 click or Ctrl-O opens.
 
 A helper still running when the daemon stops is run on by the engine at
-the next start, and its answer comes as a note.
+the next start, and its answer comes as a note. A fresh helper is seated
+first and given its task right after; one the daemon stopped in between
+(it was killed, or crashed) has no task, so the next start retires it and
+its caller is told, in a note with your next message, that it did no
+work and that `assign` can be called again (`tui_helper_starts.json` in
+the workspace's state holds such starts until they are settled).
 
 ### Interrupting and stopping
 
@@ -2500,9 +2502,8 @@ nothing of either.
 Each compaction is one folded line, `✓ compacted: 379 → 68 messages (3.2k summary tokens) ▸`;
 a click or Ctrl-O shows the summary the agent goes on from, and `/export`
 includes it. Nothing is added to the conversation afterwards: the agent's
-instructions already tell it to carry on with the task, rely on its
-handover, find earlier details with `memory_search`, and retire helpers
-it no longer needs.
+instructions already tell it to carry on with the task, find earlier
+details with `memory_search`, and retire helpers it no longer needs.
 
 **`/context`** shows the gauge, the policy, and what the context holds:
 the system prompt, the messages, the tool definitions every request
@@ -2536,30 +2537,11 @@ on its own too; below 20% of the window it does nothing. A
 first, and a start-up notice says so. Helpers and forks get no
 instruction.
 
-**The handover.** Before `compact_ready` the request (and the reminder)
-also asks the agent to record its handover with `memory_handover`, or
-bring it up to date: its obligations to you, the decisions made, its next
-actions, and the ids it will need again (helper names, task ids, file
-paths). The summary is written for the agent and can miss these; the
-handover is the agent's own and comes through every compaction exactly
-as written. While the call is among the recent turns a compaction keeps,
-it stays in the context as it was; once a compaction folds it, the
-handover rides on the summary, and later compactions carry it on. The
-call needs no approval, and the agents' instructions say they can rely on
-it. Helpers do not have it.
-
-Meerkat asks for the handover too, once per compaction cycle, when the
-context reaches three quarters of its own threshold, and this cannot be
-turned off while the agent has the tool:
-
-| Configuration | What the agent is asked |
-|---|---|
-| no `compact_prepare` (the default) | Meerkat's request alone: at 60% of the window with `compact = "native"`, at three quarters of `compact_auto_percent` with `"auto"` (63.75% at 85%) |
-| `compact_prepare` set, `"native"` or `"auto"` | Meerkat's request first (60% or 63.75%), then the preparation at `compact_prepare_at` (70%), which asks to bring the handover up to date; a `compact_prepare_at` below Meerkat's point comes first instead, and an agent that compacts promptly gets no second request |
-| `"warn"` | Meerkat's threshold is never reached, so it asks only when a request's size in bytes reaches 60% of the provider's request limit (images, mostly); with `compact_prepare` set, the preparation is the request |
-
-The compaction's folded line shows the summary's text only; the handover
-is in the conversation's record.
+This is the only request an agent gets before a compaction. Meerkat has a
+fixed request of its own (at three quarters of its threshold, to record
+the agent's notes with its `memory_handover` tool), which it gives only
+to an agent that has that tool; rkat-tui does not offer the tool until
+Meerkat can leave that request out (lukacf/meerkat#3507).
 
 The keys layer like the other compaction keys (your `tui.toml`, the
 realm's, `--set`, the project's `.rkat/tui.toml`). In the TUI, these
@@ -3475,6 +3457,10 @@ leaves, and nothing more.
 The engine's `send_request`, `send_response`, `reply_to_peer`, `peers`,
 `list_members`, `acknowledge_arrival` and `send_status` are not offered;
 agents answer with `send_message` and find each other with `contacts`.
+Nor is the engine's `memory_handover` (an agent's own notes carried
+across a compaction): offered, it brings a fixed request of the engine's
+that cannot be turned off yet, and the [preparation for a
+compaction](#preparing-for-a-compaction) does that job.
 
 ### `contacts`
 

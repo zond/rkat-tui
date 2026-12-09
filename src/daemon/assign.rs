@@ -17,7 +17,13 @@
 //!   before the spawn, so two calls of one step cannot both take the last
 //!   one or one name, and a failed or cancelled call lets both go.
 //! - **Fresh.** Through the mob host's spawn, wired to its spawner both
-//!   ways (`auto_wire_parent`), exactly as the engine seats any member.
+//!   ways (`auto_wire_parent`), exactly as the engine seats any member,
+//!   with no first message (a kickoff's notices wake every wired peer);
+//!   its task is sent as work once it is seated. The start is recorded
+//!   until the task's send settles it ([`crate::mobs::starts`]): one a
+//!   stopped daemon left unfinished is retired at the next start and its
+//!   caller told. A fork has no such gap: the engine seats it and admits
+//!   its task's turn in one step of its own (no kickoff either).
 //! - **Fork.** Through the engine's own `fork_off` of the caller's mob tool
 //!   surface ([`super::deferral::ForkRoutes`]), with this call's dispatch
 //!   context: the engine forks the caller's committed transcript, runs the
@@ -56,15 +62,19 @@ const NAME_RULE: &str =
 /// only `assign` reaches it, [`super::deferral::ForkRoutes`]).
 const FORK_OFF: &str = "fork_off";
 
-/// Send a fresh helper `name`, just seated, its first task as work. When
-/// the send is refused the helper is stopped (nothing would ever run it)
-/// and the call fails, saying so.
+/// Send a fresh helper `name`, just seated, its first task as work, and
+/// settle its start's record ([`crate::mobs::starts`]). When the send is
+/// refused the helper is stopped (nothing would ever run it) and the call
+/// fails, saying so; one the engine would not retire keeps its record, so
+/// the next start retires it.
 async fn give_task(
     handle: &meerkat_mob::MobHandle,
+    starts: &crate::mobs::starts::HelperStarts,
     name: &str,
     task: String,
 ) -> Result<(), String> {
     let identity = AgentIdentity::from(name);
+    let key = HelperKey::new(handle.mob_id().clone(), identity.clone());
     let sent = match handle.member(&identity).await {
         Ok(member) => member
             .send(task, meerkat_core::types::HandlingMode::Queue)
@@ -73,11 +83,16 @@ async fn give_task(
         Err(err) => Err(err),
     };
     match sent {
-        Ok(()) => Ok(()),
+        Ok(()) => {
+            starts.done(&key);
+            Ok(())
+        }
         Err(err) => {
-            let key = crate::mobs::HelperKey::new(handle.mob_id().clone(), identity);
-            if let Err(stop) = crate::mobs::stop_helper(handle, &key).await {
-                tracing::warn!(helper = %key, error = %stop, "a helper whose task was refused stays seated");
+            match crate::mobs::stop_helper(handle, &key).await {
+                Ok(()) => starts.done(&key),
+                Err(stop) => {
+                    tracing::warn!(helper = %key, error = %stop, "a helper whose task was refused stays seated: the next start retires it");
+                }
             }
             Err(format!(
                 "the helper `{name}` was seated but its task was refused ({err}), so it was retired; call `assign` again"
@@ -368,7 +383,22 @@ impl Assigner {
                 // kickoff, and each kickoff notice (`mob.kickoff_starting`,
                 // then `mob.kickoff_started`) wakes every wired peer for a
                 // model turn of its own, the caller's included. A task
-                // sent as work notifies nobody.
+                // sent as work notifies nobody. The start is recorded
+                // first, until the task's send settles it: a daemon that
+                // stops in between leaves a helper with no task, which the
+                // next start retires, telling its caller
+                // (`crate::mobs::starts`).
+                let mut label_path = path.clone();
+                label_path.push(name.clone());
+                let tag = crate::mobs::HelperTag {
+                    owner: owner.clone(),
+                    path: label_path,
+                    model: model.clone().unwrap_or_default(),
+                    kind,
+                };
+                self.registry.starts().begin(&key, &tag).map_err(|err| {
+                    format!("the helper `{name}` was not started: its start could not be recorded ({err}); call `assign` again")
+                })?;
                 let mut spec = SpawnMemberSpec::new(role, AgentIdentity::from(name.as_str()))
                     .with_auto_wire_parent(true);
                 spec.model_override = model;
@@ -386,8 +416,20 @@ impl Assigner {
                         err => format!("the helper `{name}` was not started: {err}"),
                     });
                 match spawned {
-                    Ok(()) => give_task(&handle, &name, task).await,
-                    Err(err) => Err(err),
+                    #[cfg(any(test, feature = "test-support"))]
+                    Ok(()) if self.registry.starts().stops_before_task() => {
+                        // Tests: as if the daemon stopped here (the record
+                        // stays, the task is not sent).
+                        Err(format!(
+                            "the helper `{name}` was seated and its start stopped before its task (a test's stop)"
+                        ))
+                    }
+                    Ok(()) => give_task(&handle, self.registry.starts(), &name, task).await,
+                    Err(err) => {
+                        // Not seated: nothing to resolve.
+                        self.registry.starts().done(&key);
+                        Err(err)
+                    }
                 }
             }
             HelperStart::Fork => self.fork(caller, id, context, &name, task).await,

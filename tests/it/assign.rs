@@ -181,6 +181,9 @@ async fn an_assigned_helper_runs_beside_its_parent_talks_both_ways_and_retires_w
             && result.contains("with `send_message` (`contacts` gives its peer_id)"),
         "{result}"
     );
+    // Its task was sent: its start's record is gone
+    // (`a_start_the_daemon_stopped_before_the_task_is_retired_and_its_caller_told`).
+    assert!(daemon.registry().starts().records().is_empty());
     // The helper's first call cannot answer before `first` is notified,
     // which only happens now: the parent's call above came while the
     // helper had not got past it.
@@ -1149,6 +1152,87 @@ async fn the_agent_s_request_carries_the_hand_off_rules() {
         def.description
     );
     assert!(def.input_schema.to_string().contains(TASK_FIELD));
+    drop(connection);
+    daemon.stop().await;
+}
+
+/// A fresh helper's start that the daemon did not finish converges: the
+/// start goes no further once the helper is seated (the test's switch, as
+/// if the daemon stopped there), so its record stays and the helper sits
+/// with no task (its model is never called). The next start retires it
+/// before any client attaches, removes the record, and holds the note for
+/// its caller (a restored agent is told with the user's next message, no
+/// run is started for it); the user's next message carries it. (A start
+/// that goes through leaves no record:
+/// `an_assigned_helper_runs_beside_its_parent_talks_both_ways_and_retires_when_done`.)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_start_the_daemon_stopped_before_the_task_is_retired_and_its_caller_told() {
+    use rkat_tui::mobs::HelperKey;
+    const NOTE: &str = "Your helper `scout` failed: it was started, but the daemon stopped before it got its task, so it was retired and did no work; call `assign` again if the work is still wanted";
+    let ws = Workspace::new();
+    let step = Step::Dynamic(Arc::new(|messages: &[Message]| {
+        if common::user_texts(messages)
+            .concat()
+            .contains("HELPER-TASK")
+        {
+            return Step::Text("HELPER-RAN");
+        }
+        if common::after(messages, "a1") {
+            return Step::Text("NOTED");
+        }
+        assign("scout", "HELPER-TASK: report back")
+    }));
+    let llm = ScriptedLlmClient::new(vec![step; 8]);
+    let daemon = Running::start(&ws.root, &llm).await;
+    let registry = daemon.registry();
+    registry.starts().stop_before_task();
+    let connection = daemon.connect_bound().await;
+    daemon.prompt(&connection, "go").await;
+    common::until(|| heard(&llm, false, "its start stopped before its task")).await;
+    daemon.idle(&daemon.agent).await;
+    assert!(members(&connection).await.contains(&"scout".to_string()));
+    let key = HelperKey::new("tui".into(), "scout".into());
+    let records = registry.starts().records();
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert_eq!(records[0].key, key);
+    assert_eq!(records[0].tag.label(), "scout");
+    assert!(
+        !heard(&llm, true, "HELPER-TASK"),
+        "the helper never got its task"
+    );
+    let agent = daemon.agent.clone();
+    drop(registry);
+    drop(connection);
+    daemon.stop().await;
+
+    let again = ScriptedLlmClient::new(vec![Step::Text("AGAIN"); 8]);
+    let daemon = Running::start(&ws.root, &again).await;
+    assert_eq!(daemon.agent, agent);
+    let registry = daemon.registry();
+    assert_eq!(
+        registry.starts().resolved_at_start(),
+        [(key.clone(), true)],
+        "retired at the start, seated until then"
+    );
+    assert!(registry.starts().records().is_empty(), "the record is gone");
+    let connection = daemon.connect_bound().await;
+    common::until_async(async || !members(&connection).await.contains(&"scout".to_string())).await;
+    let agents = Arc::clone(daemon.local().agents());
+    common::until(|| agents.held_notes(&agent).contains(NOTE)).await;
+    assert!(
+        again.recorded().is_empty(),
+        "no run was started for the agent"
+    );
+    daemon.prompt(&connection, "NEXT-MESSAGE").await;
+    let first = again.recorded().into_iter().next().unwrap();
+    let words = first.user();
+    assert!(
+        words.contains(NOTE) && words.contains("NEXT-MESSAGE"),
+        "{words}"
+    );
+    assert!(agents.held_notes(&agent).is_empty());
+    drop(agents);
+    drop(registry);
     drop(connection);
     daemon.stop().await;
 }
