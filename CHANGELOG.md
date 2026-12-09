@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.18] - 2026-12-09
+
 ### Added
 
 - Comments on selected text. After a drag (or a double or triple
@@ -15,6 +17,10 @@
   waiting. Alt+C with nothing selected, or `/comments`, reviews them:
   Enter edits one, `d` then `y` removes it. They last for the session
   only.
+
+### Changed
+
+- `serde` moves to 1.0.230 (1.0.229 was yanked).
 
 ## [0.1.17] - 2026-12-07
 
