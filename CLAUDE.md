@@ -295,11 +295,14 @@ repository). Open upstream issues this code waits on:
   `memory_handover`. Closed 2026-12-10 by upstream PR #3607, merged
   after 0.9.22 was cut (the realm configuration's `[compaction]
   near_notice = false`, read when a session's agent is built); the first
-  release after 0.9.22 carries it. Until we pin that release the tool is withheld from every member
+  release after 0.9.22 carries it. The tool is withheld from every member
   (`src/approval/policy.rs` `NOT_OFFERED_UNTIL_3507`), so the notice
-  never comes; when it ships the tool can be offered with the notice off
-  and folded into the prepare step (`docs/evidence.md`,
-  "`memory_handover` in the prepare step").
+  never comes. The owner decided on 2026-12-10 not to offer it once the
+  switch ships either (the smart compaction, its summary and
+  `memory_search` are enough; a handover carried on every summary is
+  unwanted): do not build it into the prepare step without asking
+  (`docs/evidence.md`, "`memory_handover` in the prepare step"). When we
+  pin that release, rename the constant and set the switch off.
 - #3108 (filed 2026-12-06): a sandboxed launch placed in a cgroup, or
   given an out-of-memory score, alone (the launch's init is not dumpable
   and the confined `/proc` is read-only, so a host cannot set one). Until
