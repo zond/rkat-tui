@@ -292,7 +292,10 @@ repository). Open upstream issues this code waits on:
   message comes back and the record goes when it ships.
 - #3507 (filed 2026-12-09): a host switch for the engine's
   near-compaction notice (`tell_compaction_is_near`) that keeps
-  `memory_handover`. Until then the tool is withheld from every member
+  `memory_handover`. Closed 2026-12-10 by upstream PR #3607, merged
+  after 0.9.22 was cut (the realm configuration's `[compaction]
+  near_notice = false`, read when a session's agent is built); the first
+  release after 0.9.22 carries it. Until we pin that release the tool is withheld from every member
   (`src/approval/policy.rs` `NOT_OFFERED_UNTIL_3507`), so the notice
   never comes; when it ships the tool can be offered with the notice off
   and folded into the prepare step (`docs/evidence.md`,
