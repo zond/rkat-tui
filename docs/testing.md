@@ -12,7 +12,7 @@ Run from the repository root, in this order, and check every exit code:
 cargo fmt --all -- --check
 cargo clippy --all-targets --all-features -- -D warnings
 cargo clippy --lib --bins -- -D warnings
-cargo nextest run --all-features
+cargo nextest run --all-features --no-fail-fast
 RUSTDOCFLAGS="-D warnings -A rustdoc::private_intra_doc_links" cargo doc --no-deps --all-features --document-private-items
 ```
 
@@ -85,6 +85,45 @@ cargo nextest run --all-features --test it -E 'test(/^client_turns::/)'  # one f
 cargo nextest run --all-features -E 'test(resume)'     # tests whose name contains "resume"
 cargo nextest run --all-features --no-fail-fast        # see every failure at once
 ```
+
+### At hosted speed
+
+A hosted runner (4 vCPUs) takes 2.0 to 2.3 s for a scripted model step
+that takes about 0.7 s here, and a race that needs a slow step shows only
+there. To see such races locally, build at full speed first, then run the
+tests in a transient scope of the `rkatbuild` slice capped at 80% of one
+CPU, with four test threads and `lim`'s build variables (others rebuild):
+
+```bash
+.handover/lim cargo nextest run --all-features --no-run
+CARGO_BUILD_JOBS=4 CARGO_INCREMENTAL=1 \
+CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_PROFILE_TEST_DEBUG=line-tables-only \
+NEXTEST_TEST_THREADS=4 \
+systemd-run --user --scope --quiet --slice=rkatbuild.slice --collect -p CPUQuota=80% \
+  nice -n 15 cargo nextest run --all-features --no-fail-fast
+```
+
+Calibrated on `checkpoints::the_cap_stops_a_streak_and_a_user_message_starts_it_again`
+(about 26 s alone at full speed): among three other tests of its module it
+took 46 s at `CPUQuota=150%` and 95 s at 80%, at least as slow as the
+hosted runner's 2.3 s a step. The quota is the scope's own, the slice is
+left as it is. The whole suite takes about 51 minutes so. On 2026-12-10
+its first run failed 21 tests at once (the entries of that date below),
+where the hosted runner had been finding one race a run.
+
+It is harsher than the hosted runner where four tests resolve many tool
+calls at once: the engine resolves each call of a reply before it
+announces any (about 0.45 s a call here, `docs/evidence.md`, "A step's
+cost on Meerkat 0.9.21"), and under this quota that took about 4.5 s a
+call, against about 1.5 s on the hosted runner. Two tests whose one
+reply holds six or eight `assign` calls therefore fail here with no event
+for 30 s, and only here:
+`helper_rows::the_client_s_live_helper_rows_are_the_mob_s_seated_helpers_after_every_ending`
+(six calls, 27 s of resolution before the first spawn) and
+`helper_names::a_name_in_use_or_an_agent_s_is_refused_for_every_kind`
+(eight calls, 35 s). At hosted speed those are about 9 and 12 s, and both
+passed on every hosted run (and pass with their modules at
+`CPUQuota=150%`); they are left as they are.
 
 Clippy must be run with `--all-targets --all-features`; a narrower
 invocation misses the test targets and the `test-support` code.
@@ -230,6 +269,64 @@ the last message or a shared queue).
 
 These tests were flaky on CI and have been hardened. If one fails again, the
 output now says why; report it rather than retrying silently:
+
+- `deferral::a_search_reveals_its_matches_and_the_schedule_fires`: failed
+  on hosted CI (commit 1d83bef, the user's turn ended "checked", not
+  "scheduled"), and under the hosted-speed run below with
+  `schedules::a_schedule_the_agent_creates_fires_its_turn` (the same),
+  `schedules::a_schedule_the_agent_deletes_itself_loses_its_usage_record`
+  ("ticked") and `schedules::a_fired_schedule_is_unattended_while_nobody_is_attached`
+  (its fetch-a fired before the client had left). The test's: each agent
+  created a one-shot schedule due 2 s after its model call and assumed the
+  turn around the call would be over first, but one model step after the
+  call takes about that long on a slow host. A probe showed the fired run
+  (`RemoteTurn "check the build"`, `Triggered`) inside the user's turn,
+  before its `TurnFinished`: the agent was not idle in between, so the
+  client's turn took both runs, as `client::runs` means it to. No product
+  fault. The agents now create their schedules due an hour off, and the
+  test brings one due a second from now through the engine's own update
+  once the agent is where the firing must find it (`Running::bring_due`,
+  `daemon::schedules::Schedules::bring_due`, test-support only): its turn
+  over, or its client gone (the daemon's client count at 0).
+  `a_retiring_agent_s_schedules_are_deleted_and_never_fire` (due 8 s after
+  the call, retired before) now counts its 8 s from after the turn, so
+  only the daemon's own work (a status, a list, the retire) and no model
+  step comes before the delete, and
+  `classifier_transcript::a_prompt_an_agent_s_schedule_marks_as_the_user_s_is_never_the_user_s`,
+  whose due time was set when the script was written, before the daemon
+  started, brings its schedule due after the user's run. No timeout was
+  raised.
+- `tool_costs::an_agent_s_request_carries_every_tool_definition`,
+  `every_requested_tool_schema_has_a_type_everywhere`,
+  `a_helper_that_may_nest_carries_the_mob_tools_inline` and
+  `pushes::an_assigned_helper_is_followed_from_its_first_event_without_listing_mobs`
+  (hosted-speed run, 2026-12-10: the turn ended "noted", not "ok"). The
+  tests': the `assign` helper answered at once and could finish before
+  the agent's model call after the `assign` result; its ending note then
+  joined the agent's turn, whose last request the script answered
+  "noted" (the litellm race above, in other tests). The helper's answer
+  is now held until the agent's turn ended "ok" (`Step::Gated`). No
+  timeout was raised.
+- `typed_steers::a_message_taken_before_the_wait_gets_no_note`
+  (hosted-speed run: the waited note followed "QUICK"). The test's: it
+  assumed the request after a 0.3 s call takes the message within the
+  test's 1 s wait; on the slow host the message was still queued at 1 s,
+  and the note went behind it as the product means it to. The note's
+  decision now waits for a test's hold too (`daemon::waited::Wait::hold`,
+  test-support only, `rig::Setup::waited_hold`), released once the
+  request after the call took the message. No timeout was raised.
+- The runs of many steps under one 30 s bound (hosted-speed run:
+  `assign::member_status_reads_a_fork_not_a_fresh_helper_and_force_cancel_is_not_offered`,
+  `assign::the_helper_past_the_limit_is_refused_until_one_is_retired_or_finishes`,
+  five tests of `connect`, `crash::a_team_the_agent_built_outlives_a_sigkill_of_its_daemon`
+  and two of `helper_names`, each "timed out after 30s waiting for the
+  run of … to end"; `councils::a_two_member_council_completes_with_its_participants_as_helpers`
+  at its turn's end). The tests': `Running::prompt` gave a whole run one
+  bound, and these runs have up to ten model calls with spawns between
+  them. `prompt` now bounds each step as `prompt_in_steps` does (every
+  model call and tool call of the run starts the 30 s again, no cap on
+  their number), and the council's turn is waited for with
+  `turn_finished_in_steps`. No timeout was raised.
 
 - `the_repair_waits_for_the_agent_s_helpers`
   (`tests/it/compaction_repair.rs`): failed on hosted CI (commit 12c8dfc,

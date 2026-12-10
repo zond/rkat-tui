@@ -300,6 +300,27 @@ impl Schedules {
         }
     }
 
+    /// Make `agent`'s schedule `name` a one-shot due at `due`, through the
+    /// engine's own update. A test lets the agent create a schedule due far
+    /// off and brings it due once the agent is where the test needs it
+    /// (idle, its client gone), so the order never rests on a wall-clock
+    /// margin against a slow host's model steps.
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn bring_due(
+        &self,
+        agent: &str,
+        name: &str,
+        due: DateTime<Utc>,
+    ) -> Result<(), ScheduleError> {
+        let schedule = self.find(agent, name).await?;
+        let request = meerkat::UpdateScheduleRequest {
+            trigger: Some(TriggerSpec::Once { due_at_utc: due }),
+            ..meerkat::UpdateScheduleRequest::default()
+        };
+        self.service.update(&schedule.schedule_id, request).await?;
+        Ok(())
+    }
+
     async fn find(&self, agent: &str, name: &str) -> Result<Schedule, ScheduleError> {
         let mut matching: Vec<Schedule> = self
             .of_agent(agent)

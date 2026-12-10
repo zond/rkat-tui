@@ -116,7 +116,9 @@ async fn a_two_member_council_completes_with_its_participants_as_helpers() {
         .reveal(&session, &["mob_create", "mob_spawn_member", "council"])
         .await;
     rig.send(Effect::StartTurn("convene".into()));
-    let _ = rig.turn_finished().await;
+    // Five model calls with a mob, two spawns and the council between
+    // them (and the members' notes): each step, not the turn, is bounded.
+    let _ = rig.turn_finished_in_steps(12).await;
 
     // The council's end reaches the agent, and it did not fail.
     let notice = common::poll(async || {

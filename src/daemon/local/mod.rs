@@ -158,7 +158,7 @@ pub struct LocalParts {
     pub mcp_auth: Arc<crate::daemon::mcp_auth::McpAuth>,
     /// How long a typed message waits before the note goes behind it
     /// ([`crate::daemon::waited::WAITED_AFTER`]; tests set less).
-    pub waited_after: std::time::Duration,
+    pub waited: crate::daemon::waited::Wait,
 }
 
 /// The fixed part of [`protocol::method::Report`]'s answer.
@@ -664,7 +664,7 @@ impl Local {
                 agent,
                 input,
                 sent_at,
-                self.parts.waited_after,
+                self.parts.waited.clone(),
             );
         }
     }

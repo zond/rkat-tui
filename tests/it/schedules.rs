@@ -98,7 +98,8 @@ fn audit_lines(root: &std::path::Path) -> Vec<serde_json::Value> {
 async fn a_schedule_the_agent_creates_fires_its_turn() {
     let ws = Workspace::new();
     let llm = ScriptedLlmClient::new(vec![
-        at_call("s1", "check-build", 2, "check the build"),
+        // Brought due once the turn is over (`Running::bring_due`).
+        at_call("s1", "check-build", 3600, "check the build"),
         Step::Text("scheduled"),
         Step::Text("checked"),
     ]);
@@ -109,6 +110,8 @@ async fn a_schedule_the_agent_creates_fires_its_turn() {
     assert_eq!(outcome.unwrap().text, "scheduled");
     let created = common::tool_text(&llm.requests()[1], "s1");
     assert!(created.contains("schedule_id"), "{created}");
+    let agent = rig.agent().await;
+    rig.daemon.bring_due(&agent, "check-build").await;
     // Fired: the prompt, labelled with the schedule, and the turn.
     let fired = rig.wait_for(|m| fired_by(m, "check-build")).await;
     assert!(
@@ -297,8 +300,9 @@ async fn creating_a_schedule_asks_in_manual_mode() {
 async fn a_fired_schedule_is_unattended_while_nobody_is_attached() {
     let ws = Workspace::new();
     let llm = ScriptedLlmClient::new(vec![
-        // fetch-a fires while nobody is attached.
-        at_call("s1", "fetch-a", 2, "fetch a"),
+        // fetch-a fires while nobody is attached: brought due once the
+        // client is gone (`Running::bring_due`).
+        at_call("s1", "fetch-a", 3600, "fetch a"),
         Step::Text("scheduled"),
         // fetch-a, nobody attached.
         Step::Tool {
@@ -307,8 +311,9 @@ async fn a_fired_schedule_is_unattended_while_nobody_is_attached() {
             args: json!({"command": "curl -s http://127.0.0.1:9/a"}),
         },
         Step::Text("fetched a"),
-        // fetch-b, created by the attached user's turn, due when made.
-        at_call("s2", "fetch-b", 2, "fetch b"),
+        // fetch-b, created by the attached user's turn, brought due once
+        // that turn is over.
+        at_call("s2", "fetch-b", 3600, "fetch b"),
         Step::Text("scheduled b"),
         Step::Tool {
             id: "b1",
@@ -328,6 +333,18 @@ async fn a_fired_schedule_is_unattended_while_nobody_is_attached() {
     assert_eq!(a.turn_finished().await.unwrap().text, "scheduled");
     a.send(Effect::Leave(Departure::Detach));
     a.quit().await;
+    // Nobody is bound to the agent (the count the gate reads), then
+    // fetch-a comes due.
+    common::until_async(async || {
+        daemon
+            .status()
+            .await
+            .agents
+            .iter()
+            .any(|row| row.name == agent && row.clients == 0)
+    })
+    .await;
+    daemon.bring_due(&agent, "fetch-a").await;
     // fetch-a's run: its curl is reviewed, the review fails, and it is
     // denied unattended. Its run's second call carries the denied curl's
     // result.
@@ -345,7 +362,13 @@ async fn a_fired_schedule_is_unattended_while_nobody_is_attached() {
     // A client attaches before fetch-b: it is shown what was denied, and
     // fetch-b's curl is reviewed. fetch-a's run ends first.
     daemon.idle(&agent).await;
-    let mut b = rig::Client::attach_agent(&ws.root, AgentChoice::Agent { name: agent }).await;
+    let mut b = rig::Client::attach_agent(
+        &ws.root,
+        AgentChoice::Agent {
+            name: agent.clone(),
+        },
+    )
+    .await;
     b.wait_for(|m| {
         matches!(m, Msg::Notice { text, .. } if text.contains("wanted to run `curl -s http://127.0.0.1:9/a`"))
     })
@@ -367,6 +390,7 @@ async fn a_fired_schedule_is_unattended_while_nobody_is_attached() {
     );
     b.send(Effect::StartTurn("schedule another".into()));
     assert_eq!(b.turn_finished().await.unwrap().text, "scheduled b");
+    daemon.bring_due(&agent, "fetch-b").await;
     b.wait_for(|m| fired_by(m, "fetch-b")).await;
     assert_eq!(b.turn_finished().await.unwrap().text, "fetched b");
     assert_eq!(curls(), 2, "attached, the fired run's curl was reviewed");
@@ -384,7 +408,9 @@ async fn a_fired_schedule_is_unattended_while_nobody_is_attached() {
 async fn a_retiring_agent_s_schedules_are_deleted_and_never_fire() {
     let ws = Workspace::new();
     let llm = ScriptedLlmClient::new(vec![
-        at_call("s1", "wake-b", 8, "wake b"),
+        // Due 8 s after the turn (below), not after the call: the model
+        // step after the call is slow on a slow host.
+        at_call("s1", "wake-b", 3600, "wake b"),
         Step::Text("scheduled"),
         Step::Text("sentinel"),
     ]);
@@ -395,10 +421,12 @@ async fn a_retiring_agent_s_schedules_are_deleted_and_never_fire() {
     reveal(&daemon, &b_session).await;
     b.send(Effect::StartTurn("wake me later".into()));
     assert_eq!(b.turn_finished().await.unwrap().text, "scheduled");
-    // Created during that turn: due no earlier than 8 s from its start.
+    // Due 8 s from now: what comes before the retire is the daemon's own
+    // work (a status, a list, the retire), no model step.
     let due = chrono::Utc::now() + chrono::Duration::seconds(8);
-    let status = daemon.status().await;
     let b_name = b.agent().await;
+    daemon.bring_due_at(&b_name, "wake-b", due).await;
+    let status = daemon.status().await;
     assert_eq!(
         status
             .agents
@@ -519,7 +547,8 @@ async fn a_schedule_the_agent_deletes_itself_loses_its_usage_record() {
         args: json!({"schedule_id": created_id(messages)}),
     }));
     let llm = ScriptedLlmClient::new(vec![
-        at_call("s1", "tick", 2, "tick once"),
+        // Brought due once the turn is over (`Running::bring_due`).
+        at_call("s1", "tick", 3600, "tick once"),
         Step::Text("scheduled"),
         Step::Text("ticked"),
         delete,
@@ -533,6 +562,8 @@ async fn a_schedule_the_agent_deletes_itself_loses_its_usage_record() {
         .await;
     rig.send(Effect::StartTurn("tick once in a bit".into()));
     assert_eq!(rig.turn_finished().await.unwrap().text, "scheduled");
+    let agent = rig.agent().await;
+    rig.daemon.bring_due(&agent, "tick").await;
     rig.wait_for(|m| fired_by(m, "tick")).await;
     assert_eq!(rig.turn_finished().await.unwrap().text, "ticked");
     let id = created_id(&llm.requests()[1]);

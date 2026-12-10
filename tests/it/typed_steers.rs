@@ -499,7 +499,11 @@ async fn a_message_that_waited_on_a_slow_call_gets_the_note_once_after_it() {
 }
 
 /// A message typed during a call that ends before the wait is taken by
-/// the next request alone, and no note follows later.
+/// the next request alone, and no note follows later. The note's decision
+/// is held until that request took the message: on a host as slow as the
+/// hosted runner the request after a 0.3 s call came more than the 1 s
+/// wait after the message was forwarded, and the note went behind it, as
+/// it should for a message that waited that long.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_message_taken_before_the_wait_gets_no_note() {
     let ws = Workspace::new();
@@ -508,11 +512,22 @@ async fn a_message_taken_before_the_wait_gets_no_note() {
         sleep_call("s2", 2.0),
         Step::Text("done"),
     ]);
-    let mut rig = waited_rig(&ws, &llm).await;
+    let decide = Arc::new(Notify::new());
+    let setup = rig::Setup {
+        waited_after: Some(WAITED),
+        waited_hold: Some(Arc::clone(&decide)),
+        ..rig::Setup::default()
+    };
+    let mut rig = Attached::start_with(&ws.root, &llm, setup).await;
     rig.send(Effect::StartTurn("go".into()));
     rig.saw(|msg| tool_started(msg, "s1")).await;
     typed(&mut rig, 1, "QUICK").await;
     rig.saw(|msg| delivered(msg, 1)).await;
+    // The request after s1 took the message; only then is the wait over
+    // (s2 still runs, so a note would ride the run's last request).
+    common::until(|| llm.requests().len() >= 2).await;
+    assert_eq!(added(&llm, 1), ["QUICK"]);
+    decide.notify_one();
     let outcome = rig.turn_finished().await;
     assert_eq!(outcome.expect("turn succeeds").text, "done");
     assert_eq!(added(&llm, 1), ["QUICK"]);

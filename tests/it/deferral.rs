@@ -77,7 +77,9 @@ async fn a_search_reveals_its_matches_and_the_schedule_fires() {
     let ws = Workspace::new();
     let llm = ScriptedLlmClient::new(vec![
         search_create("q1"),
-        create_at_call("s1", "check", 2, "check the build"),
+        // Due an hour off: the test brings it due once the turn is over
+        // (a due time of seconds raced the step after the call).
+        create_at_call("s1", "check", 3600, "check the build"),
         Step::Text("scheduled"),
         Step::Text("checked"),
         Step::Tool {
@@ -130,6 +132,8 @@ async fn a_search_reveals_its_matches_and_the_schedule_fires() {
     );
     let created = common::tool_text(&recorded[2].messages, "s1");
     assert!(created.contains("schedule_id"), "{created}");
+    let agent = rig.agent().await;
+    rig.daemon.bring_due(&agent, "check").await;
     rig.wait_for(|m| matches!(m, Msg::Triggered { label, .. } if label == "scheduled: check"))
         .await;
     assert_eq!(rig.turn_finished().await.unwrap().text, "checked");

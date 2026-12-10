@@ -85,22 +85,55 @@ pub(crate) async fn recall(
     }
 }
 
+/// How long a message waits before the note goes behind it.
+#[derive(Debug, Clone)]
+pub struct Wait {
+    /// [`WAITED_AFTER`]; tests set less.
+    pub after: Duration,
+    /// A test's hold: the wait is over only once this is notified too, so
+    /// a test orders the decision after what it must follow (a request
+    /// that took the message) without a margin on the clock.
+    #[cfg(any(test, feature = "test-support"))]
+    pub hold: Option<Arc<tokio::sync::Notify>>,
+}
+
+impl Wait {
+    /// [`WAITED_AFTER`] and nothing else.
+    #[must_use]
+    pub fn standard() -> Self {
+        Self {
+            after: WAITED_AFTER,
+            #[cfg(any(test, feature = "test-support"))]
+            hold: None,
+        }
+    }
+
+    /// Until the wait for a message forwarded at `sent_at` is over.
+    async fn over(&self, sent_at: tokio::time::Instant) {
+        tokio::time::sleep_until(sent_at + self.after).await;
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(hold) = &self.hold {
+            hold.notified().await;
+        }
+    }
+}
+
 /// Follow `agent`'s message `input` of the user's, forwarded at
-/// `sent_at`: still queued `after` later, the note goes behind it (the
-/// module docs).
+/// `sent_at`: still queued once `wait` is over, the note goes behind it
+/// (the module docs).
 pub(crate) fn follow(
     core: Arc<Core>,
     machine: Arc<meerkat_runtime::MeerkatMachine>,
     agent: String,
     input: InputId,
     sent_at: tokio::time::Instant,
-    after: Duration,
+    wait: Wait,
 ) {
     let Ok(runtime) = tokio::runtime::Handle::try_current() else {
         return;
     };
     runtime.spawn(async move {
-        tokio::time::sleep_until(sent_at + after).await;
+        wait.over(sent_at).await;
         if !core.activity.still_queued(&agent, &input) {
             return;
         }

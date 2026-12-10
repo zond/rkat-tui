@@ -31,7 +31,7 @@ The gate, which CI runs verbatim on Rust 1.97.0:
 cargo fmt --all -- --check
 cargo clippy --all-targets --all-features -- -D warnings
 cargo clippy --lib --bins -- -D warnings
-cargo nextest run --all-features
+cargo nextest run --all-features --no-fail-fast
 RUSTDOCFLAGS="-D warnings -A rustdoc::private_intra_doc_links" cargo doc --no-deps --all-features --document-private-items
 ```
 

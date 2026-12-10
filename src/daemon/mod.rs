@@ -387,6 +387,14 @@ impl DaemonOptions {
         self
     }
 
+    /// Decide on the waited note only once `hold` is notified too
+    /// ([`waited::Wait::hold`]).
+    #[must_use]
+    pub fn with_waited_hold(mut self, hold: Arc<tokio::sync::Notify>) -> Self {
+        self.test.waited_hold = Some(hold);
+        self
+    }
+
     /// Name `build` as the daemon's build (a client of another build
     /// says so).
     #[must_use]
@@ -732,9 +740,12 @@ impl Daemon {
                 side_clients: composed.side_clients,
                 mcp_auth: Arc::clone(&composed.mcp_auth),
                 #[cfg(any(test, feature = "test-support"))]
-                waited_after: options.test.waited_after.unwrap_or(waited::WAITED_AFTER),
+                waited: waited::Wait {
+                    after: options.test.waited_after.unwrap_or(waited::WAITED_AFTER),
+                    hold: options.test.waited_hold.clone(),
+                },
                 #[cfg(not(any(test, feature = "test-support")))]
-                waited_after: waited::WAITED_AFTER,
+                waited: waited::Wait::standard(),
                 report: local::ReportParts {
                     realm: composed.scope.realm_root(),
                     realm_id: composed.scope.realm_id.clone(),
@@ -974,6 +985,9 @@ pub mod testing {
         /// How long a typed message waits before the waited note
         /// ([`crate::daemon::waited::WAITED_AFTER`] when `None`).
         pub(crate) waited_after: Option<std::time::Duration>,
+        /// The waited note's decision waits for this too
+        /// ([`crate::daemon::waited::Wait::hold`]).
+        pub(crate) waited_hold: Option<Arc<tokio::sync::Notify>>,
     }
 
     /// What tests reach of a started daemon ([`super::Daemon::seams`]).

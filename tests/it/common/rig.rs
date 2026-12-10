@@ -170,6 +170,31 @@ impl Running {
             .expect("the reveal is written");
     }
 
+    /// Bring `agent`'s schedule `name` due a second from now. A test's
+    /// agent creates its schedule due an hour off and the test calls this
+    /// once the agent is where the firing must find it: a short due time
+    /// set at the call raced the model steps after it on a slow host.
+    #[allow(dead_code)]
+    pub async fn bring_due(&self, agent: &str, name: &str) {
+        self.bring_due_at(
+            agent,
+            name,
+            chrono::Utc::now() + chrono::Duration::seconds(1),
+        )
+        .await;
+    }
+
+    /// Make `agent`'s schedule `name` a one-shot due at `due`.
+    #[allow(dead_code)]
+    pub async fn bring_due_at(&self, agent: &str, name: &str, due: chrono::DateTime<chrono::Utc>) {
+        self.local()
+            .core()
+            .schedules
+            .bring_due(agent, name, due)
+            .await
+            .expect("the schedule's due time is moved");
+    }
+
     /// The daemon's own methods and what they reach (while it serves).
     #[allow(dead_code)]
     pub fn local(&self) -> Arc<rkat_tui::daemon::local::Local> {
@@ -747,6 +772,9 @@ pub struct Setup {
     /// How long a typed message waits before the waited note (default
     /// [`rkat_tui::daemon::waited::WAITED_AFTER`]).
     pub waited_after: Option<Duration>,
+    /// The waited note's decision also waits for this
+    /// ([`DaemonOptions::with_waited_hold`]).
+    pub waited_hold: Option<Arc<tokio::sync::Notify>>,
 }
 
 impl Setup {
@@ -777,6 +805,10 @@ impl Setup {
         };
         let options = match self.waited_after {
             Some(after) => options.with_waited_after(after),
+            None => options,
+        };
+        let options = match &self.waited_hold {
+            Some(hold) => options.with_waited_hold(Arc::clone(hold)),
             None => options,
         };
         options
@@ -951,16 +983,20 @@ impl Running {
     /// the end is the positive event of a stream opened on the agent
     /// before the send (a probe's, so the wait adds no client), never an
     /// idle state that a run not yet started would also show.
+    ///
+    /// Each model call the run starts and each tool call it completes
+    /// starts [`TIMEOUT`] again, with no cap on their number (the script's
+    /// own steps bound the run): a run of ten steps and two helper spawns
+    /// took over 30 s on a host as slow as the hosted runner.
     pub async fn prompt(&self, connection: &Connection, text: &str) {
-        self.prompt_in_steps(connection, text, 0).await;
+        self.prompt_in_steps(connection, text, usize::MAX).await;
     }
 
-    /// [`Self::prompt`] whose run may take many steps: each model call it
-    /// starts and each tool call it completes starts [`TIMEOUT`] again, at
-    /// most `steps` times (0: one bound for the whole run, as
-    /// [`Self::prompt`]). A tool call costs a debug build about half a
-    /// second of the engine's on Meerkat 0.9.21 (`docs/evidence.md`, "A
-    /// step's cost on Meerkat 0.9.21").
+    /// [`Self::prompt`] whose run takes at most `steps` steps: each model
+    /// call it starts and each tool call it completes starts [`TIMEOUT`]
+    /// again, and one more step fails the test. A tool call costs a debug
+    /// build about half a second of the engine's on Meerkat 0.9.21
+    /// (`docs/evidence.md`, "A step's cost on Meerkat 0.9.21").
     pub async fn prompt_in_steps(&self, connection: &Connection, text: &str, steps: usize) {
         let member = serde_json::json!({"mob_id": "tui", "agent_identity": connection.agent()});
         let (probe, mut notes) = self.connect_with_notes().await;
@@ -991,9 +1027,8 @@ impl Running {
             if event.contains("\"type\":\"run_completed\"") {
                 break;
             }
-            if steps > 0
-                && (event.contains("\"type\":\"turn_started\"")
-                    || event.contains("\"type\":\"tool_execution_completed\""))
+            if event.contains("\"type\":\"turn_started\"")
+                || event.contains("\"type\":\"tool_execution_completed\"")
             {
                 taken += 1;
                 assert!(

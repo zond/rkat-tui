@@ -15,9 +15,12 @@
 use crate::common;
 use crate::rig;
 
+use std::sync::Arc;
+
 use common::{ScriptedLlmClient, Step, Workspace};
 use rig::Attached;
 use rkat_tui::ui::Effect;
+use tokio::sync::Notify;
 
 /// A fresh conversation's request carries the direct tools and the search
 /// tool: 35,474 bytes on Meerkat 0.9.21, 27,921 with the engine's tools
@@ -33,10 +36,12 @@ use rkat_tui::ui::Effect;
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_agent_s_request_carries_every_tool_definition() {
     let ws = Workspace::new();
-    let llm = ScriptedLlmClient::new(vec![assigning(); 12]);
+    let answer = Arc::new(Notify::new());
+    let llm = ScriptedLlmClient::new(vec![assigning(&answer); 12]);
     let mut rig = Attached::start(&ws.root, &llm).await;
     rig.send(Effect::StartTurn("hello".into()));
     assert_eq!(rig.turn_finished().await.unwrap().text, "ok");
+    answer.notify_one();
     common::until(|| common::parent_told(&llm, "say hi", "h1")).await;
     rig.daemon.idle(&rig.daemon.agent).await;
     let recorded = llm.recorded();
@@ -300,26 +305,29 @@ fn untyped(value: &serde_json::Value, path: &str, out: &mut Vec<String>) {
 /// The agent's step in these tests: "one" to a first message that does
 /// not ask for a helper, an `assign` of `h1` (task "say hi") to one that
 /// does or to "hello", "ok" after it, "noted" to the note that it
-/// finished; the helper answers "helper done".
-fn assigning() -> Step {
-    Step::Dynamic(std::sync::Arc::new(
-        |messages: &[meerkat_core::Message]| {
-            if common::is_helper(messages, "say hi") {
-                return Step::Text("helper done");
-            }
-            if common::told_finished(messages) {
-                return Step::Text("noted");
-            }
-            if common::after(messages, "a1") {
-                return Step::Text("ok");
-            }
-            let users = common::user_texts(messages);
-            match users.last().map(String::as_str) {
-                Some("first") => Step::Text("one"),
-                _ => common::assign("a1", "h1", "say hi"),
-            }
-        },
-    ))
+/// finished; the helper answers "helper done" once `answer` is notified.
+/// The tests notify it after the agent's turn ended "ok": a helper that
+/// answered at once could finish before the agent's call after the
+/// `assign`, and its note then joined that turn, which ended "noted" (seen
+/// on a host as slow as the hosted runner).
+fn assigning(answer: &Arc<Notify>) -> Step {
+    let answer = Arc::clone(answer);
+    Step::Dynamic(Arc::new(move |messages: &[meerkat_core::Message]| {
+        if common::is_helper(messages, "say hi") {
+            return common::script::hold(&answer, Step::Text("helper done"));
+        }
+        if common::told_finished(messages) {
+            return Step::Text("noted");
+        }
+        if common::after(messages, "a1") {
+            return Step::Text("ok");
+        }
+        let users = common::user_texts(messages);
+        match users.last().map(String::as_str) {
+            Some("first") => Step::Text("one"),
+            _ => common::assign("a1", "h1", "say hi"),
+        }
+    }))
 }
 
 /// Every tool definition an agent's request carries, with the hidden
@@ -332,7 +340,8 @@ fn assigning() -> Step {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn every_requested_tool_schema_has_a_type_everywhere() {
     let ws = Workspace::new();
-    let llm = ScriptedLlmClient::new(vec![assigning(); 12]);
+    let answer = Arc::new(Notify::new());
+    let llm = ScriptedLlmClient::new(vec![assigning(&answer); 12]);
     let mut rig = Attached::start(&ws.root, &llm).await;
     rig.send(Effect::StartTurn("first".into()));
     rig.turn_finished().await.unwrap();
@@ -347,6 +356,7 @@ async fn every_requested_tool_schema_has_a_type_everywhere() {
     rig.daemon.reveal(&rig.daemon.session, &hidden).await;
     rig.send(Effect::StartTurn("start a helper".into()));
     assert_eq!(rig.turn_finished().await.unwrap().text, "ok");
+    answer.notify_one();
     common::until(|| common::parent_told(&llm, "say hi", "h1")).await;
     rig.daemon.idle(&rig.daemon.agent).await;
     let recorded = llm.recorded();
@@ -400,11 +410,13 @@ async fn every_requested_tool_schema_has_a_type_everywhere() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_helper_that_may_nest_carries_the_mob_tools_inline() {
     let ws = Workspace::new();
-    let llm = ScriptedLlmClient::new(vec![assigning(); 12]);
+    let answer = Arc::new(Notify::new());
+    let llm = ScriptedLlmClient::new(vec![assigning(&answer); 12]);
     let setup = rig::Setup::args(&["--set", "helpers.max_depth=2"]);
     let mut rig = Attached::start_with(&ws.root, &llm, setup).await;
     rig.send(Effect::StartTurn("hello".into()));
     assert_eq!(rig.turn_finished().await.unwrap().text, "ok");
+    answer.notify_one();
     common::until(|| common::parent_told(&llm, "say hi", "h1")).await;
     rig.daemon.idle(&rig.daemon.agent).await;
     let recorded = llm.recorded();

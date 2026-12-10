@@ -62,10 +62,15 @@ async fn another_clients_new_is_shown_without_polling() {
 async fn an_assigned_helper_is_followed_from_its_first_event_without_listing_mobs() {
     const LIST: &str = "mob/list";
     let ws = Workspace::new();
+    // The helper answers once the agent's turn ended "ok": one that
+    // answered at once could finish before the agent's call after the
+    // `assign`, and its note then joined that turn ("noted").
+    let answer = std::sync::Arc::new(tokio::sync::Notify::new());
+    let held = std::sync::Arc::clone(&answer);
     let step = Step::Dynamic(std::sync::Arc::new(
-        |messages: &[meerkat_core::Message]| {
+        move |messages: &[meerkat_core::Message]| {
             if common::is_helper(messages, "say hi") {
-                return Step::Text("helper done");
+                return common::script::hold(&held, Step::Text("helper done"));
             }
             if common::told_finished(messages) {
                 return Step::Text("noted");
@@ -84,6 +89,7 @@ async fn an_assigned_helper_is_followed_from_its_first_event_without_listing_mob
     assert_eq!(listed, 1);
     rig.send(Effect::StartTurn("start one".into()));
     assert_eq!(rig.turn_finished().await.unwrap().text, "ok");
+    answer.notify_one();
     /// The event of the helper `h1` that `m` shows, if any.
     fn of_helper(m: &Msg) -> Option<&AgentEvent> {
         match m {

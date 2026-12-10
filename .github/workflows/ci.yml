@@ -79,7 +79,7 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/state"
           echo "XDG_STATE_HOME=$RUNNER_TEMP/state" >> "$GITHUB_ENV"
-      - run: cargo nextest run --all-features
+      - run: cargo nextest run --all-features --no-fail-fast
       - name: The tests left nothing in the state directory
         run: |
           left=$(find "$XDG_STATE_HOME" -mindepth 1)
