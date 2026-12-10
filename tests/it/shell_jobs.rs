@@ -440,7 +440,11 @@ async fn an_unconfined_background_job_runs_as_the_host() {
     let outside = ws.sibling("outside");
     std::fs::create_dir_all(&outside).unwrap();
     assert_eq!(outside.parent(), ws.root.parent());
-    let command = "echo in > inside.txt; echo out > ../outside/outside.txt; echo END";
+    // The job waits for `go`, which the test writes once the turn that
+    // started it is over: a job that ended at once could be told inside
+    // that turn on a slow host.
+    let command = "while [ ! -e go ]; do sleep 0.05; done; \
+                   echo in > inside.txt; echo out > ../outside/outside.txt; echo END";
     let step = Step::Dynamic(Arc::new(move |messages: &[Message]| {
         if notice_in(messages) {
             return Step::Text("heard");
@@ -458,6 +462,7 @@ async fn an_unconfined_background_job_runs_as_the_host() {
     let mut rig = Attached::start(&ws.root, &llm).await;
     rig.send(Effect::StartTurn("start it".into()));
     assert_eq!(rig.turn_finished().await.unwrap().text, "started");
+    std::fs::write(ws.root.join("go"), "").unwrap();
     let told = rig.wait_for(|msg| outcome_of(msg).is_some()).await;
     let outcome = outcome_of(&told).unwrap();
     assert!(
