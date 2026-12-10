@@ -6907,3 +6907,114 @@ Tests: the three rig tests above, the drift pin,
 `tool_texts::tests::*` (each text as sent, idempotent, the dropped task
 fields optional in the engine's schema), `tool_costs::*` (bytes as
 sent).
+
+## Background shell jobs on Meerkat 0.9.21 (coordinator, 2026-12-10)
+
+**Asked**: background shell jobs for the agents in 0.1.19, or a report
+of what fails. Earlier entry: "Background shell jobs (item 9)" in
+`docs/evidence/part-2.md` (the `Detached` contract lost beside the mob
+tools; 0.9.20 fixed that, the gate kept refusing).
+
+**Probed on the rig** (scripted model, real daemon; the gate's refusal
+and the tool policy's withholding taken out first):
+
+- `shell {"background": true}` answers at once with the engine's
+  receipt (`job_id`, `status: queued`, `restart_class:
+  non_resumable`); the job's shell is alive after the turn ended.
+- Its end reaches the agent by itself as a `SystemNotice` of kind
+  `BackgroundJob` (body `Background job <id> finished (<status>):`, the
+  block's `display_name` `shell background job <id>`, `detail` the
+  command's output). An idle agent: it starts a run of its own (the
+  client gets `RemoteTurn` with the notice as prompt and a
+  `BackgroundJobCompleted` event). A working agent: it is read in the
+  run's next model request, and no run of its own follows.
+- `shell_jobs` lists the session's jobs with command and status,
+  `shell_job_status` reads one, `shell_job_cancel` answers
+  `cancellation_requested` and the job's processes (its shell and a
+  child it started) are gone when the cancelled end arrives.
+- A background job is stopped after its `timeout_secs` like a
+  foreground one (default 30 s; the receipt's lease is that plus a
+  minute).
+- **Not ended by the engine**: after `/new` the old conversation's job
+  ran on (its marker written after the switch) and its end was appended
+  to the archived conversation; after the daemon's full stop the job's
+  shell and child were still alive in the test process (they were gone
+  once the test process ended: by reading, the attempt's process group
+  is killed on drop, which a stopped mob does not reach). Nothing in 0.9.21 calls `end_session_shell_jobs`; a host
+  must.
+
+**Landed**: `daemon::shell_jobs::ShellJobs` over the realm's job store
+(`PersistenceBundle::job_store`) ends a conversation's live shell jobs
+with the engine's `end_session_shell_jobs` (the durable cancel a
+`shell_job_cancel` makes; a running attempt reads it on its next lease
+heartbeat, at most 10 s in a release build) and waits, at most 20 s,
+until `session_shell_jobs_not_ended` is empty: a cancellation is
+committed only after containment, so that is the positive sign the
+processes are gone. Called off the switch's task when a conversation is
+left (`Conversations::switch` to another session, `Conversations::retire`
+when the agent leaves; a reseat on the same session keeps its jobs), and
+awaited in the daemon's stop for every live shell job, after the mobs
+stopped (an agent woken by the cancelled end would otherwise start a run
+into the stop). The end of a job the stop cancelled is neither stored
+nor told after the restart (no run starts; `shell_jobs` reads it
+cancelled).
+
+Gate: `shell` with `background` is the same `ActionKind::Shell` as the
+foreground command (the field is not in the kind), so tiers, rules,
+`stdin`, plan mode's route and the classifier are the same; the job
+controls (`SHELL_JOB_TOOLS`) are tier 1 (the engine answers them for the
+caller's own jobs only, `own_jobs_tests.rs`). A helper's background
+call or job control is refused (`approval::engine::BACKGROUND_HELPER`,
+`Tier::Unavailable`) and the controls are in `HELPER_WITHHELD`: a
+single-use helper's conversation ends when it answers, and its job would
+die with it (a decision; helpers run long commands in the foreground).
+`monitor_start` moves to `NOT_OFFERED`. One cost: a stop with a running
+job waits up to a heartbeat (10 s) for it; an upstream ask would be
+`end_session_shell_jobs` notifying the process's live manager
+(`SessionShellManagers`), as `shell_job_cancel` does.
+
+**Not solid: a confined shell's background job is refused for its
+command's text.** Before a job is stored the engine refuses a command
+(or `stdin`) that contains any value of the shell's configured
+environment ("detached command or its standard-input text contains a
+resolved environment value; reference the environment variable instead
+of persisting credential material", `meerkat-tools` `job_manager.rs`
+`configured_redactions`: every `ShellConfig::env_vars` value counts as
+credential material). rkat-tui's shell environment is the curated one
+(`bootstrap::confinement::confined_environment`, `home_environment`:
+`HOME`, `USER`, `PATH`, `LANG`, `GIT_CONFIG_VALUE_n = false`, …) plus the
+scratch variables (`TMPDIR` and its kin, also unconfined). Measured:
+`echo false` in the background is refused confined and runs unconfined;
+the same command runs in the foreground either way; one confined run of
+a command naming a random temp path was refused (1 of 3 rounds), so a
+short value matched by chance. In real use any command naming a path
+under the user's home (it holds `HOME` and `USER`), or with `false` in
+it, is refused, with advice that does not apply. No application-side
+workaround keeps the curated environment; the engine fix is to redact
+only secret-slot values (the declared credentials), not every
+environment value. Pinned by
+`shell_jobs::a_confined_background_job_naming_an_environment_value_is_refused`.
+Background jobs are therefore usable unconfined (`--no-confinement`,
+`external`) only, until that fix: not shipped as a feature yet (the
+owner's call).
+
+Client: the start line reads `start <command> · job <id's last 6>`, the
+end `background job <id's last 6> finished (<status>)` with the output's
+last 12 lines (`ui::transcript::outcome::JobOutcome::shell`), from the
+event, the run's prompt and a stored notice alike; the daemon audits the
+run as `run_triggered` ("a detached job's end").
+
+Tests: `shell_jobs::a_background_job_returns_at_once_and_its_end_starts_a_run`,
+`a_job_that_ends_during_a_run_is_told_in_that_run`,
+`a_cancel_ends_the_job_and_its_processes`,
+`a_new_conversation_ends_the_jobs_of_the_old_one`,
+`an_agent_that_leaves_ends_its_jobs`, `no_job_outlives_the_daemon`,
+`a_background_job_runs_under_the_shell_s_confinement` (confined: the
+outside write fails; `--no-confinement`: it succeeds, as in the
+foreground), `a_background_job_is_reviewed_as_the_same_command` (manual
+mode asks, plan mode's review), `a_helpers_background_job_is_refused`;
+`approval::policy::tests::a_background_shell_is_judged_as_the_same_command_in_the_foreground`,
+`tier_table`; `outcome::tests::a_background_shell_job_s_end_is_its_header_and_its_output_s_tail`,
+`restore::tests::a_background_shell_job_s_end_restores_as_its_outcome`,
+`tool_line::tests::a_background_job_s_lines_name_the_job`,
+`tool_texts::tests::the_shell_tells_of_background_jobs_and_their_end`.

@@ -408,6 +408,9 @@ pub struct Conversations {
     /// Seats under its gate, so no router reinstalls the engine's default
     /// mob tools meanwhile ([`super::deferral::Deferral`]).
     deferral: Option<Arc<super::deferral::Deferral>>,
+    /// Ends the background shell jobs of a conversation an agent left
+    /// ([`super::shell_jobs`]).
+    shell_jobs: Option<Arc<super::shell_jobs::ShellJobs>>,
     /// Tests: how many of the next spawns fail ([`Self::spawn`]).
     #[cfg(any(test, feature = "test-support"))]
     spawn_faults: Option<Arc<std::sync::atomic::AtomicUsize>>,
@@ -451,6 +454,7 @@ impl Conversations {
             model,
             auth_binding,
             deferral: None,
+            shell_jobs: None,
             #[cfg(any(test, feature = "test-support"))]
             spawn_faults: None,
         })
@@ -461,6 +465,22 @@ impl Conversations {
     pub fn with_deferral(mut self, deferral: Arc<super::deferral::Deferral>) -> Self {
         self.deferral = Some(deferral);
         self
+    }
+
+    /// End the background shell jobs of every conversation an agent
+    /// leaves (a switch to another one, the agent retired) with `jobs`.
+    #[must_use]
+    pub fn with_shell_jobs(mut self, jobs: Arc<super::shell_jobs::ShellJobs>) -> Self {
+        self.shell_jobs = Some(jobs);
+        self
+    }
+
+    /// `session` was left: its background shell jobs end, off the
+    /// caller's task.
+    fn left(&self, session: &SessionId) {
+        if let Some(jobs) = &self.shell_jobs {
+            jobs.end_of_later(session.clone());
+        }
     }
 
     /// Fail as many of the next spawns as `faults` holds (each failure
@@ -922,6 +942,9 @@ impl Conversations {
             .mob_retire(&MobId::from(MOB_ID), AgentIdentity::from(agent))
             .await
             .map_err(|err| SwitchError::mob("retiring the agent", err))?;
+        if let Some(previous) = &previous {
+            self.left(previous);
+        }
         self.registry.unregister_root(&Self::key(agent));
         self.registry.remove_scratch(agent);
         self.switching.lock().remove(agent);
@@ -1016,6 +1039,11 @@ impl Conversations {
         }
         let session = self.seated(&mob, agent).await?;
         tracing::info!(%session, ?previous, agent, "the agent switched conversations");
+        // The conversation left behind: its background jobs end (a reseat
+        // on the same conversation keeps them).
+        if let Some(previous) = previous.as_ref().filter(|previous| **previous != session) {
+            self.left(previous);
+        }
         Ok(session)
     }
 

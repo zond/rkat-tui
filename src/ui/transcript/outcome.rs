@@ -12,10 +12,37 @@
 //! no `member_ref` or job id. A failed or cancelled outcome shows its
 //! status and error unfolded. A detail of another shape keeps the raw
 //! display. What the model receives is the engine's and unchanged.
+//!
+//! An agent's background shell job (`shell` with `background`) ends with
+//! a notice of another form: `Background job <id> finished (<status>):`
+//! and the command's output (the event's and the stored block's
+//! `display_name` is `shell background job <id>`). It shows as
+//! [`JobOutcome::shell`]: `background job <id's tail> finished (<status>)`
+//! and the output's last lines, folded when it completed; the line that
+//! started it ends with the same `job <id's tail>`
+//! ([`super::tool_line`]).
 
 use serde_json::Value;
 
 use super::Block;
+
+/// The `display_name` the engine gives a background shell job's end
+/// (`shell background job <id>`).
+pub const SHELL_JOB_NAME: &str = "shell background job";
+
+/// How many of a background shell job's last output lines its outcome
+/// shows (expanded; folded, fewer).
+pub const SHELL_TAIL_LINES: usize = 12;
+
+/// How many bytes of its output's end those lines come from at most.
+const SHELL_TAIL_BYTES: usize = 4_000;
+
+/// The end of a background job's id the transcript names it by
+/// (`job_01a25d29-…-ec0d4d690cd3`: `690cd3`).
+#[must_use]
+pub fn short_job(id: &str) -> &str {
+    crate::text::tail_bytes(id, 6)
+}
 
 /// What a job's outcome says, as far as the transcript shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,11 +112,50 @@ impl JobOutcome {
         })
     }
 
+    /// A background shell job's end: its `status` as the engine names it
+    /// (`completed`, `failed`, `cancelled`, …) and the command's output
+    /// `detail`, of which the last [`SHELL_TAIL_LINES`] lines are kept.
+    #[must_use]
+    pub fn shell(job: &str, status: &str, detail: &str) -> Self {
+        let detail = crate::text::tail_bytes(detail.trim_end(), SHELL_TAIL_BYTES);
+        let lines: Vec<&str> = detail.lines().collect();
+        let tail = lines[lines.len().saturating_sub(SHELL_TAIL_LINES)..].join("\n");
+        Self {
+            kind: "shell".to_string(),
+            job: Some(job.to_string()),
+            agent: None,
+            status: status.to_string(),
+            turns: None,
+            tool_calls: None,
+            tokens: None,
+            text: (!tail.trim().is_empty()).then(|| format!("```\n{tail}\n```")),
+            error: None,
+        }
+    }
+
+    /// The outcome of the job an event or a stored notice names
+    /// `display_name`: a background shell job's ([`Self::shell`]), else
+    /// one whose `detail` is a fork's completion ([`Self::from_detail`]).
+    #[must_use]
+    pub fn of(display_name: &str, job: &str, status: &str, detail: &str) -> Option<Self> {
+        if display_name.starts_with(SHELL_JOB_NAME) {
+            return Some(Self::shell(job, status, detail));
+        }
+        Self::from_detail(display_name, Some(job), detail)
+    }
+
     /// The outcome in the notice's text form (`Background <kind> job <id>
-    /// finished (<status>):` and the detail on the lines after it).
+    /// finished (<status>):` and the detail on the lines after it; a
+    /// background shell job's is `Background job <id> finished
+    /// (<status>):` and its output).
     #[must_use]
     pub fn from_text(text: &str) -> Option<Self> {
         let rest = text.trim_start().strip_prefix("Background ")?;
+        if let Some(rest) = rest.strip_prefix("job ") {
+            let (job, rest) = rest.split_once(" finished (")?;
+            let (status, detail) = rest.split_once("):")?;
+            return Some(Self::shell(job, status, detail));
+        }
         let (kind, rest) = rest.split_once(" job ")?;
         let (job, rest) = rest.split_once(" finished (")?;
         let (_, detail) = rest.split_once("):")?;
@@ -105,6 +171,10 @@ impl JobOutcome {
     /// `fork kid finished (completed) · 11 turns · 39 tool calls · 12.3k tokens`.
     #[must_use]
     pub fn header(&self) -> String {
+        if self.kind == "shell" {
+            let job = self.job.as_deref().map(short_job).unwrap_or_default();
+            return format!("background job {job} finished ({})", self.status);
+        }
         let kind = match self.kind.as_str() {
             "fork_off" => "fork",
             other => other,
@@ -283,6 +353,51 @@ mod tests {
         assert!(
             matches!(&t.blocks()[0], Block::Notice { text, .. } if text.contains("plain words"))
         );
+    }
+
+    /// A background shell job's end, from the run's notice text and from
+    /// its event alike: one header naming the job by its id's end, and
+    /// the output's last lines; a cancel shows unfolded.
+    #[test]
+    fn a_background_shell_job_s_end_is_its_header_and_its_output_s_tail() {
+        let output = (1..=30)
+            .map(|n| format!("line {n}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let text = format!(
+            "Background job job_01a25d29-1056-74c2-b4e2-ec0d4d690cd3 finished (completed):\n{output}"
+        );
+        let outcome = JobOutcome::from_text(&text).expect("a shell job's shape");
+        assert_eq!(
+            outcome.header(),
+            "background job 690cd3 finished (completed)"
+        );
+        let md = outcome.text.clone().unwrap();
+        assert!(md.contains("line 30") && md.contains("line 19"), "{md}");
+        assert!(!md.contains("line 18\n"), "{md}");
+        let Block::Outcome {
+            failed, collapsed, ..
+        } = outcome.block()
+        else {
+            panic!("not an outcome block");
+        };
+        assert!(!failed && collapsed);
+        let event = JobOutcome::of(
+            "shell background job job_01a25d29-1056-74c2-b4e2-ec0d4d690cd3",
+            "job_01a25d29-1056-74c2-b4e2-ec0d4d690cd3",
+            "completed",
+            &output,
+        )
+        .unwrap();
+        assert_eq!(event, outcome);
+        let cancelled = JobOutcome::of(SHELL_JOB_NAME, "job_x", "cancelled", "after 1.0s").unwrap();
+        let Block::Outcome {
+            failed, collapsed, ..
+        } = cancelled.block()
+        else {
+            panic!("not an outcome block");
+        };
+        assert!(failed && !collapsed);
     }
 
     #[test]

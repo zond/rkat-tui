@@ -242,11 +242,13 @@ fn outcome_blocks(notice: &meerkat_core::SystemNoticeMessage) -> Vec<Block> {
             SystemNoticeBlock::BackgroundJob {
                 job_id,
                 display_name,
+                status,
                 detail: Some(detail),
                 ..
-            } => super::outcome::JobOutcome::from_detail(
+            } => super::outcome::JobOutcome::of(
                 display_name.as_deref().unwrap_or("job"),
-                Some(job_id),
+                job_id,
+                status.as_str(),
                 detail,
             )
             .map(|outcome| outcome.block()),
@@ -500,6 +502,26 @@ mod tests {
             super::super::outcome::JobOutcome::from_detail("fork_off", Some("job-9"), &detail)
                 .unwrap()
                 .block();
+        assert_eq!(restored, vec![live]);
+    }
+
+    /// A background shell job's stored end restores as the block the live
+    /// transcript shows for it.
+    #[test]
+    fn a_background_shell_job_s_end_restores_as_its_outcome() {
+        let notice = meerkat_core::SystemNoticeMessage::persisted_background_job(
+            "shell background job job_00000000abcdef",
+            "job_00000000abcdef",
+            meerkat_core::event::BackgroundJobTerminalStatus::Completed,
+            "JOB-OUT\n".to_string(),
+        );
+        let restored = blocks_from_messages(&[Message::SystemNotice(notice)]);
+        let live = super::super::outcome::JobOutcome::shell(
+            "job_00000000abcdef",
+            "completed",
+            "JOB-OUT\n",
+        )
+        .block();
         assert_eq!(restored, vec![live]);
     }
 

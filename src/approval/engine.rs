@@ -1702,6 +1702,13 @@ impl ApprovalEngine {
         if let Some(detail) = self.no_action_refusal(caller, facts) {
             return deny_unavailable(detail).into();
         }
+        // A helper starts no background job: the daemon ends a job with
+        // its agent's conversation (`crate::daemon::shell_jobs`), and a
+        // helper's own conversation ends when it answers. Its job controls
+        // are withheld (`policy::HELPER_WITHHELD`).
+        if caller.agent.is_some() && facts.action.is_background_job() {
+            return deny_unavailable(BACKGROUND_HELPER).into();
+        }
         let decision = self.tier_of(caller.session_id, facts);
         let allow_rule = decision.allow_rule;
         let mut outcome = self.outcome(caller, facts, decision).await;
@@ -2911,6 +2918,10 @@ fn deny_unavailable(detail: &str) -> Verdict {
 
 /// What a helper reads when it calls `no_action` (not offered to helpers).
 pub const NO_ACTION_HELPER: &str = "`no_action` is not available to a helper: whoever gave you this work waits for your answer. The turn has not ended; answer in prose, also when the answer is that nothing needs doing";
+
+/// What a helper reads when it calls `shell` with `background`, or a job
+/// control (not offered to helpers).
+pub const BACKGROUND_HELPER: &str = "background jobs are not available to a helper: a helper's conversation ends when it answers, and its jobs would end with it. Run the command in the foreground, with a `timeout_secs` long enough for it; or, for a process that must keep running (a server), say so in your answer and let your agent start it";
 
 /// What an agent reads when its `no_action` is refused in a run the user's
 /// words reached ([`ApprovalEngine::no_action_refusal`]).

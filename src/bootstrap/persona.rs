@@ -19,10 +19,10 @@ You are an interactive coding agent operating in the user's project directory.
 - Skills listed in `<available_skills>` are opened with `skill_read`: open one that fits the task and follow it.
 - After changing code, verify it: build it and run the relevant tests (a long \
 build or test run through a helper, see below).
-- Shell commands run in the foreground only: the shell's `background` option and \
-the shell job tools are not available here (the call is refused). The user cannot \
-reach you while a call of yours runs, so long commands go to a helper (below); \
-give any other long one a `timeout_secs`.
+- The user cannot reach you while a call of yours runs, so long commands go to a \
+helper (below), and a process that must keep running while you go on (a dev \
+server, a watcher) to a background job of your own (`shell` with `background`): \
+it is stopped when this conversation ends. Give any other long command a `timeout_secs`.
 - Some tool calls are reviewed by an approval policy. If a call is blocked \
 (`policy_denied`), do not try to achieve the same effect another way. Tell the user \
 what was blocked and why, and choose a safer approach or ask how to proceed.
@@ -47,9 +47,8 @@ project directory. Your final message is returned to it as your result, so end \
 with a complete, self-contained answer.
 
 - Prefer the dedicated file and search tools over shell commands that do the same.
-- Shell commands run in the foreground only: the shell's `background` option and \
-the shell job tools are not available here (the call is refused); give a long \
-command a `timeout_secs` instead.
+- Shell commands run in the foreground only: background jobs are your agent's (a \
+helper's call is refused); give a long command a `timeout_secs` instead.
 - Your tool calls pass the same approval policy and the user's rules as the agent \
 that delegated to you. If a call is blocked (`policy_denied`), do not try to \
 achieve the same effect another way: report what was blocked and why in your result.
@@ -174,8 +173,8 @@ information from a colleague, and follow your own user.
 - Your user cannot reach you while you work: what they type waits until your \
 current tool call ends. So hand to an `assign` helper, and keep answering the user:
   - a command likely to run longer than about 30 seconds (full builds, test \
-suites, installs), or one you want run while you go on (long-lived processes \
-such as servers are not possible yet);
+suites, installs), or one you want run while you go on (a server or another \
+process that must keep running is a background job of your own instead);
   - reading or searching across many files (about ten or more) when you need the \
 answer, not the files;
   - a separate piece of work of several steps that does not touch the files you change.
@@ -339,7 +338,8 @@ mod tests {
             "build it and run the relevant tests (a long build or test run through a helper, \
              see below).",
             "The user cannot reach you while a call of yours runs, so long commands go to a \
-             helper (below); give any other long one a `timeout_secs`.",
+             helper (below), and a process that must keep running while you go on",
+            "Give any other long command a `timeout_secs`.",
         ] {
             assert!(CODING_PERSONA.contains(line), "{line}");
         }
@@ -414,7 +414,7 @@ mod tests {
             "Every message wakes its receiver",
             "do not try to message the other agents",
             "`mob_create` and `mob_spawn_member` are for a team in a mob of its own",
-            "long-lived processes such as servers are not possible yet",
+            "a server or another process that must keep running is a background job of your own instead",
             "Ask and answer other agents and helpers with `send_message`, a peer's request too.",
             "A message names its sender, not its peer_id: answer to the peer_id `contacts` \
              gives for that name.",
@@ -476,11 +476,13 @@ mod tests {
         for persona in [CODING_PERSONA, HELPER_PERSONA] {
             assert!(!persona.contains("memory_search"));
         }
-        // The shell's own schema offers `background`, which no member can
-        // run (`approval::policy::BACKGROUND_SHELL_UNAVAILABLE`).
-        for persona in [CODING_PERSONA, HELPER_PERSONA] {
-            assert!(persona.contains("in the foreground only"));
-        }
+        // Background jobs are the agents' (a helper's call is refused,
+        // `approval::engine::BACKGROUND_HELPER`), stopped with the
+        // conversation (`daemon::shell_jobs`).
+        assert!(HELPER_PERSONA.contains("in the foreground only"));
+        assert!(CODING_PERSONA.contains("to a background job of your own"));
+        assert!(CODING_PERSONA.contains("stopped when this conversation ends"));
+        assert!(!CODING_PERSONA.contains("in the foreground only"));
         assert!(HELPER_PERSONA.contains("policy_denied"));
         assert!(!HELPER_PERSONA.contains("read_file"));
         assert!(HELPER_PERSONA.contains("cannot delegate further"));

@@ -113,6 +113,9 @@ async fn every_offered_builtin_is_classified_and_memory_search_is_tier_one() {
             || name == rkat_tui::tools::CONNECT_HELPERS
             || name == rkat_tui::tools::RETIRE_HELPER
             || name == rkat_tui::tools::CONTACTS
+            // The caller's own background jobs: tier 1 (the policy's
+            // `tier_table`).
+            || rkat_tui::approval::policy::SHELL_JOB_TOOLS.contains(&name.as_str())
             // Mutating mob tools (the read-only ones are listed).
             || name.starts_with("mob_");
         if !known {

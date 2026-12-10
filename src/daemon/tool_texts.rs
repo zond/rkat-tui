@@ -68,6 +68,10 @@ pub const PINS: &[(&str, &str)] = &[
         "78e162779de5cada5dde0ab7a5a00b6c46cf41c22ad5830f1256cd5665cc7d41",
     ),
     (
+        "shell_job_cancel",
+        "732a621b9d8baedfa3508ee649f93f4465828f44ace41a032d873177e1f614c6",
+    ),
+    (
         "member_status",
         "dda6668ede6f1b2ff4a296eac61125c7c37331e1106accc5b03db760a5b9308a",
     ),
@@ -171,8 +175,7 @@ fn shell_name() -> Option<&'static str> {
 pub const SHELL_TIMEOUT_SECS: u64 = meerkat_core::config::DEFAULT_SHELL_TIMEOUT_SECS;
 
 /// The sentences of `shell`'s description, in order: what it runs, its
-/// timeout, its result. (A sentence about background jobs goes after the
-/// timeout's when the daemon's shell has them.)
+/// timeout, background jobs, its result.
 fn shell_sentences() -> Vec<String> {
     let runs = match shell_name() {
         Some(shell) => format!("Run a command with `{shell}`, in the project root."),
@@ -184,8 +187,23 @@ fn shell_sentences() -> Vec<String> {
             "It is stopped after timeout_secs (default {SHELL_TIMEOUT_SECS}): give a long command \
              a longer one, or hand long work to a helper."
         ),
+        BACKGROUND_SENTENCE.to_string(),
         "The result is its exit status, then its stdout and stderr.".to_string(),
     ]
+}
+
+/// What `shell`'s description says of background jobs
+/// (`crate::daemon::shell_jobs`; a helper's is refused,
+/// `crate::approval::engine::BACKGROUND_HELPER`).
+pub const BACKGROUND_SENTENCE: &str = "With background true (an agent's call; a helper's is \
+     refused) it starts as a background job and returns its job_id at once; when the job ends, \
+     a note with its status and output arrives by itself, so do not poll. A background job is \
+     stopped after its timeout_secs too, and when this conversation ends or the daemon stops: \
+     give a server as long a timeout_secs as it should run.";
+
+fn shell_job_cancel() -> String {
+    "Cancel a running background shell job; it reads cancelled once its processes are gone."
+        .to_string()
 }
 
 fn shell() -> String {
@@ -275,9 +293,17 @@ pub const REWRITES: &[Rewrite] = &[
             ),
             (
                 "background",
-                "Leave it out: background jobs are not available here.",
+                "true: start it as a background job and return its job_id at once (see the \
+                 description).",
             ),
         ],
+        dropped: &[],
+    },
+    Rewrite {
+        tool: "shell_job_cancel",
+        kind: ToolSourceKind::Shell,
+        text: Text::Ours(shell_job_cancel),
+        fields: &[("job_id", "The job_id `shell` returned.")],
         dropped: &[],
     },
     Rewrite {
@@ -635,6 +661,51 @@ mod tests {
                 .unwrap()
                 .contains("standard input")
         );
+    }
+
+    /// Background jobs: the shell's description says the job id comes
+    /// back at once, the outcome arrives by itself (no polling), and what
+    /// stops a job; the field points there; `shell_job_cancel` is in plain
+    /// words.
+    #[test]
+    fn the_shell_tells_of_background_jobs_and_their_end() {
+        let def = meerkat_tools::builtin::shell::ShellTool::new(
+            meerkat_tools::builtin::shell::ShellConfig::default(),
+        )
+        .def();
+        let sent = sent(&def);
+        let description = &sent.description;
+        for part in [
+            "returns its job_id at once",
+            "arrives by itself, so do not poll",
+            "a helper's is refused",
+            "when this conversation ends or the daemon stops",
+        ] {
+            assert!(description.contains(part), "{part}: {description}");
+        }
+        let timeout = description.find("timeout_secs (default").unwrap();
+        let background = description.find(BACKGROUND_SENTENCE).unwrap();
+        let result = description.find("The result is").unwrap();
+        assert!(timeout < background && background < result, "{description}");
+        // The field (a shell without a durable job store, as here, does
+        // not offer it; the daemon's does).
+        let shell = REWRITES.iter().find(|r| r.tool == "shell").unwrap();
+        let (_, field) = shell
+            .fields
+            .iter()
+            .find(|(name, _)| *name == "background")
+            .unwrap();
+        assert!(field.contains("job_id at once"), "{field}");
+        let manager = std::sync::Arc::new(meerkat_tools::builtin::shell::JobManager::new(
+            meerkat_tools::builtin::shell::ShellConfig::default(),
+        ));
+        let cancel = meerkat_tools::builtin::shell::ShellJobCancelTool::new(manager).def();
+        let cancel = super::tests::sent(&cancel);
+        assert_eq!(
+            cancel.description,
+            "Cancel a running background shell job; it reads cancelled once its processes are gone."
+        );
+        assert!(!text(&cancel).contains("containment"));
     }
 
     /// The task tools: the conversation's checklist, without the fields

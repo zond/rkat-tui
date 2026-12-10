@@ -2,6 +2,27 @@
 
 ## [Unreleased]
 
+### Added
+
+- Agents can run shell commands as background jobs (`shell` with
+  `background`): the call returns the job's id at once and the agent
+  goes on; when the job ends, a note with its status and output reaches
+  the agent by itself (an idle agent starts a run on it). The agent can
+  list, read and cancel its own jobs (`shell_jobs`, `shell_job_status`,
+  `shell_job_cancel`, all without review). Starting a job is reviewed
+  exactly as the same command in the foreground and runs under the same
+  sandbox. A job is stopped after its `timeout_secs`, when its
+  conversation ends (`/new`, `/resume`), when its agent leaves and when
+  the daemon stops; no job outlives the daemon. The transcript shows
+  `start <command> · job <id>` and, when it ends, `background job <id>
+  finished (<status>)` with the output's last lines, also in a resumed
+  conversation. Helpers start no background job (the call is refused
+  with what to do instead); `monitor_start` stays withheld. Under the
+  sandbox (`--confinement`, the default) the engine still refuses a
+  background command whose text holds a value of the shell's environment
+  (a path under your home, the word `false`): until Meerkat fixes that,
+  background jobs work unconfined only.
+
 ### Changed
 
 - The engine's tools are described to the model in rkat-tui's own short

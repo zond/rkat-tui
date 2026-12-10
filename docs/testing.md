@@ -554,7 +554,18 @@ output now says why; report it rather than retrying silently:
   writes after the gap. The test's: the forty writes of one scripted
   step are decided in parallel, so the transcript records them in no
   fixed order. It now asserts what is fixed (the gap before every kept
-  write, fewer than forty kept). No timeout was raised.
+  write, fewer than forty kept). No timeout was raised. It then failed
+  on hosted CI on 0d8e1c9 at `prompt_in_steps`'s bound ("after 1
+  steps"): the forty writes were one model reply, and the engine
+  announces a reply's calls (`tool_execution_started`) only once it has
+  resolved every one of them, so the run sent no event for 18.4 s
+  locally (all forty starts at 18.4 s, every completion at 27.6 s; each
+  call about 0.45 s of Meerkat 0.9.21's plan resolution in a debug
+  build) and longer than the 30 s bound on the runner; no per-call event
+  arrives within the batch to restart the bound on. The test's point
+  needs forty actions (the reviewer's 32 KiB budget at about 1 KiB an
+  action), not one reply: they are now eight replies of five, about
+  3.5 s between events locally. No timeout was raised.
 
 Paused-clock tests (`#[tokio::test(start_paused = true)]`) count a task
 blocked in `spawn_blocking` as idle, so the virtual clock jumps; re-check a

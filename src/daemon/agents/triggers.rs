@@ -20,6 +20,14 @@ pub const HELPER_IDLE_LABEL: &str = "a helper went idle";
 /// What an agent is told when it makes a profile read-only with comms.
 pub const READ_ONLY_COMMS_NOTE: &str = "A mob profile you just wrote has `read_only: true` and `comms: true`: its members can read messages, but they cannot send any (`read_only` blocks every mutating tool, `send_message` and the other comms sends included). Drop `read_only` (and narrow the tools another way) if they must answer.";
 
+/// The header line of the engine's notice of a detached job's end
+/// (`Background job <id> finished (<status>):`, `Background fork_off job
+/// …`), when `prompt` is one.
+fn detached_job_end(prompt: &str) -> Option<&str> {
+    let header = prompt.trim_start().lines().next()?;
+    (header.starts_with("Background ") && header.contains(" finished (")).then_some(header)
+}
+
 /// Whether `args` hold a profile's tool settings with both `read_only`
 /// and `comms` true (anywhere: a definition's profiles, or one profile).
 #[must_use]
@@ -101,6 +109,18 @@ impl Agents {
                     prompt: prompt.to_string(),
                     summary,
                 },
+            );
+            return;
+        }
+        // A detached job's end (a background shell job's, a fork's): the
+        // engine's own notice started the run; its clients show it as the
+        // job's outcome.
+        if let Some(header) = detached_job_end(prompt) {
+            self.audit_run(
+                name,
+                Some((session, run)),
+                "run_triggered",
+                format!("a detached job's end: {header}"),
             );
             return;
         }
@@ -284,6 +304,16 @@ impl Agents {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_detached_job_s_end_is_read_by_its_header() {
+        assert_eq!(
+            detached_job_end("Background job job_1 finished (completed):\nout"),
+            Some("Background job job_1 finished (completed):")
+        );
+        assert!(detached_job_end("Background music, please").is_none());
+        assert!(detached_job_end("run the tests").is_none());
+    }
 
     #[test]
     fn a_read_only_profile_with_comms_is_found_wherever_it_is() {

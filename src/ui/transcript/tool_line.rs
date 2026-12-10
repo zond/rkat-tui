@@ -227,7 +227,32 @@ const RULES: &[Rule] = &[
     Rule {
         tools: &["shell"],
         head: |_, args, _| shell_head(args),
-        outcome: |_, _, result| shell_outcome(result),
+        outcome: |_, args, result| {
+            if background(args) {
+                job_started(result)
+            } else {
+                shell_outcome(result)
+            }
+        },
+    },
+    Rule {
+        tools: &["shell_jobs"],
+        head: |_, _, _| Head::new("background jobs", "", Cut::End),
+        outcome: |_, _, result| {
+            json_count(result).map_or_else(Outcome::default, |n| Outcome::said(n.to_string()))
+        },
+    },
+    Rule {
+        tools: &["shell_job_status", "shell_job_cancel"],
+        head: |tool, args, _| {
+            let verb = if tool == "shell_job_cancel" {
+                "cancel job"
+            } else {
+                "job"
+            };
+            Head::new(verb, short_job(str_arg(args, "job_id")), Cut::End)
+        },
+        outcome: |_, _, result| job_status(result),
     },
     Rule {
         tools: &["grep"],
@@ -532,12 +557,58 @@ fn member_task_head(verb: &str, args: &Value) -> Head {
     Head::new(verb, object, Cut::End)
 }
 
+/// Whether a `shell` call's `args` start a background job.
+fn background(args: &Value) -> bool {
+    args.get("background").and_then(Value::as_bool) == Some(true)
+}
+
+/// The end of a background job's id, as its outcome names it
+/// ([`super::outcome::short_job`]).
+fn short_job(id: &str) -> String {
+    super::outcome::short_job(id).to_string()
+}
+
+/// A background `shell` call's receipt (`{"job_id": …, "status":
+/// "queued", …}`): `job <id's tail>`, and `waiting` when a limit holds it
+/// back (its message says it has not started).
+fn job_started(result: &str) -> Outcome {
+    let Ok(receipt) = serde_json::from_str::<Value>(result) else {
+        return Outcome::default();
+    };
+    let Some(job) = receipt.get("job_id").and_then(Value::as_str) else {
+        return Outcome::default();
+    };
+    let waiting = receipt.get("queue").is_some();
+    Outcome::said(if waiting {
+        format!("job {}, waiting", short_job(job))
+    } else {
+        format!("job {}", short_job(job))
+    })
+}
+
+/// `shell_job_status`'s answer (`job <id> running (…)`, `job <id>
+/// completed …`) or `shell_job_cancel`'s (`{"status":
+/// "cancellation_requested"}`): the status word.
+fn job_status(result: &str) -> Outcome {
+    if let Ok(answer) = serde_json::from_str::<Value>(result)
+        && let Some(status) = answer.get("status").and_then(Value::as_str)
+    {
+        return Outcome::said(status.replace('_', " "));
+    }
+    let mut words = result.split_whitespace();
+    match (words.next(), words.next(), words.next()) {
+        (Some("job"), Some(_), Some(status)) => Outcome::said(status),
+        _ => Outcome::default(),
+    }
+}
+
 fn shell_head(args: &Value) -> Head {
     let command = str_arg(args, "command").trim();
     let mut lines = command.lines();
     let first = lines.next().unwrap_or_default().trim().to_string();
     let rest = lines.count();
-    let mut head = Head::new("run", first, Cut::End);
+    let verb = if background(args) { "start" } else { "run" };
+    let mut head = Head::new(verb, first, Cut::End);
     if rest > 0 {
         head.more = Some(format!(
             "(+{} {})",
@@ -1052,6 +1123,48 @@ mod tests {
 
     fn line(name: &str, args: Value) -> String {
         head(name, None, &args, &PathView::default()).text()
+    }
+
+    /// A background job's start, its controls and their answers: the job
+    /// named by its id's end, as its outcome names it.
+    #[test]
+    fn a_background_job_s_lines_name_the_job() {
+        let args = json!({"command": "npm run dev", "background": true});
+        assert_eq!(line("shell", args.clone()), "start npm run dev");
+        let receipt = r#"{"awaitable":true,"job_id":"job_01a2-ec0d4d690cd3","message":"Durable shell job submitted with ID: job_01a2-ec0d4d690cd3","restart_class":"non_resumable","status":"queued"}"#;
+        assert_eq!(
+            outcome("shell", &args, receipt).text.as_deref(),
+            Some("job 690cd3")
+        );
+        let held = r#"{"job_id":"job_01a2-ec0d4d690cd3","queue":{},"status":"queued"}"#;
+        assert_eq!(
+            outcome("shell", &args, held).text.as_deref(),
+            Some("job 690cd3, waiting")
+        );
+        let id = json!({"job_id": "job_01a2-ec0d4d690cd3"});
+        assert_eq!(line("shell_job_cancel", id.clone()), "cancel job 690cd3");
+        assert_eq!(line("shell_job_status", id.clone()), "job 690cd3");
+        assert_eq!(
+            outcome(
+                "shell_job_cancel",
+                &id,
+                r#"{"job_id":"j","status":"cancellation_requested"}"#
+            )
+            .text
+            .as_deref(),
+            Some("cancellation requested")
+        );
+        assert_eq!(
+            outcome(
+                "shell_job_status",
+                &id,
+                "job j running (started at unix time 1)"
+            )
+            .text
+            .as_deref(),
+            Some("running")
+        );
+        assert_eq!(line("shell_jobs", json!({})), "background jobs");
     }
 
     #[test]

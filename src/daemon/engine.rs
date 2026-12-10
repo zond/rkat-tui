@@ -206,6 +206,9 @@ pub struct Composed {
     pub contacts: Arc<super::contacts::Contacts>,
     /// The audit log (none: it did not open; a start-up notice says so).
     pub audit: Option<Arc<super::audit::AuditLog>>,
+    /// Ends the agents' background shell jobs with their conversations
+    /// and at the stop.
+    pub shell_jobs: Arc<super::shell_jobs::ShellJobs>,
 }
 
 /// What the registry reports that the daemon's agents are told: the
@@ -357,6 +360,9 @@ pub fn compose(
     let summaries = super::compaction_call::SummaryCalls::new();
     // The empty replies it sees, pushed to the clients once they have a hub.
     let empty_replies = super::empty_reply::EmptyReplies::new();
+    // The agents' background shell jobs, ended with their conversations
+    // through the realm's job store.
+    let shell_jobs = Arc::new(super::shell_jobs::ShellJobs::new(persistence.job_store()));
     let (runtime, mcp_service, adapters) = session_runtime(RuntimeParts {
         factory,
         effective: &effective,
@@ -720,6 +726,7 @@ pub fn compose(
             mcp_auth,
             contacts,
             audit,
+            shell_jobs,
         },
         Deliveries {
             endings: ended_rx,

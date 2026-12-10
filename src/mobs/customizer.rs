@@ -38,8 +38,7 @@ pub const NESTING_TOOLS: [&str; 6] = [
 
 /// The tool access policy every member's is merged with (the agents',
 /// every helper's, a scheduled helper target's):
-/// [`crate::approval::policy::TUI_OWNED_BUILTINS`], the shell's job controls
-/// ([`crate::approval::policy::SHELL_JOB_TOOLS`]) and the engine tools
+/// [`crate::approval::policy::TUI_OWNED_BUILTINS`] and the engine tools
 /// rkat-tui does not offer ([`crate::approval::policy::NOT_OFFERED`],
 /// [`crate::approval::policy::NOT_OFFERED_UNTIL_3507`]) denied.
 #[must_use]
@@ -47,7 +46,6 @@ pub fn tool_access_policy() -> meerkat_core::ops::ToolAccessPolicy {
     meerkat_core::ops::ToolAccessPolicy::DenyList(
         crate::approval::policy::TUI_OWNED_BUILTINS
             .into_iter()
-            .chain(crate::approval::policy::SHELL_JOB_TOOLS)
             .chain(crate::approval::policy::NOT_OFFERED)
             .chain(crate::approval::policy::NOT_OFFERED_UNTIL_3507)
             .collect::<meerkat_core::ToolNameSet>(),
@@ -1356,10 +1354,13 @@ mod tests {
         };
         for name in TUI_OWNED_BUILTINS
             .into_iter()
-            .chain(crate::approval::policy::SHELL_JOB_TOOLS)
             .chain(crate::approval::policy::NOT_OFFERED)
         {
             assert!(names.0.iter().any(|n| n.as_str() == name), "{name}");
+        }
+        // The shell's job controls are offered with `shell`.
+        for name in crate::approval::policy::SHELL_JOB_TOOLS {
+            assert!(!names.0.iter().any(|n| n.as_str() == name), "{name}");
         }
         // `assign` is offered: it starts every helper.
         assert!(!names.contains(crate::tools::ASSIGN));

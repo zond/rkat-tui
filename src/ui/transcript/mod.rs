@@ -1986,10 +1986,10 @@ impl Transcript {
             AgentEvent::BackgroundJobCompleted {
                 job_id,
                 display_name,
+                terminal_status,
                 detail,
-                ..
             } if let Some(outcome) =
-                outcome::JobOutcome::from_detail(display_name, Some(job_id), detail) =>
+                outcome::JobOutcome::of(display_name, job_id, terminal_status.as_str(), detail) =>
             {
                 self.push_outcome(&outcome);
             }

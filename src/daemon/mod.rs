@@ -68,6 +68,7 @@ pub mod schema_compat;
 pub mod serve;
 pub mod settings;
 pub mod settings_watch;
+pub mod shell_jobs;
 pub mod storage;
 pub mod tasks;
 pub mod tool_texts;
@@ -529,6 +530,8 @@ pub struct Daemon {
     runtime: Arc<SessionRuntime>,
     config_store: Arc<dyn ConfigStore>,
     state: Arc<MobMcpState>,
+    /// The agents' background shell jobs, ended at the stop.
+    shell_jobs: Arc<shell_jobs::ShellJobs>,
     first_agent: FirstAgent,
     lease: Option<RealmLeaseGuard>,
     listener: serve::Listener,
@@ -769,6 +772,7 @@ impl Daemon {
             runtime: composed.runtime,
             config_store: composed.config_store,
             state: composed.state,
+            shell_jobs: composed.shell_jobs,
             first_agent,
             lease: Some(composed.lease),
             listener,
@@ -922,6 +926,11 @@ impl Daemon {
             .close(RETIRE_SETTLE)
             .await;
         stop_mobs(&self.state).await;
+        // No background shell job outlives the daemon: each is ended and
+        // awaited until its cancellation, committed once its processes are
+        // contained, is recorded (bounded). After the mobs: an agent woken
+        // by a job's end would start a run into the stop.
+        self.shell_jobs.end_all().await;
         let shutdown = past_the_engines_own_retire(self.runtime.try_shutdown().await, ours_settled);
         connections.abort_all();
         while connections.join_next().await.is_some() {}
@@ -1107,7 +1116,8 @@ fn open_conversations(
         composed.root.model.clone(),
         composed.root.auth_binding.clone(),
     )?
-    .with_deferral(Arc::clone(&composed.deferral));
+    .with_deferral(Arc::clone(&composed.deferral))
+    .with_shell_jobs(Arc::clone(&composed.shell_jobs));
     #[cfg(any(test, feature = "test-support"))]
     let conversations = conversations.with_spawn_faults(spawn_faults);
     Ok(Arc::new(conversations))

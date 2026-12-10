@@ -67,9 +67,10 @@ pub enum Tier {
     /// every session's tool policy withholds ([`TUI_OWNED_BUILTINS`]);
     /// denied before any rule or classifier.
     Sealed,
-    /// Tier 0: what the engine offers but cannot run for a daemon member
-    /// ([`SHELL_JOB_TOOLS`], `shell` with `background`), refused with what
-    /// to do instead before any rule or classifier.
+    /// Tier 0: a call that cannot be served here (`no_action` where the
+    /// user waits for an answer, a message to an agent whose daemon is not
+    /// running), refused with what to do instead before any rule or
+    /// classifier.
     Unavailable,
     /// Tier 1: read-only builtin, in-project read, allowlisted shell, or narrow allow rule.
     AlwaysAllow,
@@ -137,31 +138,13 @@ impl VerdictSummary {
 /// diff-reporting file tools, gated by the approval policy).
 pub const TUI_OWNED_BUILTINS: [&str; 2] = ["brain_swap", "apply_patch"];
 
-/// The shell's job controls and its monitor, withheld from every member and
-/// helper through its tool access policy like [`TUI_OWNED_BUILTINS`]: a
-/// daemon member's shell cannot start a background job
-/// ([`BACKGROUND_SHELL_UNAVAILABLE`]), so there is no job to list, read or
-/// cancel, and `monitor_start` (a script run as a background job that can
-/// wake its session and runs again after a restart; offered beside `shell`
-/// from Meerkat 0.9.17) would be the one background job left, outside the
-/// gate's shell rules. A call that reaches the gate anyway is
-/// [`Tier::Unavailable`].
-pub const SHELL_JOB_TOOLS: [&str; 4] = [
-    "shell_jobs",
-    "shell_job_status",
-    "shell_job_cancel",
-    "monitor_start",
-];
-
-/// Why `shell` with `background` and the [`SHELL_JOB_TOOLS`] are refused:
-/// what the agent reads, with what to do instead.
-/// (Through Meerkat 0.9.19 the engine dropped the shell's background mode
-/// from the catalog of an agent that has the mob tools, `docs/evidence.md`,
-/// "Background shell jobs"; from 0.9.20 it keeps it and this refusal is
-/// what an agent reads too.)
-/// A helper comes first: the user cannot reach an agent while its own
-/// call runs.
-pub const BACKGROUND_SHELL_UNAVAILABLE: &str = "background shell jobs are not available here; `assign` a helper to run the command and report, so you stay free for the user (where you have `assign`; long-lived processes such as servers are not possible yet), or else run it in the foreground, with `timeout_secs` for a long one";
+/// The shell's job controls: list, read and cancel the caller's own
+/// background jobs (`shell` with `background`). The engine answers each for
+/// the calling session's own jobs only (a job of another session reads as
+/// an id never submitted), so they are free at the gate
+/// ([`ActionKind::ShellJob`]): what starting a job runs was judged when its
+/// `shell` call was, exactly as the same command in the foreground.
+pub const SHELL_JOB_TOOLS: [&str; 3] = ["shell_jobs", "shell_job_status", "shell_job_cancel"];
 
 /// Builtins that only read state or manage the agent's own bookkeeping.
 ///
@@ -227,7 +210,7 @@ pub const READ_ONLY_BUILTINS: &[&str] = &[
 
 /// Upstream builtins that act (or read outside the project) and so pass the
 /// classifier unless a user rule decides them: the shell (its job controls
-/// and monitor are [`SHELL_JOB_TOOLS`]), loading a file into a blob ([`BLOB_SAVE_FILE`] is judged as
+/// are [`SHELL_JOB_TOOLS`]), loading a file into a blob ([`BLOB_SAVE_FILE`] is judged as
 /// the file write it is), skill functions, web search, image generation,
 /// comms sends, councils and objective conclusions. The
 /// mutating `mob_*` tools need review too (any `mob_*` not in
@@ -306,7 +289,13 @@ pub const AGENT_SEND_TOOLS: &[&str] = &["send_message"];
 ///   `retire_helper` covers), and the flow tools `mob_list_flows`,
 ///   `mob_run_flow`, `mob_flow_status` and `mob_cancel_flow` (the
 ///   workspace's mob has no flows). `member_status` stays.
-pub const NOT_OFFERED: [&str; 19] = [
+/// - `monitor_start` (offered beside `shell` from Meerkat 0.9.17): a
+///   script run as a background job that can wake its session at a rate it
+///   chooses and runs again after a restart. The gate's shell rules judge
+///   a command, not a monitor's script and its wake-ups, and its frame
+///   protocol is undocumented to the model; a background `shell` job, whose
+///   end comes as one note, covers the long command.
+pub const NOT_OFFERED: [&str; 20] = [
     "delegate",
     "fork_off",
     "spawn_member",
@@ -326,6 +315,7 @@ pub const NOT_OFFERED: [&str; 19] = [
     "mob_run_flow",
     "mob_flow_status",
     "mob_cancel_flow",
+    "monitor_start",
 ];
 
 /// Engine tools withheld from every member, though classified
@@ -344,10 +334,17 @@ pub const NOT_OFFERED: [&str; 19] = [
 pub const NOT_OFFERED_UNTIL_3507: [&str; 1] = [meerkat_core::COMPACTION_HANDOVER_TOOL_NAME];
 
 /// Engine tools offered to the agents and withheld from every helper:
-/// `no_action`, which ends a turn with no answer. A helper's run answers
-/// its caller (the engine counts its task as the host's work, which
-/// `no_action` may end), so a helper answers in prose.
-pub const HELPER_WITHHELD: [&str; 1] = [meerkat_core::NO_ACTION_TOOL_NAME];
+/// `no_action`, which ends a turn with no answer (a helper's run answers
+/// its caller: the engine counts its task as the host's work, which
+/// `no_action` may end, so a helper answers in prose), and the shell's job
+/// controls ([`SHELL_JOB_TOOLS`]): a helper starts no background job
+/// (`crate::approval::engine::BACKGROUND_HELPER`).
+pub const HELPER_WITHHELD: [&str; 4] = [
+    meerkat_core::NO_ACTION_TOOL_NAME,
+    SHELL_JOB_TOOLS[0],
+    SHELL_JOB_TOOLS[1],
+    SHELL_JOB_TOOLS[2],
+];
 
 /// What a tool call does, as far as the policy is concerned.
 ///
@@ -363,8 +360,6 @@ pub enum ActionKind {
         command: String,
         /// Optional working directory (relative to the project root).
         working_dir: Option<String>,
-        /// Background execution requested.
-        background: bool,
         /// Text the call writes to the command's standard input (a
         /// script for `sh -s` or `python3 -`, data for a filter): judged
         /// as part of what the call runs ([`Action::subjects`], the
@@ -394,7 +389,8 @@ pub enum ActionKind {
     /// A builtin from [`TUI_OWNED_BUILTINS`]: every session's tool access
     /// policy withholds it, so a call that reaches the gate anyway is sealed.
     Withheld,
-    /// A tool from [`SHELL_JOB_TOOLS`]: withheld too, and unavailable.
+    /// A tool from [`SHELL_JOB_TOOLS`]: a list, read or cancel of the
+    /// caller's own background jobs.
     ShellJob,
     /// `assign` or `connect_helpers`: starting or wiring the caller's own
     /// helpers, whose every call passes the caller's gate.
@@ -494,6 +490,22 @@ impl<'a> Action<'a> {
         }
     }
 
+    /// Whether the call starts or controls a background shell job: the
+    /// engine's `shell` with `background` true, or one of the
+    /// [`SHELL_JOB_TOOLS`]. Its tier is the same command's in the
+    /// foreground (the job controls: free); only who may call it differs
+    /// (`crate::approval::engine::BACKGROUND_HELPER`).
+    #[must_use]
+    pub fn is_background_job(&self) -> bool {
+        match self.kind {
+            ActionKind::ShellJob => true,
+            ActionKind::Shell { .. } => {
+                typed::<ShellArgs>(self.args).is_some_and(|args| args.background)
+            }
+            _ => false,
+        }
+    }
+
     fn kind(
         name: &str,
         args: &RawValue,
@@ -506,7 +518,6 @@ impl<'a> Action<'a> {
                 typed::<ShellArgs>(args).map_or(ActionKind::Other, |input| ActionKind::Shell {
                     command: input.command,
                     working_dir: input.working_dir,
-                    background: input.background,
                     stdin: input.stdin,
                 })
             }
@@ -707,7 +718,8 @@ pub struct ShellArgs {
     pub working_dir: Option<String>,
     /// Timeout in seconds.
     pub timeout_secs: Option<u64>,
-    /// Run as a background job.
+    /// Run as a background job: judged as the same command in the
+    /// foreground; only an agent may ([`Action::is_background_job`]).
     #[serde(default)]
     pub background: bool,
     /// Text written to the command's standard input (Meerkat 0.9.20).
@@ -843,8 +855,8 @@ fn builtin_tier(action: &Action<'_>, ctx: &PolicyContext<'_>) -> Result<TierDeci
             ),
         )),
         ActionKind::ShellJob => Ok(TierDecision::new(
-            Tier::Unavailable,
-            BACKGROUND_SHELL_UNAVAILABLE,
+            Tier::AlwaysAllow,
+            "the caller's own background shell jobs",
         )),
         ActionKind::Delegation => Ok(TierDecision::new(
             Tier::AlwaysAllow,
@@ -985,15 +997,8 @@ fn builtin_tier(action: &Action<'_>, ctx: &PolicyContext<'_>) -> Result<TierDeci
         ActionKind::Shell {
             command,
             working_dir,
-            background,
             stdin,
         } => {
-            if *background {
-                return Ok(TierDecision::new(
-                    Tier::Unavailable,
-                    BACKGROUND_SHELL_UNAVAILABLE,
-                ));
-            }
             if stdin.as_deref().is_some_and(|text| !text.is_empty()) {
                 return Err(STDIN_REVIEWED.to_string());
             }
@@ -1219,17 +1224,71 @@ mod tests {
     use crate::approval::rules::{Rule, RuleKind, RuleOrigin};
     use serde_json::json;
 
-    /// The refusal of a background job names the helper first and the
-    /// foreground second: a long command in the foreground keeps the user
-    /// from reaching the agent.
+    /// A background `shell` call is the same action as the same command in
+    /// the foreground: the same parsed kind (so the same subjects, plan
+    /// mode's judgement and every later step of the engine), and the same
+    /// tier, detail and allow rule, under user rules and either trust, with
+    /// `stdin` and a working directory too. There is no field by which
+    /// `background` could take a call past a review.
     #[test]
-    fn the_background_refusal_names_the_helper_first() {
-        let text = BACKGROUND_SHELL_UNAVAILABLE;
-        let helper = text.find("`assign` a helper").unwrap();
-        let foreground = text.find("in the foreground").unwrap();
-        assert!(helper < foreground, "{text}");
-        assert!(text.contains("so you stay free for the user"), "{text}");
-        assert!(text.contains("`timeout_secs` for a long one"), "{text}");
+    fn a_background_shell_is_judged_as_the_same_command_in_the_foreground() {
+        let (_dir, root) = project();
+        let mut rules = RuleSet::default();
+        rules.push(
+            Rule::new(
+                RuleKind::Deny,
+                "shell",
+                Some("git push*"),
+                RuleOrigin::Realm,
+            )
+            .unwrap(),
+        );
+        rules.push(
+            Rule::new(
+                RuleKind::Allow,
+                "shell",
+                Some("make lint"),
+                RuleOrigin::Realm,
+            )
+            .unwrap(),
+        );
+        let commands = [
+            json!({"command": "ls -la"}),
+            json!({"command": "cargo test"}),
+            json!({"command": "npm run dev"}),
+            json!({"command": "rm -rf target"}),
+            json!({"command": "git push --force"}),
+            json!({"command": "make lint"}),
+            json!({"command": "ls", "working_dir": "/"}),
+            json!({"command": "ls", "working_dir": "src", "timeout_secs": 5}),
+            json!({"command": "sh -s", "stdin": "rm -rf /"}),
+            json!({"command": "cat", "stdin": ""}),
+        ];
+        let mut tiers = std::collections::BTreeSet::new();
+        for foreground in commands {
+            let mut background = foreground.clone();
+            background["background"] = json!(true);
+            let (fg, bg) = (raw(&foreground), raw(&background));
+            let (fg, bg) = (parse("shell", &fg), parse("shell", &bg));
+            assert!(matches!(fg.kind, ActionKind::Shell { .. }), "{foreground}");
+            assert_eq!(fg.kind, bg.kind, "{foreground}");
+            assert_eq!(fg.subjects(&root), bg.subjects(&root), "{foreground}");
+            for trust in [true, false] {
+                let ctx = PolicyContext {
+                    root: &root,
+                    trust_project_builds: trust,
+                    posix_shell: true,
+                    granted: crate::approval::classifier::GrantedDirs::none(),
+                };
+                let judged = classify_tier(&fg, &rules, &ctx);
+                assert_eq!(judged, classify_tier(&bg, &rules, &ctx), "{foreground}");
+                tiers.insert(format!("{}", judged.tier));
+            }
+        }
+        // The cases reach every tier a shell call can take.
+        for tier in ["always allow", "classifier", "user deny rule"] {
+            assert!(tiers.contains(tier), "{tier}: {tiers:?}");
+        }
     }
 
     fn project() -> (tempfile::TempDir, ProjectRoot) {
@@ -2033,7 +2092,6 @@ mod tests {
             ActionKind::Shell {
                 command: "ls".into(),
                 working_dir: Some("src".into()),
-                background: false,
                 stdin: None,
             }
         );
@@ -2138,8 +2196,15 @@ mod tests {
                 "shell_job_status",
                 json!({"job_id": "1"}),
                 true,
-                Tier::Unavailable,
+                Tier::AlwaysAllow,
             ),
+            (
+                "shell_job_cancel",
+                json!({"job_id": "1"}),
+                false,
+                Tier::AlwaysAllow,
+            ),
+            ("shell_jobs", json!({}), false, Tier::AlwaysAllow),
             (
                 "read_file",
                 json!({"path": "src/main.rs"}),
@@ -2269,7 +2334,7 @@ mod tests {
                 "shell",
                 json!({"command": "ls", "background": true}),
                 true,
-                Tier::Unavailable,
+                Tier::AlwaysAllow,
             ),
             (
                 "shell",

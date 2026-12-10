@@ -120,7 +120,10 @@ async fn an_agent_s_request_carries_every_tool_definition() {
             < 10_700,
         "{report}"
     );
-    assert!(total < 29_000, "{report}");
+    // 29,304 bytes with the shell's job controls (`shell_jobs`,
+    // `shell_job_status`, `shell_job_cancel`) and its background sentence,
+    // 2026-12-10.
+    assert!(total < 29_600, "{report}");
     // What is hidden: the eight schedule tools and 20 mob tools.
     let session = rig.current_session().await;
     let hidden = deferral.hidden(&session);
@@ -203,21 +206,22 @@ async fn an_agent_s_request_carries_every_tool_definition() {
     assert!(helper.tools_of("view").is_empty(), "{helper_bytes:?}");
     // 17,846 bytes with the engine's tools in our words.
     assert!(helper.total_tool_bytes() < 19_000, "{helper_bytes:?}");
-    // The shell alone of its family, for the agent and the helper: no
-    // background job, so neither the job controls nor `monitor_start`,
-    // which Meerkat 0.9.17 offers beside `shell` unless it is denied.
-    assert!(rkat_tui::approval::policy::SHELL_JOB_TOOLS.contains(&"monitor_start"));
+    // The shell for both; its job controls for the agent alone (a helper
+    // starts no background job); `monitor_start`, which Meerkat 0.9.17
+    // offers beside `shell` unless it is denied, for neither (it is in
+    // `NOT_OFFERED`, below).
+    assert!(rkat_tui::approval::policy::NOT_OFFERED.contains(&"monitor_start"));
     for (who, request) in [("agent", main), ("helper", helper)] {
         assert!(
             request.tools.iter().any(|t| t == "shell"),
             "{who}: {report}"
         );
-        for withheld in rkat_tui::approval::policy::SHELL_JOB_TOOLS {
-            assert!(
-                !request.tools.iter().any(|t| t == withheld),
-                "{who} is offered {withheld}: {report}"
-            );
-        }
+    }
+    for job_tool in rkat_tui::approval::policy::SHELL_JOB_TOOLS {
+        assert!(
+            main.tools.iter().any(|t| t == job_tool),
+            "the agent lacks {job_tool}: {report}"
+        );
     }
     // Meerkat 0.9.20's `no_action`: the agent has it (the gate refuses it
     // in a run the user's words reached), a helper does not; neither has

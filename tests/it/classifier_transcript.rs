@@ -47,12 +47,22 @@ fn review_of(classifier: &ScriptedClassifier, text: &str) -> Option<String> {
         .map(|(_, _, transcript)| transcript)
 }
 
-/// Forty writes of a kilobyte each inside the project: more than the
-/// whole budget of actions, all allowed without a review.
-fn many_writes() -> Step {
+/// How many model replies the forty writes take, and how many each holds.
+const WRITE_REPLIES: usize = 8;
+const WRITES_PER_REPLY: usize = 5;
+
+/// The `batch`th of [`WRITE_REPLIES`] replies of writes of a kilobyte each
+/// inside the project: forty in all, more than the whole budget of
+/// actions, all allowed without a review. Spread over several replies:
+/// the engine announces a reply's calls only once it has resolved all of
+/// them (about 0.45 s a call in a local debug build, more on the hosted
+/// runner), so forty in one reply left the run without a single event for
+/// 18 s here and past the step bound there (`docs/testing.md`, "Known
+/// flaky tests").
+fn many_writes(batch: usize) -> Step {
     let content = "w".repeat(1000);
     Step::Tools(
-        (0..40)
+        (batch * WRITES_PER_REPLY..(batch + 1) * WRITES_PER_REPLY)
             .map(|i| {
                 (
                     leak(format!("w{i}")),
@@ -71,21 +81,23 @@ fn many_writes() -> Step {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_request_before_a_long_run_of_calls_reaches_the_review_of_a_later_call() {
     let ws = Workspace::new();
-    let llm = Script::new()
-        .then(many_writes())
+    let llm = (0..WRITE_REPLIES)
+        .fold(Script::new(), |script, batch| {
+            script.then(many_writes(batch))
+        })
         .call(
             "g1",
             "shell",
             json!({"command": "glab mr create --fill GLAB-ONE"}),
         )
         .text("done")
-        .client(3);
+        .client(WRITE_REPLIES + 2);
     let classifier = blocking();
     let setup = Setup::default().classifier(Arc::clone(&classifier) as _);
     let daemon =
         Running::start_with(&setup.command_line(&ws.root), setup.options(&ws.root, &llm)).await;
     let connection = daemon.connect_bound().await;
-    // Forty calls in one step: each call, not the run, is bounded.
+    // Forty calls in eight replies: each reply, not the run, is bounded.
     daemon
         .prompt_in_steps(
             &connection,

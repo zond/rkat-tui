@@ -351,10 +351,12 @@ that writes a sealed path goes to the classifier like any other. On a
 case-insensitive file system (macOS's default), `.RKAT/` is sealed too.
 
 **Withheld.** The engine's `apply_patch` and `brain_swap` are withheld
-(rkat-tui owns file writes and model switching). Background shell jobs
-(`shell` with `background`, `shell_jobs`, `shell_job_status`,
-`shell_job_cancel`, `monitor_start`) are refused; the agent is told to run
-the command in the foreground or `assign` a helper to it.
+(rkat-tui owns file writes and model switching), and so is the engine's
+`monitor_start`. An agent's background shell job (`shell` with
+`background`) is judged exactly as the same command in the foreground;
+the job controls (`shell_jobs`, `shell_job_status`, `shell_job_cancel`)
+reach only the agent's own jobs and are tier 1. A helper's background
+job is refused, with what to do instead.
 
 **Tier 1:**
 
@@ -882,8 +884,9 @@ The agent's `shell` tool runs its commands in a sandbox that
 | `off` (`--no-confinement`) | no sandbox | | the host's |
 | `external` | no sandbox of rkat-tui's: you declare that your own contains rkat-tui | | as you declare |
 
-Shell commands run in the foreground only; background jobs are not
-available. Command hooks and local MCP stdio servers are never confined.
+An agent's background shell job runs under the same sandbox as its
+foreground commands. Command hooks and local MCP stdio servers are never
+confined.
 
 **Your own sandbox.** Inside a container of yours, pass
 `--confinement=external`: the shell runs as with `off`, you name its
@@ -1402,9 +1405,26 @@ message just before the note was queued, the note is taken back. You
 see nothing of it live; a restored conversation shows it as one dim
 line.
 
-Background shell jobs are not available. To run a long command while it
-keeps working, the agent assigns a helper to run it and report; servers
-and other long-lived processes cannot be kept running this way.
+**Background jobs.** An agent can start a shell command as a background
+job (`shell` with `background`): the call returns the job's id at once
+and the agent goes on. When the job ends, a note with its status and the
+end of its output reaches the agent by itself; an idle agent starts a run
+on it (one that also has no client attached, like a schedule's run), a
+working one reads it at its next step. The transcript shows the start as
+`start <command> · job <id>` and the end as `background job <id> finished
+(<status>)` with the output's last lines (folded when it completed). A
+job is stopped after its `timeout_secs` (the default is 30 seconds, so a
+dev server needs a long one), when its conversation ends (`/new`,
+`/resume`), when its agent leaves and when the daemon stops: no job
+outlives the daemon. A job the stop ended is not told to the agent after
+the restart (it reads cancelled to `shell_jobs`); a job its conversation
+left is told to that conversation, not the new one. Helpers start no background job: a helper runs a long
+command in the foreground, and the agent starts what must keep running.
+Under the sandbox (`--confinement=workspace` or `strict`, the default)
+Meerkat 0.9.21 refuses a background command whose text holds a value of
+the shell's environment (a path under your home, the word `false`), as
+if it were a credential; until the engine fixes this, background jobs
+are usable unconfined (`--no-confinement`, `--confinement=external`).
 
 ### Tools
 
