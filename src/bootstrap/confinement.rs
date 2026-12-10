@@ -1497,6 +1497,19 @@ impl ConfinementPlan {
         shell_network(&self.shell)
     }
 
+    /// Whether the agents may start background shell jobs: only with the
+    /// shell unconfined (`off`, `external`). Meerkat 0.9.21 refuses a
+    /// background command that holds any value of the shell's configured
+    /// environment, which for a confined shell is the curated set
+    /// [`Self::shell_env`] ([`crate::approval::policy::BackgroundJobs`]).
+    #[must_use]
+    pub fn background_jobs(&self) -> crate::approval::policy::BackgroundJobs {
+        match self.shell {
+            ShellConfinement::TrustedHost => crate::approval::policy::BackgroundJobs::Offered,
+            ShellConfinement::Required { .. } => crate::approval::policy::BackgroundJobs::Sandboxed,
+        }
+    }
+
     /// The lowered requirement, `None` for `off`.
     #[must_use]
     #[cfg(test)]
@@ -1895,6 +1908,11 @@ mod tests {
                 Ok(plan) => {
                     assert_eq!(plan.requirement(), Some(&requirement));
                     assert!(plan.shell_env.is_some(), "{mode:?}");
+                    assert_eq!(
+                        plan.background_jobs(),
+                        crate::approval::policy::BackgroundJobs::Sandboxed,
+                        "{mode:?}"
+                    );
                 }
                 Err(err @ ConfinementError::Unenforceable { .. }) => {
                     let refusal = check(&requirement).unwrap_err();
@@ -1917,6 +1935,22 @@ mod tests {
         assert_eq!(off.shell, ShellConfinement::TrustedHost);
         assert_eq!(off.notices, vec![describe(ConfinementArg::Off).to_string()]);
         assert_eq!(off.shell_env, None);
+        assert_eq!(
+            off.background_jobs(),
+            crate::approval::policy::BackgroundJobs::Offered
+        );
+        let external = plan(
+            ConfinementArg::External,
+            &f.ws,
+            &Config::default(),
+            &f.host,
+            &none(),
+        )
+        .unwrap();
+        assert_eq!(
+            external.background_jobs(),
+            crate::approval::policy::BackgroundJobs::Offered
+        );
     }
 
     fn vars(pairs: &[(&str, &str)]) -> Vec<(OsString, OsString)> {

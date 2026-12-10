@@ -100,7 +100,8 @@ use super::escalation::{EscalationBroker, EscalationPrompt, HumanDecision, Recor
 use super::grants::{BlockedCall, GrantScope, GrantTarget, Grants};
 use super::mode::PermissionMode;
 use super::policy::{
-    Action, ActionKind, Decider, PolicyContext, Tier, TierDecision, classify_tier_with,
+    Action, ActionKind, BackgroundJobs, Decider, PolicyContext, Tier, TierDecision,
+    classify_tier_with,
 };
 use super::prompts::MAX_REVIEWED_ACTION_BYTES;
 use super::reviewer::Reviewer;
@@ -159,6 +160,9 @@ pub struct ApprovalConfig {
     pub environment: Environment,
     /// Whether the shell tool runs a POSIX shell.
     pub posix_shell: bool,
+    /// Whether the agents may start background shell jobs (the shell is
+    /// unconfined).
+    pub background_jobs: BackgroundJobs,
     /// UI notifications.
     pub events: mpsc::UnboundedSender<ApprovalEvent>,
     /// The user's and the realm's `tui.toml`: rules, "always" grants and
@@ -468,6 +472,9 @@ pub struct ApprovalEngine {
     /// [`Grants`]', filled per review).
     environment: Environment,
     posix_shell: bool,
+    /// Whether the agents may start background shell jobs
+    /// ([`Self::background_jobs`]).
+    background_jobs: BackgroundJobs,
     /// The clients' events and the audit sink.
     outlets: Outlets,
     files: Option<config::SettingsFiles>,
@@ -589,6 +596,7 @@ impl ApprovalEngine {
             escalation_timeout,
             mut environment,
             posix_shell,
+            background_jobs,
             events,
             files,
         } = config;
@@ -616,6 +624,7 @@ impl ApprovalEngine {
             next_escalation: AtomicU64::new(1),
             environment,
             posix_shell,
+            background_jobs,
             reviewer: Reviewer::new(classifier, outlets.clone()),
             outlets,
             files,
@@ -635,6 +644,14 @@ impl ApprovalEngine {
             builds,
             stats: Stats::default(),
         })
+    }
+
+    /// Whether the agents may start background shell jobs: the one fact
+    /// the gate, every member's tool access policy, the tool texts and the
+    /// agents' instructions read ([`BackgroundJobs`]).
+    #[must_use]
+    pub fn background_jobs(&self) -> BackgroundJobs {
+        self.background_jobs
     }
 
     /// The classifier slot: its model, the checks, `/auto model`.
@@ -1669,10 +1686,6 @@ impl ApprovalEngine {
         }
     }
 
-    /// Decide a call: first WHAT should happen ([`Self::outcome`]), then
-    /// the cross-cutting rules, each in one place: a question for the
-    /// user goes through [`Self::ask`] (Stop, then [`Self::put_to_user`]:
-    /// attendance, the broker), a review through [`Self::review`].
     /// Why `no_action` may not end this call's run, if it may not: the
     /// run is one the user's words reached. The engine refuses it itself in
     /// a turn that starts with the user's prompt; this gate also refuses it
@@ -1698,16 +1711,33 @@ impl ApprovalEngine {
         users.then_some(NO_ACTION_USERS_RUN)
     }
 
-    async fn evaluate(&self, caller: Caller<'_>, facts: &Facts<'_>) -> Evaluated {
-        if let Some(detail) = self.no_action_refusal(caller, facts) {
-            return deny_unavailable(detail).into();
+    /// Why a background shell job may not start or be controlled here, if
+    /// it may not: a helper starts none, since the daemon ends a job with
+    /// its agent's conversation (`crate::daemon::shell_jobs`) and a
+    /// helper's own conversation ends when it answers (its job controls are
+    /// withheld, `policy::HELPER_WITHHELD`); and under the sandbox no
+    /// member does ([`BackgroundJobs::Sandboxed`], the job controls
+    /// withheld from every member). The helper's reason comes first.
+    fn background_refusal(&self, caller: Caller<'_>, facts: &Facts<'_>) -> Option<&'static str> {
+        if !facts.action.is_background_job() {
+            return None;
         }
-        // A helper starts no background job: the daemon ends a job with
-        // its agent's conversation (`crate::daemon::shell_jobs`), and a
-        // helper's own conversation ends when it answers. Its job controls
-        // are withheld (`policy::HELPER_WITHHELD`).
-        if caller.agent.is_some() && facts.action.is_background_job() {
-            return deny_unavailable(BACKGROUND_HELPER).into();
+        if caller.agent.is_some() {
+            return Some(BACKGROUND_HELPER);
+        }
+        (!self.background_jobs.offered()).then_some(BACKGROUND_SANDBOXED)
+    }
+
+    /// Decide a call: first WHAT should happen ([`Self::outcome`]), then
+    /// the cross-cutting rules, each in one place: a question for the
+    /// user goes through [`Self::ask`] (Stop, then [`Self::put_to_user`]:
+    /// attendance, the broker), a review through [`Self::review`].
+    async fn evaluate(&self, caller: Caller<'_>, facts: &Facts<'_>) -> Evaluated {
+        if let Some(detail) = self
+            .no_action_refusal(caller, facts)
+            .or_else(|| self.background_refusal(caller, facts))
+        {
+            return deny_unavailable(detail).into();
         }
         let decision = self.tier_of(caller.session_id, facts);
         let allow_rule = decision.allow_rule;
@@ -2923,6 +2953,11 @@ pub const NO_ACTION_HELPER: &str = "`no_action` is not available to a helper: wh
 /// control (not offered to helpers).
 pub const BACKGROUND_HELPER: &str = "background jobs are not available to a helper: a helper's conversation ends when it answers, and its jobs would end with it. Run the command in the foreground, with a `timeout_secs` long enough for it; or, for a process that must keep running (a server), say so in your answer and let your agent start it";
 
+/// What an agent reads when it calls `shell` with `background`, or a job
+/// control (not offered), while the shell is confined
+/// ([`BackgroundJobs::Sandboxed`]).
+pub const BACKGROUND_SANDBOXED: &str = "background jobs are not available under the sandbox yet (an engine limit). `assign` a helper to run the command and report, so you stay free for the user, or run it in the foreground with a `timeout_secs` long enough for it. A process that must keep running (a server, a watcher) needs rkat-tui's daemon started unconfined (`rk --no-confinement`, or `--confinement=external` inside a sandbox of the user's own): tell the user so";
+
 /// What an agent reads when its `no_action` is refused in a run the user's
 /// words reached ([`ApprovalEngine::no_action_refusal`]).
 pub const NO_ACTION_USERS_RUN: &str = "`no_action` is not available in this run: the user's message is part of it and the user waits for your answer. The turn has not ended; answer the user in prose, also when the answer is that nothing needs doing";
@@ -3600,6 +3635,7 @@ mod tests {
             escalation_timeout: timeout,
             environment: Environment::basic(root.as_path(), root.as_path()).with_granted(granted),
             posix_shell: true,
+            background_jobs: BackgroundJobs::Offered,
             events: tx,
             files: None,
         });
@@ -4731,6 +4767,7 @@ mod tests {
             escalation_timeout: DEFAULT_ESCALATION_TIMEOUT,
             environment: Environment::basic(root.as_path(), root.as_path()),
             posix_shell: true,
+            background_jobs: BackgroundJobs::Offered,
             events: tx,
             files: Some(test_files(blocker.join("tui.toml"))),
         });
@@ -4953,6 +4990,7 @@ mod tests {
             escalation_timeout: DEFAULT_ESCALATION_TIMEOUT,
             environment: Environment::basic(root.as_path(), root.as_path()),
             posix_shell: true,
+            background_jobs: BackgroundJobs::Offered,
             events: tx,
             files: None,
         });
@@ -5401,6 +5439,7 @@ mod tests {
                 environment: Environment::basic(root.as_path(), root.as_path())
                     .with_containment(containment),
                 posix_shell: true,
+                background_jobs: BackgroundJobs::Offered,
                 events: tx,
                 files: None,
             });
@@ -5652,6 +5691,7 @@ mod tests {
             escalation_timeout: DEFAULT_ESCALATION_TIMEOUT,
             environment: Environment::basic(root.as_path(), root.as_path()),
             posix_shell: true,
+            background_jobs: BackgroundJobs::Offered,
             events: tx,
             files: Some(test_files(realm.clone())),
         });
@@ -5930,6 +5970,7 @@ mod tests {
             escalation_timeout: DEFAULT_ESCALATION_TIMEOUT,
             environment: Environment::basic(root.as_path(), root.as_path()),
             posix_shell: true,
+            background_jobs: BackgroundJobs::Offered,
             events: tx,
             files: Some(test_files(realm.clone())),
         });
@@ -7146,6 +7187,7 @@ mod tests {
             escalation_timeout: DEFAULT_ESCALATION_TIMEOUT,
             environment: Environment::basic(root.as_path(), root.as_path()),
             posix_shell: true,
+            background_jobs: BackgroundJobs::Offered,
             events: tx,
             files: None,
         });
@@ -7539,6 +7581,7 @@ mod tests {
             escalation_timeout: DEFAULT_ESCALATION_TIMEOUT,
             environment: Environment::basic(root.as_path(), root.as_path()),
             posix_shell: true,
+            background_jobs: BackgroundJobs::Offered,
             events: tx,
             files: None,
         });
@@ -7838,6 +7881,7 @@ mod tests {
             escalation_timeout: DEFAULT_ESCALATION_TIMEOUT,
             environment: Environment::basic(root.as_path(), root.as_path()),
             posix_shell: true,
+            background_jobs: BackgroundJobs::Offered,
             events: tx,
             files: Some(test_files(path.clone())),
         });
@@ -7901,6 +7945,7 @@ mod tests {
             escalation_timeout: DEFAULT_ESCALATION_TIMEOUT,
             environment: Environment::basic(root.as_path(), root.as_path()),
             posix_shell: true,
+            background_jobs: BackgroundJobs::Offered,
             events: tx,
             files: Some(test_files(path.clone())),
         });
@@ -8264,6 +8309,7 @@ mod tests {
             escalation_timeout: DEFAULT_ESCALATION_TIMEOUT,
             environment: Environment::basic(root.as_path(), root.as_path()),
             posix_shell: true,
+            background_jobs: BackgroundJobs::Offered,
             events: tx,
             files: None,
         });
@@ -8285,5 +8331,110 @@ mod tests {
             "{verdict:?}"
         );
         assert_eq!(classifier.calls(), 0);
+    }
+
+    /// Under the sandbox an agent's background `shell` call and its job
+    /// controls are refused, typed, with what to do instead, before any
+    /// rule or classifier; the same command in the foreground is judged as
+    /// ever. A helper reads its own refusal first. Unconfined, the agent's
+    /// background call is judged as the foreground one.
+    #[tokio::test]
+    async fn under_the_sandbox_background_jobs_are_refused_with_what_to_do() {
+        let engine_with = |jobs| {
+            let dir = tempfile::tempdir().unwrap();
+            let root = ProjectRoot::new(dir.path()).unwrap();
+            let classifier = Scripted::new(vec![]);
+            let (tx, _events) = mpsc::unbounded_channel();
+            let engine = ApprovalEngine::new(ApprovalConfig {
+                root: root.clone(),
+                rules: RuleSet::default(),
+                settings: auto_defaults(),
+                mode: PermissionMode::Auto,
+                classifier: Arc::clone(&classifier) as Arc<dyn ActionClassifier>,
+                broker: None,
+                escalation_timeout: DEFAULT_ESCALATION_TIMEOUT,
+                environment: Environment::basic(root.as_path(), root.as_path()),
+                posix_shell: true,
+                background_jobs: jobs,
+                events: tx,
+                files: None,
+            });
+            attended(&engine);
+            (dir, engine, classifier)
+        };
+        let unavailable = |verdict: &Verdict| match verdict {
+            Verdict::Deny {
+                reason: DenyReason::Unavailable { detail },
+                ..
+            } => Some(detail.clone()),
+            _ => None,
+        };
+        let background = json!({"command": "ls", "background": true});
+        let foreground = json!({"command": "ls"});
+        let session = SessionId::new();
+
+        let (_dir, engine, classifier) = engine_with(BackgroundJobs::Sandboxed);
+        assert_eq!(engine.background_jobs(), BackgroundJobs::Sandboxed);
+        for (name, args) in [
+            ("shell", &background),
+            ("shell_jobs", &json!({})),
+            ("shell_job_status", &json!({"job_id": "1"})),
+            ("shell_job_cancel", &json!({"job_id": "1"})),
+        ] {
+            let verdict = call_as(&engine, &session, "b1", name, args).await;
+            assert_eq!(
+                unavailable(&verdict).as_deref(),
+                Some(BACKGROUND_SANDBOXED),
+                "{name}: {verdict:?}"
+            );
+        }
+        assert!(
+            call_as(&engine, &session, "f1", "shell", &foreground)
+                .await
+                .is_allowed()
+        );
+        let raw = raw(&background);
+        let origin = origin("shell");
+        let helper = engine
+            .decide_as(
+                Caller::helper(&session, "scout"),
+                ToolCall {
+                    id: "h1",
+                    name: "shell",
+                    args: &raw,
+                    origin: Some(&origin),
+                },
+            )
+            .await;
+        assert_eq!(
+            unavailable(&helper).as_deref(),
+            Some(BACKGROUND_HELPER),
+            "{helper:?}"
+        );
+        assert_eq!(classifier.calls(), 0);
+
+        let (_dir, engine, _) = engine_with(BackgroundJobs::Offered);
+        assert!(
+            call_as(&engine, &session, "b2", "shell", &background)
+                .await
+                .is_allowed()
+        );
+    }
+
+    /// The sandbox's refusal says what to do instead: a helper first (the
+    /// user cannot reach an agent while its own call runs), the foreground
+    /// with a timeout second, and how a process that must keep running
+    /// becomes possible, by the client's real flags.
+    #[test]
+    fn the_sandbox_refusal_says_what_to_do_instead() {
+        let text = BACKGROUND_SANDBOXED;
+        let helper = text.find("`assign` a helper").unwrap();
+        let foreground = text.find("in the foreground").unwrap();
+        assert!(helper < foreground, "{text}");
+        assert!(text.contains("`timeout_secs`"), "{text}");
+        for flag in ["--no-confinement", "--confinement=external"] {
+            assert!(text.contains(flag), "{flag}: {text}");
+        }
+        assert!(!text.contains("credential"), "{text}");
     }
 }

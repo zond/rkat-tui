@@ -353,10 +353,13 @@ case-insensitive file system (macOS's default), `.RKAT/` is sealed too.
 **Withheld.** The engine's `apply_patch` and `brain_swap` are withheld
 (rkat-tui owns file writes and model switching), and so is the engine's
 `monitor_start`. An agent's background shell job (`shell` with
-`background`) is judged exactly as the same command in the foreground;
-the job controls (`shell_jobs`, `shell_job_status`, `shell_job_cancel`)
-reach only the agent's own jobs and are tier 1. A helper's background
-job is refused, with what to do instead.
+`background`, unconfined only) is judged exactly as the same command in
+the foreground; the job controls (`shell_jobs`, `shell_job_status`,
+`shell_job_cancel`) reach only the agent's own jobs and are tier 1. A
+helper's background job is refused, with what to do instead. Under the
+sandbox the job controls are withheld from every agent and helper, and
+a background call is refused before any rule or the classifier, with
+what to do instead ("Background jobs" under [Helpers](#helpers)).
 
 **Tier 1:**
 
@@ -884,9 +887,13 @@ The agent's `shell` tool runs its commands in a sandbox that
 | `off` (`--no-confinement`) | no sandbox | | the host's |
 | `external` | no sandbox of rkat-tui's: you declare that your own contains rkat-tui | | as you declare |
 
-An agent's background shell job runs under the same sandbox as its
-foreground commands. Command hooks and local MCP stdio servers are never
-confined.
+Under the sandbox (`workspace`, `strict`) the agents have no background
+shell jobs: Meerkat 0.9.21 would refuse nearly every confined background
+command, so the job tools are not offered and a background call is
+refused with what to do instead ("Background jobs" under
+[Helpers](#helpers));
+`off` and `external` have them. Command hooks and local MCP stdio
+servers are never confined.
 
 **Your own sandbox.** Inside a container of yours, pass
 `--confinement=external`: the shell runs as with `off`, you name its
@@ -1405,7 +1412,9 @@ message just before the note was queued, the note is taken back. You
 see nothing of it live; a restored conversation shows it as one dim
 line.
 
-**Background jobs.** An agent can start a shell command as a background
+**Background jobs.** With the shell unconfined (`--no-confinement`, or
+`--confinement=external` inside a sandbox of your own), an agent can
+start a shell command as a background
 job (`shell` with `background`): the call returns the job's id at once
 and the agent goes on. When the job ends, a note with its status and the
 end of its output reaches the agent by itself; an idle agent starts a run
@@ -1418,13 +1427,25 @@ dev server needs a long one), when its conversation ends (`/new`,
 `/resume`), when its agent leaves and when the daemon stops: no job
 outlives the daemon. A job the stop ended is not told to the agent after
 the restart (it reads cancelled to `shell_jobs`); a job its conversation
-left is told to that conversation, not the new one. Helpers start no background job: a helper runs a long
-command in the foreground, and the agent starts what must keep running.
+left is told to that conversation, not the new one. A background
+command names the scratch directory as `$TMPDIR`: the engine refuses one
+whose text holds the directory's path, and a job's output shows the
+path as `[REDACTED]`. Helpers start no background job: a helper runs a
+long command in the foreground, and the agent starts what must keep
+running.
+
 Under the sandbox (`--confinement=workspace` or `strict`, the default)
-Meerkat 0.9.21 refuses a background command whose text holds a value of
-the shell's environment (a path under your home, the word `false`), as
-if it were a credential; until the engine fixes this, background jobs
-are usable unconfined (`--no-confinement`, `--confinement=external`).
+the agents have no background jobs. Meerkat 0.9.21 refuses a background
+command whose text holds any value of the shell's environment, which
+under the sandbox is the set rkat-tui passes in (a path under your home,
+your user name, the word `false`), as if it were a credential, so
+nearly every command would be refused. Until the engine fixes this, the
+job tools are not offered there, `shell` says nothing of background
+jobs, and a background call is refused with what to do instead: hand
+the command to a helper, or run it in the foreground with a long
+enough `timeout_secs`; a process that must keep running (a dev server)
+needs the daemon started with `--no-confinement` or
+`--confinement=external`.
 
 ### Tools
 

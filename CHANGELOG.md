@@ -5,23 +5,30 @@
 ### Added
 
 - Agents can run shell commands as background jobs (`shell` with
-  `background`): the call returns the job's id at once and the agent
-  goes on; when the job ends, a note with its status and output reaches
-  the agent by itself (an idle agent starts a run on it). The agent can
-  list, read and cancel its own jobs (`shell_jobs`, `shell_job_status`,
-  `shell_job_cancel`, all without review). Starting a job is reviewed
-  exactly as the same command in the foreground and runs under the same
-  sandbox. A job is stopped after its `timeout_secs`, when its
+  `background`) when the shell runs unconfined (`--no-confinement`, or
+  `--confinement=external` inside a sandbox of your own): the call
+  returns the job's id at once and the agent goes on; when the job ends,
+  a note with its status and output reaches the agent by itself (an idle
+  agent starts a run on it). The agent can list, read and cancel its own
+  jobs (`shell_jobs`, `shell_job_status`, `shell_job_cancel`, all without
+  review). Starting a job is reviewed exactly as the same command in the
+  foreground. A job is stopped after its `timeout_secs`, when its
   conversation ends (`/new`, `/resume`), when its agent leaves and when
   the daemon stops; no job outlives the daemon. The transcript shows
   `start <command> · job <id>` and, when it ends, `background job <id>
   finished (<status>)` with the output's last lines, also in a resumed
-  conversation. Helpers start no background job (the call is refused
-  with what to do instead); `monitor_start` stays withheld. Under the
-  sandbox (`--confinement`, the default) the engine still refuses a
-  background command whose text holds a value of the shell's environment
-  (a path under your home, the word `false`): until Meerkat fixes that,
-  background jobs work unconfined only.
+  conversation. A background command names the scratch directory as
+  `$TMPDIR` (the engine refuses one holding its path, and shows the path
+  as `[REDACTED]` in a job's output). Helpers start no background job
+  (the call is refused with what to do instead); `monitor_start` stays
+  withheld. Under the sandbox (the default) background jobs are not
+  offered: Meerkat 0.9.21 would refuse nearly every confined background
+  command (any holding a value of the shell's environment, such as a
+  path under your home or the word `false`) as if it held a credential.
+  The agents are not offered the job tools there, `shell` says nothing
+  of background jobs, and a background call is refused with what to do
+  instead (a helper, or the foreground with a long `timeout_secs`; a
+  process that must keep running needs the daemon started unconfined).
 
 ### Changed
 

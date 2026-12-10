@@ -145,13 +145,14 @@ impl ToolFamily {
 }
 
 /// The bytes one tool definition costs a request: its name, description
-/// and input schema as JSON (what a provider is sent for it).
+/// and input schema as JSON (what a provider is sent for it, with `jobs`
+/// the daemon's [`crate::approval::policy::BackgroundJobs`]).
 #[must_use]
-pub fn def_bytes(def: &ToolDef) -> usize {
+pub fn def_bytes(def: &ToolDef, jobs: crate::approval::policy::BackgroundJobs) -> usize {
     // As requested: every request carries the engine's tools as
     // `super::tool_texts` words them, and the schema normalized
     // (`super::schema_compat`); applied again, neither changes anything.
-    let sent = super::tool_texts::as_sent(def);
+    let sent = super::tool_texts::as_sent(def, jobs);
     let def = sent.as_ref().unwrap_or(def);
     serde_json::json!({
         "name": def.name.as_str(),
@@ -172,9 +173,12 @@ pub struct FamilySize {
     pub bytes: usize,
 }
 
-/// `defs` by family, the largest first.
+/// `defs` by family, the largest first, each as sent ([`def_bytes`]).
 #[must_use]
-pub fn family_sizes<'a>(defs: impl IntoIterator<Item = &'a ToolDef>) -> Vec<FamilySize> {
+pub fn family_sizes<'a>(
+    defs: impl IntoIterator<Item = &'a ToolDef>,
+    jobs: crate::approval::policy::BackgroundJobs,
+) -> Vec<FamilySize> {
     let mut by: std::collections::BTreeMap<ToolFamily, FamilySize> =
         std::collections::BTreeMap::new();
     for def in defs {
@@ -185,7 +189,7 @@ pub fn family_sizes<'a>(defs: impl IntoIterator<Item = &'a ToolDef>) -> Vec<Fami
             bytes: 0,
         });
         size.tools += 1;
-        size.bytes += def_bytes(def);
+        size.bytes += def_bytes(def, jobs);
     }
     let mut sizes: Vec<FamilySize> = by.into_values().collect();
     sizes.sort_by(|a, b| b.bytes.cmp(&a.bytes).then(a.family.cmp(&b.family)));

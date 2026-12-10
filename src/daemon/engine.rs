@@ -363,6 +363,10 @@ pub fn compose(
     // The agents' background shell jobs, ended with their conversations
     // through the realm's job store.
     let shell_jobs = Arc::new(super::shell_jobs::ShellJobs::new(persistence.job_store()));
+    // Whether the agents may start background shell jobs, as the approval
+    // engine was given it from the confinement plan: what the tool texts
+    // say, the members' tool policy withholds and the gate refuses.
+    let background_jobs = approval.engine.background_jobs();
     let (runtime, mcp_service, adapters) = session_runtime(RuntimeParts {
         factory,
         effective: &effective,
@@ -374,6 +378,7 @@ pub fn compose(
         endpoints: allowed,
         summaries: Arc::clone(&summaries),
         empty_replies: Arc::clone(&empty_replies),
+        background_jobs,
     })?;
 
     let realm_root = scope.realm_root();
@@ -415,7 +420,8 @@ pub fn compose(
     let (watches, watch_batches) =
         super::watches::Watches::new(scope.project_root.as_path().to_path_buf());
     let engine = Arc::clone(&approval.engine);
-    let (origins, deferrable, reveals) = tool_origins(&runtime, &scope, &notes, &skill_tools)?;
+    let (origins, deferrable, reveals) =
+        tool_origins(&runtime, &scope, &notes, &skill_tools, background_jobs)?;
     let Some(escalations) = approval.escalations.take() else {
         return Err(DaemonError::Approval(
             "the approval engine has no escalation channel".to_string(),
@@ -612,6 +618,7 @@ pub fn compose(
         runtime.schedule_service(),
         deferrable,
         reveals,
+        background_jobs,
     ));
     deferral.install(&runtime);
     bind_late(&Late {
@@ -873,6 +880,9 @@ struct RuntimeParts<'a> {
     summaries: Arc<super::compaction_call::SummaryCalls>,
     /// What the agents' client wrapper tells of an empty reply.
     empty_replies: Arc<super::empty_reply::EmptyReplies>,
+    /// Whether the agents may start background shell jobs (how the
+    /// client wrapper words `shell`).
+    background_jobs: crate::approval::policy::BackgroundJobs,
 }
 
 /// Each agent turn's empty reply goes to every client
@@ -921,6 +931,7 @@ fn session_runtime(
         endpoints,
         summaries,
         empty_replies,
+        background_jobs,
     } = parts;
     persistence.require_hosting_mode(effective.storage.hosting_mode())?;
     let adapters = Arc::new(super::mcp_auth::Adapters::default());
@@ -984,6 +995,7 @@ fn session_runtime(
         endpoints,
         summaries,
         empty_replies,
+        background_jobs,
     )));
     Ok((Arc::new(runtime), mcp_service, adapters))
 }
@@ -1015,6 +1027,7 @@ fn tool_origins(
     scope: &RuntimeScope,
     notes: &Arc<NoteToolDispatcher>,
     skills: &Arc<crate::tools::SkillToolDispatcher>,
+    jobs: crate::approval::policy::BackgroundJobs,
 ) -> Result<
     (
         Arc<DaemonToolOrigins>,
@@ -1048,6 +1061,7 @@ fn tool_origins(
         runtime.session_service(),
         &[catalog, search],
         Arc::clone(&deferrable),
+        jobs,
     ));
     Ok((origins, deferrable, reveals))
 }
@@ -1377,11 +1391,14 @@ impl crate::mobs::customizer::RootHost for AgentHost {
     /// The persona, the agents', the deferral's and the compaction's
     /// notes, the instruction files and the notes index.
     fn instructions(&self, identity: &meerkat_mob::AgentIdentity) -> Vec<String> {
-        let mut sections: Vec<String> =
-            super::instructions::agent_sections(identity.as_str(), self.prepare.memory())
-                .into_iter()
-                .map(|section| self.revisions.seated(section))
-                .collect();
+        let mut sections: Vec<String> = super::instructions::agent_sections(
+            identity.as_str(),
+            self.prepare.memory(),
+            self.engine.background_jobs(),
+        )
+        .into_iter()
+        .map(|section| self.revisions.seated(section))
+        .collect();
         // One line; a change of the settings later reaches a live agent as
         // a note.
         sections.push(self.helper_models.read().instruction());

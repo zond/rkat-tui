@@ -1121,7 +1121,8 @@ async fn assign_refuses_a_bad_or_taken_name_saying_what_is_allowed() {
 /// off and asks for a fresh helper's task in full.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_agent_s_request_carries_the_hand_off_rules() {
-    use rkat_tui::bootstrap::persona::{CODING_PERSONA, agents_persona};
+    use rkat_tui::approval::policy::BackgroundJobs;
+    use rkat_tui::bootstrap::persona::{agents_persona, coding_persona};
     use rkat_tui::tools::{ASSIGN_DESCRIPTION as DESCRIPTION, ASSIGN_TASK_FIELD as TASK_FIELD};
     let ws = Workspace::new();
     let llm = ScriptedLlmClient::new(vec![Step::Text("ok")]);
@@ -1130,9 +1131,11 @@ async fn the_agent_s_request_carries_the_hand_off_rules() {
     daemon.prompt(&connection, "go").await;
     let first = llm.recorded().into_iter().next().unwrap();
     let system = first.system();
-    assert!(system.contains(CODING_PERSONA.trim_end()), "{system}");
+    // The rig's daemon runs unconfined.
+    let jobs = BackgroundJobs::Offered;
+    assert!(system.contains(coding_persona(jobs).trim_end()), "{system}");
     assert!(
-        system.contains(agents_persona(&daemon.agent).trim_end()),
+        system.contains(agents_persona(&daemon.agent, jobs).trim_end()),
         "{system}"
     );
     assert!(

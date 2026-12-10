@@ -548,12 +548,18 @@ impl Deferrable {
     /// Every deferrable tool `session` does not declare, by family, the
     /// largest first.
     #[must_use]
-    pub fn hidden_sizes(&self, session: &SessionId, shown: &dyn Shown) -> Vec<FamilySize> {
+    pub fn hidden_sizes(
+        &self,
+        session: &SessionId,
+        shown: &dyn Shown,
+        jobs: crate::approval::policy::BackgroundJobs,
+    ) -> Vec<FamilySize> {
         let defs = self.defs.read();
         family_sizes(
             defs.values()
                 .filter(|def| !shown.shown(session, def.name.as_str()))
                 .map(AsRef::as_ref),
+            jobs,
         )
     }
 }
@@ -688,6 +694,9 @@ pub struct Deferral {
     pub routes: Arc<ForkRoutes>,
     factory: Arc<dyn meerkat_core::service::MobToolsFactory>,
     gate: tokio::sync::RwLock<()>,
+    /// Whether the agents may start background shell jobs (what the
+    /// definitions are sent as, [`crate::daemon::tool_texts::as_sent`]).
+    jobs: crate::approval::policy::BackgroundJobs,
 }
 
 impl std::fmt::Debug for Deferral {
@@ -698,19 +707,22 @@ impl std::fmt::Debug for Deferral {
 
 impl Deferral {
     /// The agents' factory over `inner` (the engine's
-    /// `AgentMobToolSurfaceFactory`) and the runtime's `schedules`.
+    /// `AgentMobToolSurfaceFactory`) and the runtime's `schedules`; `jobs`
+    /// is the approval engine's
+    /// [`crate::approval::engine::ApprovalEngine::background_jobs`].
     #[must_use]
     pub fn new(
         inner: Arc<dyn meerkat_core::service::MobToolsFactory>,
         schedules: meerkat::ScheduleService,
         deferrable: Arc<Deferrable>,
         reveals: Arc<reveal::Reveals>,
+        jobs: crate::approval::policy::BackgroundJobs,
     ) -> Self {
         let routes = Arc::new(ForkRoutes::default());
         let factory = Arc::new(AgentTools {
             inner,
             schedules,
-            policy: crate::mobs::customizer::tool_access_policy(),
+            policy: crate::mobs::customizer::tool_access_policy(jobs),
             reveals: Arc::clone(&reveals),
             deferrable: Arc::clone(&deferrable),
             routes: Arc::clone(&routes),
@@ -721,6 +733,7 @@ impl Deferral {
             routes,
             factory,
             gate: tokio::sync::RwLock::new(()),
+            jobs,
         }
     }
 
@@ -751,7 +764,8 @@ impl Deferral {
     /// The deferrable tools `session` does not declare, by family.
     #[must_use]
     pub fn hidden(&self, session: &SessionId) -> Vec<FamilySize> {
-        self.deferrable.hidden_sizes(session, self.reveals.as_ref())
+        self.deferrable
+            .hidden_sizes(session, self.reveals.as_ref(), self.jobs)
     }
 }
 

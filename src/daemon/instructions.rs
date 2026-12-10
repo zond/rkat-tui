@@ -52,12 +52,18 @@ const MODELS_LINE: &str = "Helper models:";
 /// The sections of an agent's instructions that are this build's own text
 /// (the instruction files, the notes index and the helper models are the
 /// workspace's and the settings', and stay as the conversation began);
-/// `memory`: the realm's semantic memory is on.
+/// `memory`: the realm's semantic memory is on; `jobs`: whether the agents
+/// may start background shell jobs (the approval engine's
+/// [`crate::approval::engine::ApprovalEngine::background_jobs`]).
 #[must_use]
-pub fn agent_sections(name: &str, memory: bool) -> Vec<String> {
+pub fn agent_sections(
+    name: &str,
+    memory: bool,
+    jobs: crate::approval::policy::BackgroundJobs,
+) -> Vec<String> {
     vec![
-        crate::bootstrap::persona::CODING_PERSONA.to_string(),
-        crate::bootstrap::persona::agents_persona(name),
+        crate::bootstrap::persona::coding_persona(jobs),
+        crate::bootstrap::persona::agents_persona(name, jobs),
         super::deferral::PERSONA.to_string(),
         crate::bootstrap::persona::compaction_persona(memory, false),
     ]
@@ -454,6 +460,7 @@ impl Instructions {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use crate::approval::policy::BackgroundJobs;
 
     fn prompt(sections: &[String]) -> String {
         format!(
@@ -465,7 +472,7 @@ mod tests {
     /// No section of this build holds a line that would end it early.
     #[test]
     fn a_section_of_this_build_is_one_span() {
-        let mut all = agent_sections("main-ab12", true);
+        let mut all = agent_sections("main-ab12", true, BackgroundJobs::Offered);
         all.extend(helper_sections(true));
         for section in &all {
             let heading = section.lines().next().unwrap();
@@ -489,7 +496,7 @@ mod tests {
 
     #[test]
     fn a_prompt_with_this_build_s_sections_is_left_alone() {
-        let sections = agent_sections("main-ab12", true);
+        let sections = agent_sections("main-ab12", true, BackgroundJobs::Offered);
         assert_eq!(brought_up(&prompt(&sections), &sections), None);
     }
 
@@ -497,7 +504,7 @@ mod tests {
     /// prompt stays, the old sentences go, the new ones are there once.
     #[test]
     fn an_older_build_s_sections_are_replaced_in_place() {
-        let sections = agent_sections("main-ab12", true);
+        let sections = agent_sections("main-ab12", true, BackgroundJobs::Offered);
         let old: Vec<String> = sections.iter().map(|s| stale(s)).collect();
         let new = brought_up(&prompt(&old), &sections).unwrap();
         assert_eq!(new, prompt(&sections).replace("\n\n\n", "\n\n"));
@@ -509,7 +516,7 @@ mod tests {
     /// with no heading of this build's gets them at its end.
     #[test]
     fn missing_sections_are_added() {
-        let sections = agent_sections("main-ab12", true);
+        let sections = agent_sections("main-ab12", true, BackgroundJobs::Offered);
         let old = vec![stale(&sections[0]), stale(&sections[1])];
         let new = brought_up(&prompt(&old), &sections).unwrap();
         for section in &sections {

@@ -17,8 +17,18 @@ use std::sync::Arc;
 use common::{ScriptedLlmClient, Step, Workspace, args_for, args_with};
 use meerkat_core::Message;
 use rig::Running;
-use rkat_tui::daemon::instructions::{UPGRADED_NOTICE, agent_sections, helper_sections};
+use rkat_tui::daemon::instructions::{UPGRADED_NOTICE, helper_sections};
 use serde_json::json;
+
+/// This build's own sections of agent `name` on the rig's daemon
+/// (unconfined: the agents have background shell jobs).
+fn agent_sections(name: &str, memory: bool) -> Vec<String> {
+    rkat_tui::daemon::instructions::agent_sections(
+        name,
+        memory,
+        rkat_tui::approval::policy::BackgroundJobs::Offered,
+    )
+}
 
 /// The earlier build's sentence in each of its sections.
 const OLD: &str = "OLD-BUILD-LINE";

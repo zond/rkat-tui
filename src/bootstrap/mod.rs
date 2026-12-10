@@ -784,7 +784,11 @@ pub async fn assemble(
         &scope,
         layered,
         approval_notices,
-        (confinement.granted.clone(), containment),
+        (
+            confinement.granted.clone(),
+            containment,
+            confinement.background_jobs(),
+        ),
         approval::ClassifierSource {
             factory: &factory,
             config: &effective,

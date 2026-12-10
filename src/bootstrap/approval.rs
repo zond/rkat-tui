@@ -137,7 +137,11 @@ pub(crate) async fn build(
     scope: &RuntimeScope,
     layered: config::Layered,
     mut notices: Vec<String>,
-    (granted, containment): (GrantedDirs, crate::approval::classifier::Containment),
+    (granted, containment, background_jobs): (
+        GrantedDirs,
+        crate::approval::classifier::Containment,
+        crate::approval::policy::BackgroundJobs,
+    ),
     source: ClassifierSource<'_>,
     overrides: &ApprovalOverrides,
 ) -> Result<ApprovalParts, TuiError> {
@@ -210,6 +214,7 @@ pub(crate) async fn build(
             .unwrap_or(DEFAULT_ESCALATION_TIMEOUT),
         environment,
         posix_shell: shell_is_posix(),
+        background_jobs,
         events: events_tx,
         files: Some(files.clone()),
     });

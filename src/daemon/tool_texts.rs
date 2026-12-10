@@ -28,6 +28,8 @@ use std::sync::OnceLock;
 use meerkat_core::{ToolDef, ToolSourceKind};
 use serde_json::Value;
 
+use crate::approval::policy::BackgroundJobs;
+
 /// What a tool's description is sent as.
 #[derive(Debug, Clone, Copy)]
 pub enum Text {
@@ -175,31 +177,39 @@ fn shell_name() -> Option<&'static str> {
 pub const SHELL_TIMEOUT_SECS: u64 = meerkat_core::config::DEFAULT_SHELL_TIMEOUT_SECS;
 
 /// The sentences of `shell`'s description, in order: what it runs, its
-/// timeout, background jobs, its result.
-fn shell_sentences() -> Vec<String> {
+/// timeout, background jobs (only where the agents have them), its result.
+fn shell_sentences(jobs: BackgroundJobs) -> Vec<String> {
     let runs = match shell_name() {
         Some(shell) => format!("Run a command with `{shell}`, in the project root."),
         None => "Run a shell command, in the project root.".to_string(),
     };
-    vec![
+    let mut sentences = vec![
         runs,
         format!(
             "It is stopped after timeout_secs (default {SHELL_TIMEOUT_SECS}): give a long command \
              a longer one, or hand long work to a helper."
         ),
-        BACKGROUND_SENTENCE.to_string(),
-        "The result is its exit status, then its stdout and stderr.".to_string(),
-    ]
+    ];
+    if jobs.offered() {
+        sentences.push(BACKGROUND_SENTENCE.to_string());
+    }
+    sentences.push("The result is its exit status, then its stdout and stderr.".to_string());
+    sentences
 }
 
-/// What `shell`'s description says of background jobs
-/// (`crate::daemon::shell_jobs`; a helper's is refused,
-/// `crate::approval::engine::BACKGROUND_HELPER`).
+/// What `shell`'s description says of background jobs where the agents
+/// have them (`crate::daemon::shell_jobs`; a helper's is refused,
+/// `crate::approval::engine::BACKGROUND_HELPER`). The engine refuses a
+/// background command that holds a value of the shell's configured
+/// environment, unconfined only the scratch directory's path (`TMPDIR`,
+/// `TMP`, `TEMP`), so the command names it by the variable.
 pub const BACKGROUND_SENTENCE: &str = "With background true (an agent's call; a helper's is \
      refused) it starts as a background job and returns its job_id at once; when the job ends, \
-     a note with its status and output arrives by itself, so do not poll. A background job is \
-     stopped after its timeout_secs too, and when this conversation ends or the daemon stops: \
-     give a server as long a timeout_secs as it should run.";
+     a note with its status and output arrives by itself, so do not poll. In a background \
+     command write your scratch directory as $TMPDIR, never its path (a background command \
+     holding the path is refused). A background job is stopped after its timeout_secs too, \
+     and when this conversation ends or the daemon stops: give a server as long a timeout_secs \
+     as it should run.";
 
 fn shell_job_cancel() -> String {
     "Cancel a running background shell job; it reads cancelled once its processes are gone."
@@ -207,8 +217,45 @@ fn shell_job_cancel() -> String {
 }
 
 fn shell() -> String {
-    shell_sentences().join(" ")
+    shell_sentences(BackgroundJobs::Offered).join(" ")
 }
+
+fn shell_sandboxed() -> String {
+    shell_sentences(BackgroundJobs::Sandboxed).join(" ")
+}
+
+/// `shell`'s fields but `background`, described as ours.
+const SHELL_COMMAND: (&str, &str) = ("command", "The command to run.");
+const SHELL_STDIN: (&str, &str) = (
+    "stdin",
+    "Text for the command's standard input, which is then closed (a script, or data for a \
+     filter); at most 1 MiB.",
+);
+const SHELL_TIMEOUT: (&str, &str) = (
+    "timeout_secs",
+    "Seconds before the command is stopped, at least 1 (see the description for the default).",
+);
+
+/// How `shell` is sent under the sandbox ([`BackgroundJobs::Sandboxed`]):
+/// its description says nothing of background jobs, and its `background`
+/// field says to leave it out (the gate refuses it,
+/// `crate::approval::engine::BACKGROUND_SANDBOXED`). In place of the
+/// [`REWRITES`] entry of `shell`, whose pin it shares.
+pub static SHELL_SANDBOXED: Rewrite = Rewrite {
+    tool: "shell",
+    kind: ToolSourceKind::Shell,
+    text: Text::Ours(shell_sandboxed),
+    fields: &[
+        SHELL_COMMAND,
+        SHELL_STDIN,
+        SHELL_TIMEOUT,
+        (
+            "background",
+            "Leave it out: background jobs are not available under the sandbox.",
+        ),
+    ],
+    dropped: &[],
+};
 
 fn send_message() -> String {
     "Send a message to another agent or helper, by the peer_id `contacts` gives. It expects no \
@@ -280,17 +327,9 @@ pub const REWRITES: &[Rewrite] = &[
         kind: ToolSourceKind::Shell,
         text: Text::Ours(shell),
         fields: &[
-            ("command", "The command to run."),
-            (
-                "stdin",
-                "Text for the command's standard input, which is then closed (a script, or \
-                 data for a filter); at most 1 MiB.",
-            ),
-            (
-                "timeout_secs",
-                "Seconds before the command is stopped, at least 1 (see the description for \
-                 the default).",
-            ),
+            SHELL_COMMAND,
+            SHELL_STDIN,
+            SHELL_TIMEOUT,
             (
                 "background",
                 "true: start it as a background job and return its job_id at once (see the \
@@ -513,19 +552,28 @@ const fn mob(tool: &'static str, edits: &'static [(&'static str, &'static str)])
     }
 }
 
-/// The rewrite of `def`, if it is an engine tool [`REWRITES`] names.
+/// The rewrite of `def`, if it is an engine tool [`REWRITES`] names
+/// (`shell` under the sandbox: [`SHELL_SANDBOXED`]).
 #[must_use]
-pub fn rewrite_of(def: &ToolDef) -> Option<&'static Rewrite> {
+pub fn rewrite_of(def: &ToolDef, jobs: BackgroundJobs) -> Option<&'static Rewrite> {
     let kind = &def.provenance.as_ref()?.kind;
-    REWRITES
+    let rewrite = REWRITES
         .iter()
-        .find(|rewrite| rewrite.tool == def.name.as_str() && rewrite.kind == *kind)
+        .find(|rewrite| rewrite.tool == def.name.as_str() && rewrite.kind == *kind)?;
+    if !jobs.offered()
+        && rewrite.tool == SHELL_SANDBOXED.tool
+        && rewrite.kind == SHELL_SANDBOXED.kind
+    {
+        return Some(&SHELL_SANDBOXED);
+    }
+    Some(rewrite)
 }
 
-/// `def` as it is sent ([`REWRITES`]); `None` when it is sent as it is.
+/// `def` as it is sent ([`REWRITES`]) where the agents' background shell
+/// jobs are as `jobs` says; `None` when it is sent as it is.
 #[must_use]
-pub fn as_sent(def: &ToolDef) -> Option<ToolDef> {
-    let rewrite = rewrite_of(def)?;
+pub fn as_sent(def: &ToolDef, jobs: BackgroundJobs) -> Option<ToolDef> {
+    let rewrite = rewrite_of(def, jobs)?;
     let mut sent = def.clone();
     match rewrite.text {
         Text::Engine => {}
@@ -579,10 +627,14 @@ mod tests {
     ];
 
     fn sent(def: &ToolDef) -> ToolDef {
-        let sent = as_sent(def).expect("rewritten");
+        sent_for(def, BackgroundJobs::Offered)
+    }
+
+    fn sent_for(def: &ToolDef, jobs: BackgroundJobs) -> ToolDef {
+        let sent = as_sent(def, jobs).expect("rewritten");
         // Applied again, nothing changes (what `/context` measures of a
         // definition as sent is the sent one).
-        assert!(as_sent(&sent).is_none(), "{}", sent.name);
+        assert!(as_sent(&sent, jobs).is_none(), "{}", sent.name);
         sent
     }
 
@@ -622,7 +674,7 @@ mod tests {
         assert!(sent.description.len() < 800, "{}", sent.description.len());
         let mut host = def.as_ref().clone();
         host.provenance = None;
-        assert!(as_sent(&host).is_none());
+        assert!(as_sent(&host, BackgroundJobs::Offered).is_none());
     }
 
     /// `shell`: the program the daemon's shell runs and the default
@@ -680,6 +732,9 @@ mod tests {
             "arrives by itself, so do not poll",
             "a helper's is refused",
             "when this conversation ends or the daemon stops",
+            // The engine refuses a background command holding the
+            // scratch directory's path.
+            "write your scratch directory as $TMPDIR, never its path",
         ] {
             assert!(description.contains(part), "{part}: {description}");
         }
@@ -708,6 +763,54 @@ mod tests {
         assert!(!text(&cancel).contains("containment"));
     }
 
+    /// Under the sandbox `shell` says nothing of background jobs, and its
+    /// `background` field says to leave it out; the rest is as unconfined,
+    /// field for field.
+    #[test]
+    fn under_the_sandbox_the_shell_offers_no_background_job() {
+        let def = meerkat_tools::builtin::shell::ShellTool::new(
+            meerkat_tools::builtin::shell::ShellConfig::default(),
+        )
+        .def();
+        let sandboxed = sent_for(&def, BackgroundJobs::Sandboxed);
+        let unconfined = sent(&def);
+        let description = &sandboxed.description;
+        assert!(!description.contains(BACKGROUND_SENTENCE), "{description}");
+        for never in ["background", "job"] {
+            assert!(!description.contains(never), "{never}: {description}");
+        }
+        assert_eq!(
+            unconfined
+                .description
+                .replace(&format!(" {BACKGROUND_SENTENCE}"), ""),
+            *description
+        );
+        let shell = REWRITES.iter().find(|r| r.tool == "shell").unwrap();
+        let names = |rewrite: &Rewrite| rewrite.fields.iter().map(|(n, _)| *n).collect::<Vec<_>>();
+        assert_eq!(names(shell), names(&SHELL_SANDBOXED));
+        for (name, doc) in SHELL_SANDBOXED.fields {
+            let theirs = shell.fields.iter().find(|(n, _)| n == name).unwrap().1;
+            if *name == "background" {
+                assert!(doc.starts_with("Leave it out"), "{doc}");
+                assert!(doc.contains("under the sandbox"), "{doc}");
+            } else {
+                assert_eq!(*doc, theirs, "{name}");
+            }
+        }
+        // The daemon's shell offers the field (a durable job store); this
+        // one does not, so the field's text is checked on one that has it.
+        let mut with_field = def;
+        with_field.input_schema["properties"]["background"] =
+            serde_json::json!({"type": "boolean", "description": "engine"});
+        let sent = sent_for(&with_field, BackgroundJobs::Sandboxed);
+        assert!(
+            sent.input_schema["properties"]["background"]["description"]
+                .as_str()
+                .unwrap()
+                .starts_with("Leave it out")
+        );
+    }
+
     /// The task tools: the conversation's checklist, without the fields
     /// nothing reads, which the tools accept and none requires.
     #[test]
@@ -725,7 +828,7 @@ mod tests {
         ];
         for tool in tools {
             let def = tool.def();
-            let rewrite = rewrite_of(&def).unwrap();
+            let rewrite = rewrite_of(&def, BackgroundJobs::Offered).unwrap();
             let required = def.input_schema["required"].to_string();
             for field in rewrite.dropped {
                 assert!(

@@ -146,6 +146,53 @@ pub const TUI_OWNED_BUILTINS: [&str; 2] = ["brain_swap", "apply_patch"];
 /// `shell` call was, exactly as the same command in the foreground.
 pub const SHELL_JOB_TOOLS: [&str; 3] = ["shell_jobs", "shell_job_status", "shell_job_cancel"];
 
+/// Whether the daemon's shell runs background jobs (`shell` with
+/// `background` and the [`SHELL_JOB_TOOLS`]): decided once from the
+/// shell's confinement
+/// (`crate::bootstrap::confinement::ConfinementPlan::background_jobs`),
+/// held by the approval engine
+/// (`crate::approval::engine::ApprovalEngine::background_jobs`), and read
+/// from there by the gate, every member's tool access policy, the tool
+/// texts and the agents' instructions.
+///
+/// Meerkat 0.9.21 takes every value of the shell's configured environment
+/// for credential material: a background command or its standard input
+/// holding one is refused, and the values are replaced in the job's
+/// output. A confined shell's environment is the curated set rkat-tui
+/// passes (`HOME`, `LANG`, `GIT_CONFIG_VALUE_0=false`, ...), so under the
+/// sandbox almost no background command would start, and the engine's
+/// refusal would speak of credentials (`docs/evidence.md`, "Background
+/// shell jobs on Meerkat 0.9.21").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackgroundJobs {
+    /// The shell is unconfined (`--no-confinement`,
+    /// `--confinement=external`): its environment configures only the
+    /// scratch variables, and an agent may start background jobs.
+    Offered,
+    /// The shell is confined: no member is offered the job controls, and
+    /// a background call is refused with what to do instead
+    /// (`crate::approval::engine::BACKGROUND_SANDBOXED`).
+    Sandboxed,
+}
+
+impl BackgroundJobs {
+    /// Whether the agents may start background jobs.
+    #[must_use]
+    pub fn offered(self) -> bool {
+        self == Self::Offered
+    }
+
+    /// The tools every member's tool access policy withholds for it: the
+    /// [`SHELL_JOB_TOOLS`] under the sandbox, none unconfined.
+    #[must_use]
+    pub fn withheld(self) -> &'static [&'static str] {
+        match self {
+            Self::Offered => &[],
+            Self::Sandboxed => &SHELL_JOB_TOOLS,
+        }
+    }
+}
+
 /// Builtins that only read state or manage the agent's own bookkeeping.
 ///
 /// Every upstream builtin is here, in [`REVIEWED_BUILTINS`] or in
@@ -494,7 +541,8 @@ impl<'a> Action<'a> {
     /// engine's `shell` with `background` true, or one of the
     /// [`SHELL_JOB_TOOLS`]. Its tier is the same command's in the
     /// foreground (the job controls: free); only who may call it differs
-    /// (`crate::approval::engine::BACKGROUND_HELPER`).
+    /// (`crate::approval::engine::BACKGROUND_HELPER`), and where
+    /// ([`BackgroundJobs`], `crate::approval::engine::BACKGROUND_SANDBOXED`).
     #[must_use]
     pub fn is_background_job(&self) -> bool {
         match self.kind {
@@ -719,7 +767,8 @@ pub struct ShellArgs {
     /// Timeout in seconds.
     pub timeout_secs: Option<u64>,
     /// Run as a background job: judged as the same command in the
-    /// foreground; only an agent may ([`Action::is_background_job`]).
+    /// foreground; only an agent may, and only unconfined
+    /// ([`Action::is_background_job`]).
     #[serde(default)]
     pub background: bool,
     /// Text written to the command's standard input (Meerkat 0.9.20).
@@ -2175,10 +2224,20 @@ mod tests {
     /// not offer, and a message to an agent stays a send the gate knows.
     #[test]
     fn the_tools_not_offered_are_denied_to_every_member() {
-        let tools = format!("{:?}", crate::mobs::customizer::tool_access_policy());
-        for tool in NOT_OFFERED {
-            assert!(tools.contains(&format!("\"{tool}\"")), "{tool}: {tools}");
-            assert!(!AGENT_SEND_TOOLS.contains(&tool), "{tool}");
+        for jobs in [BackgroundJobs::Offered, BackgroundJobs::Sandboxed] {
+            let tools = format!("{:?}", crate::mobs::customizer::tool_access_policy(jobs));
+            for tool in NOT_OFFERED {
+                assert!(tools.contains(&format!("\"{tool}\"")), "{tool}: {tools}");
+                assert!(!AGENT_SEND_TOOLS.contains(&tool), "{tool}");
+            }
+            // The job controls only under the sandbox.
+            for tool in SHELL_JOB_TOOLS {
+                assert_eq!(
+                    tools.contains(&format!("\"{tool}\"")),
+                    !jobs.offered(),
+                    "{jobs:?} {tool}: {tools}"
+                );
+            }
         }
         assert_eq!(AGENT_SEND_TOOLS, ["send_message"]);
     }

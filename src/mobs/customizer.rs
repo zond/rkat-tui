@@ -40,16 +40,29 @@ pub const NESTING_TOOLS: [&str; 6] = [
 /// every helper's, a scheduled helper target's):
 /// [`crate::approval::policy::TUI_OWNED_BUILTINS`] and the engine tools
 /// rkat-tui does not offer ([`crate::approval::policy::NOT_OFFERED`],
-/// [`crate::approval::policy::NOT_OFFERED_UNTIL_3507`]) denied.
+/// [`crate::approval::policy::NOT_OFFERED_UNTIL_3507`]) denied, and under
+/// the sandbox the shell's job controls too
+/// ([`crate::approval::policy::SHELL_JOB_TOOLS`]; `jobs` is the approval
+/// engine's [`crate::approval::engine::ApprovalEngine::background_jobs`]).
 #[must_use]
-pub fn tool_access_policy() -> meerkat_core::ops::ToolAccessPolicy {
-    meerkat_core::ops::ToolAccessPolicy::DenyList(
-        crate::approval::policy::TUI_OWNED_BUILTINS
-            .into_iter()
-            .chain(crate::approval::policy::NOT_OFFERED)
-            .chain(crate::approval::policy::NOT_OFFERED_UNTIL_3507)
-            .collect::<meerkat_core::ToolNameSet>(),
-    )
+pub fn tool_access_policy(
+    jobs: crate::approval::policy::BackgroundJobs,
+) -> meerkat_core::ops::ToolAccessPolicy {
+    let mut denied = always_denied();
+    for name in jobs.withheld() {
+        denied.insert((*name).to_string());
+    }
+    meerkat_core::ops::ToolAccessPolicy::DenyList(denied)
+}
+
+/// What every member's tool access policy denies whatever the shell's
+/// confinement ([`tool_access_policy`]).
+fn always_denied() -> meerkat_core::ToolNameSet {
+    crate::approval::policy::TUI_OWNED_BUILTINS
+        .into_iter()
+        .chain(crate::approval::policy::NOT_OFFERED)
+        .chain(crate::approval::policy::NOT_OFFERED_UNTIL_3507)
+        .collect::<meerkat_core::ToolNameSet>()
 }
 
 /// Builds the external tools of one helper (rkat-tui's file tools).
@@ -423,6 +436,7 @@ fn shape_root(
     key: &HelperKey,
     root: &RootMember,
     shell_env: Option<&HashMap<String, String>>,
+    jobs: crate::approval::policy::BackgroundJobs,
     fresh: bool,
 ) {
     // A fresh agent runs on the start-up endpoint; a rebuilt one keeps its
@@ -451,7 +465,7 @@ fn shape_root(
             .get_or_insert_with(Vec::new)
             .extend(root.host.instructions(&key.member));
     }
-    deny_tools(spec, &[]);
+    deny_tools(spec, jobs.withheld());
 }
 
 /// The model `spec` names (an explicit override or an inline profile's;
@@ -879,17 +893,13 @@ fn shape(spec: &mut SpawnMemberSpec, owner: &Owner, key: &HelperKey, shaping: Sh
 /// gains the names, an allow list loses them, constraints gain a deny
 /// constraint, and `ReadOnly` (which already admits no mutating tool) stays.
 /// `also` adds names to deny (a helper at the depth limit gets
-/// [`NESTING_TOOLS`]); with any, `ReadOnly` becomes a read-only constraint
-/// beside the deny constraint, so the names are denied whatever read-only
-/// admits.
+/// [`NESTING_TOOLS`], every member under the sandbox the job controls,
+/// [`crate::approval::policy::BackgroundJobs::withheld`]); with any,
+/// `ReadOnly` becomes a read-only constraint beside the deny constraint, so
+/// the names are denied whatever read-only admits.
 fn deny_tools(spec: &mut SpawnMemberSpec, also: &[&str]) {
     use meerkat_core::ops::{ToolAccessConstraint, ToolAccessPolicy};
-    let Some(denied) = denied_names(also) else {
-        // The TUI policy is a deny list; anything else is a programming
-        // error that must not widen a helper's tools.
-        spec.tool_access_policy = Some(tool_access_policy());
-        return;
-    };
+    let denied = denied_names(also);
     spec.tool_access_policy = Some(match spec.tool_access_policy.take() {
         None | Some(ToolAccessPolicy::Inherit) => ToolAccessPolicy::DenyList(denied),
         Some(ToolAccessPolicy::DenyList(mut names)) => {
@@ -914,16 +924,13 @@ fn deny_tools(spec: &mut SpawnMemberSpec, also: &[&str]) {
     });
 }
 
-/// The names [`deny_tools`] denies (`None`: [`tool_access_policy`] is not a
-/// deny list).
-fn denied_names(also: &[&str]) -> Option<meerkat_core::ToolNameSet> {
-    let meerkat_core::ops::ToolAccessPolicy::DenyList(mut denied) = tool_access_policy() else {
-        return None;
-    };
+/// The names [`deny_tools`] denies: [`always_denied`] and `also`.
+fn denied_names(also: &[&str]) -> meerkat_core::ToolNameSet {
+    let mut denied = always_denied();
     for name in also {
         denied.insert((*name).to_string());
     }
-    Some(denied)
+    denied
 }
 
 /// Keep the mob tools out of a helper's tool list: the deny list refuses
@@ -1107,6 +1114,7 @@ impl HelperCustomizer {
             .iter()
             .copied()
             .chain(crate::approval::policy::HELPER_WITHHELD)
+            .chain(self.engine.background_jobs().withheld().iter().copied())
             .collect();
         deny_tools(spec, &denied);
         if depth == Depth::MayNest {
@@ -1160,7 +1168,14 @@ impl SpawnMemberCustomizer for HelperCustomizer {
                     key.member
                 )));
             }
-            shape_root(spec, &key, root, self.shell_env.as_ref(), fresh);
+            shape_root(
+                spec,
+                &key,
+                root,
+                self.shell_env.as_ref(),
+                self.engine.background_jobs(),
+                fresh,
+            );
             self.web_search.apply(spec);
             // Its instructions are given once, at its first seat; the
             // directory's name stays the same for it.
@@ -1230,7 +1245,14 @@ impl SpawnMemberCustomizer for HelperCustomizer {
             if spec.auth_binding.is_none() {
                 spec.auth_binding = binding;
             }
-            shape_root(spec, &key, root, self.shell_env.as_ref(), false);
+            shape_root(
+                spec,
+                &key,
+                root,
+                self.shell_env.as_ref(),
+                self.engine.background_jobs(),
+                false,
+            );
             // A rebuild that leaves the category `Inherit` keeps what the
             // session was created with (the engine restores it); `Disable`
             // turns it off from this build.
@@ -1347,23 +1369,31 @@ mod tests {
 
     #[test]
     fn the_tui_owned_builtins_are_denied() {
+        use crate::approval::policy::BackgroundJobs;
         use crate::approval::policy::TUI_OWNED_BUILTINS;
         use meerkat_core::ops::ToolAccessPolicy;
-        let ToolAccessPolicy::DenyList(names) = tool_access_policy() else {
-            unreachable!("a deny list");
-        };
-        for name in TUI_OWNED_BUILTINS
-            .into_iter()
-            .chain(crate::approval::policy::NOT_OFFERED)
-        {
-            assert!(names.0.iter().any(|n| n.as_str() == name), "{name}");
+        for jobs in [BackgroundJobs::Offered, BackgroundJobs::Sandboxed] {
+            let ToolAccessPolicy::DenyList(names) = tool_access_policy(jobs) else {
+                unreachable!("a deny list");
+            };
+            for name in TUI_OWNED_BUILTINS
+                .into_iter()
+                .chain(crate::approval::policy::NOT_OFFERED)
+            {
+                assert!(names.0.iter().any(|n| n.as_str() == name), "{name}");
+            }
+            // The shell's job controls are offered with `shell` only
+            // unconfined.
+            for name in crate::approval::policy::SHELL_JOB_TOOLS {
+                assert_eq!(
+                    names.0.iter().any(|n| n.as_str() == name),
+                    !jobs.offered(),
+                    "{jobs:?} {name}"
+                );
+            }
+            // `assign` is offered: it starts every helper.
+            assert!(!names.contains(crate::tools::ASSIGN));
         }
-        // The shell's job controls are offered with `shell`.
-        for name in crate::approval::policy::SHELL_JOB_TOOLS {
-            assert!(!names.0.iter().any(|n| n.as_str() == name), "{name}");
-        }
-        // `assign` is offered: it starts every helper.
-        assert!(!names.contains(crate::tools::ASSIGN));
     }
 
     /// A helper on another model than its owner's runs through the owner's
@@ -1752,8 +1782,18 @@ mod tests {
             let mut spec = SpawnMemberSpec::new("delegate", "worker");
             spec.tool_access_policy = policy;
             deny_tools(&mut spec, &[]);
-            assert_eq!(spec.tool_access_policy, Some(tool_access_policy()));
+            assert_eq!(
+                spec.tool_access_policy,
+                Some(tool_access_policy(
+                    crate::approval::policy::BackgroundJobs::Offered
+                ))
+            );
         }
+        // Under the sandbox the job controls too.
+        let jobs = crate::approval::policy::BackgroundJobs::Sandboxed;
+        let mut spec = SpawnMemberSpec::new("delegate", "worker");
+        deny_tools(&mut spec, jobs.withheld());
+        assert_eq!(spec.tool_access_policy, Some(tool_access_policy(jobs)));
     }
 
     #[test]
@@ -1929,7 +1969,8 @@ mod tests {
         let curated = HashMap::from([("PATH".to_string(), "/bin".to_string())]);
         let root = root();
         let mut spec = SpawnMemberSpec::host_root("main", "main");
-        shape_root(&mut spec, &key(), &root, Some(&curated), true);
+        let sandboxed = crate::approval::policy::BackgroundJobs::Sandboxed;
+        shape_root(&mut spec, &key(), &root, Some(&curated), sandboxed, true);
         assert!(spec.external_tools.is_some());
         assert!(spec.tool_dispatch_admission.is_none(), "no gate was given");
         assert_eq!(spec.shell_env.as_ref(), Some(&curated));
@@ -1937,7 +1978,15 @@ mod tests {
             spec.additional_instructions,
             Some(vec!["persona".to_string(), "agents".to_string()])
         );
-        assert_eq!(spec.tool_access_policy, Some(tool_access_policy()));
+        // Confined, the agent is not offered the job controls.
+        assert_eq!(spec.tool_access_policy, Some(tool_access_policy(sandboxed)));
+        let offered = crate::approval::policy::BackgroundJobs::Offered;
+        let mut unconfined = SpawnMemberSpec::host_root("main", "main");
+        shape_root(&mut unconfined, &key(), &root, None, offered, true);
+        assert_eq!(
+            unconfined.tool_access_policy,
+            Some(tool_access_policy(offered))
+        );
         // A rebuild gets its tools back, not a second set of instructions,
         // and never the start-up endpoint's binding (it keeps its own).
         let mut resumed = SpawnMemberSpec::host_root("main", "main");
@@ -1950,12 +1999,26 @@ mod tests {
             }),
             ..self::root()
         };
-        shape_root(&mut resumed, &key(), &on_proxy, Some(&curated), false);
+        shape_root(
+            &mut resumed,
+            &key(),
+            &on_proxy,
+            Some(&curated),
+            sandboxed,
+            false,
+        );
         assert!(resumed.external_tools.is_some());
         assert_eq!(resumed.additional_instructions, None);
         assert_eq!(resumed.auth_binding, None);
         let mut fresh = SpawnMemberSpec::host_root("main", "main");
-        shape_root(&mut fresh, &key(), &on_proxy, Some(&curated), true);
+        shape_root(
+            &mut fresh,
+            &key(),
+            &on_proxy,
+            Some(&curated),
+            sandboxed,
+            true,
+        );
         assert_eq!(fresh.auth_binding, on_proxy.auth_binding);
         // The daemon's root is denied the tools not offered, `fork_off`
         // among them (it forks with `assign`).

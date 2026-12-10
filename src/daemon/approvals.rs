@@ -336,6 +336,9 @@ pub struct DaemonToolOrigins {
     /// The deferrable tools an agent may reveal mid-run: judged as what
     /// they are before the catalog read at the run's end names them.
     deferrable: Arc<super::deferral::Deferrable>,
+    /// Whether the agents may start background shell jobs (what the
+    /// definitions are sent as, for their sizes).
+    jobs: crate::approval::policy::BackgroundJobs,
 }
 
 impl std::fmt::Debug for DaemonToolOrigins {
@@ -349,12 +352,15 @@ impl std::fmt::Debug for DaemonToolOrigins {
 impl DaemonToolOrigins {
     /// Origins over `service`; `own` are rkat-tui's tools every session of
     /// the daemon is given (their definitions name their source).
-    /// `deferrable` are the tools an agent may reveal mid-run.
+    /// `deferrable` are the tools an agent may reveal mid-run; `jobs` is
+    /// the approval engine's
+    /// [`crate::approval::engine::ApprovalEngine::background_jobs`].
     #[must_use]
     pub fn new(
         service: Arc<dyn MobSessionService>,
         own: &[Arc<dyn AgentToolDispatcher>],
         deferrable: Arc<super::deferral::Deferrable>,
+        jobs: crate::approval::policy::BackgroundJobs,
     ) -> Self {
         let defs: Vec<_> = own
             .iter()
@@ -372,6 +378,7 @@ impl DaemonToolOrigins {
             sizes: RwLock::new(indexmap::IndexMap::new()),
             known: RwLock::new(ToolCatalog::from_defs(&defs)),
             deferrable,
+            jobs,
         }
     }
 
@@ -385,7 +392,7 @@ impl DaemonToolOrigins {
                 crate::tools::keep_newest(
                     &mut self.sizes.write(),
                     session.clone(),
-                    super::context::family_sizes(&defs),
+                    super::context::family_sizes(&defs, self.jobs),
                     MAX_CATALOGS,
                 );
                 let mut catalog = ToolCatalog::from_defs(&defs);

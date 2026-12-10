@@ -6992,11 +6992,60 @@ under the user's home (it holds `HOME` and `USER`), or with `false` in
 it, is refused, with advice that does not apply. No application-side
 workaround keeps the curated environment; the engine fix is to redact
 only secret-slot values (the declared credentials), not every
-environment value. Pinned by
-`shell_jobs::a_confined_background_job_naming_an_environment_value_is_refused`.
-Background jobs are therefore usable unconfined (`--no-confinement`,
-`external`) only, until that fix: not shipped as a feature yet (the
-owner's call).
+environment value. Background jobs are therefore usable unconfined
+(`--no-confinement`, `external`) only, until that fix.
+
+The same values are replaced in a job's output (`launch_redactions`,
+`redact_sensitive`). Measured unconfined, where the configured values
+are only the scratch variables (`TMPDIR`, `TMP`, `TEMP`, all the
+scratch directory's path, `approval::scratch::ScratchDirs::shell_env`):
+`echo a > '<scratch path>/a.txt'` in the background is refused with the
+engine's text and writes nothing; the same command in the foreground
+runs; `echo b > "$TMPDIR/b.txt"; echo "AT<$TMPDIR>"` in the background
+runs, writes the file, and its output reads `AT<[REDACTED]>`.
+
+**Decided (2026-12-10): under the sandbox the agents have no background
+jobs, said plainly.** One typed fact, `approval::policy::BackgroundJobs`
+(`Offered` unconfined, `Sandboxed` confined), decided once by
+`ConfinementPlan::background_jobs` from the shell's confinement, held by
+the approval engine (`ApprovalConfig::background_jobs`,
+`ApprovalEngine::background_jobs`) and read from there by: the gate
+(`ApprovalEngine::background_refusal`: `shell` with `background` and the
+job controls refused as `Tier::Unavailable`-style
+`approval::engine::BACKGROUND_SANDBOXED`, a helper's
+`BACKGROUND_HELPER` first); every member's tool access policy
+(`mobs::customizer::tool_access_policy`, `deny_tools` with
+`BackgroundJobs::withheld`, the fork routes' creator policy in
+`daemon::deferral::Deferral::new`); the tool texts
+(`daemon::tool_texts::as_sent` takes it: `SHELL_SANDBOXED` in place of
+`shell`'s rewrite, with no background sentence and a `background` field
+that says to leave it out; passed through `schema_compat::decorator` and
+`context::def_bytes`/`family_sizes` so `/context` counts what is sent);
+and the agents' instructions (`bootstrap::persona::coding_persona`,
+`agents_persona`, through `daemon::instructions::agent_sections`; a
+change of mode between daemon runs brings the instructions up like an
+upgrade). Unconfined, `shell`'s background sentence says to write the
+scratch directory as `$TMPDIR`. The confined refusal's pin
+(`a_confined_background_job_naming_an_environment_value_is_refused`)
+could no longer reach the engine without a test-only switch that offers
+background jobs under the sandbox; it is replaced by the unconfined pin
+of the same engine path (`configured_redactions` over
+`ShellConfig::env_vars`), which reaches the engine through the real
+daemon with no switch: when the engine redacts only secret slots, it
+fails (the literal path runs), and the sandbox can get its jobs back.
+Tests: `shell_jobs::a_confined_agent_has_no_background_jobs`,
+`an_unconfined_background_command_naming_the_scratch_path_is_refused`,
+`an_unconfined_background_job_runs_as_the_host`;
+`approval::engine::tests::under_the_sandbox_background_jobs_are_refused_with_what_to_do`,
+`the_sandbox_refusal_says_what_to_do_instead`;
+`tool_texts::tests::under_the_sandbox_the_shell_offers_no_background_job`;
+`persona::tests::the_sandbox_s_personas_offer_no_background_job`;
+`customizer::tests::the_tui_owned_builtins_are_denied`,
+`the_root_member_is_shaped_as_an_owner`;
+`policy::tests::the_tools_not_offered_are_denied_to_every_member`;
+`confinement::tests` (`background_jobs` of each mode);
+`tool_costs::an_agent_s_request_carries_every_tool_definition` (a
+helper is not offered the job controls).
 
 Client: the start line reads `start <command> · job <id's last 6>`, the
 end `background job <id's last 6> finished (<status>)` with the output's
@@ -7009,9 +7058,10 @@ Tests: `shell_jobs::a_background_job_returns_at_once_and_its_end_starts_a_run`,
 `a_cancel_ends_the_job_and_its_processes`,
 `a_new_conversation_ends_the_jobs_of_the_old_one`,
 `an_agent_that_leaves_ends_its_jobs`, `no_job_outlives_the_daemon`,
-`a_background_job_runs_under_the_shell_s_confinement` (confined: the
-outside write fails; `--no-confinement`: it succeeds, as in the
-foreground), `a_background_job_is_reviewed_as_the_same_command` (manual
+`an_unconfined_background_job_runs_as_the_host` (the outside write
+succeeds, as in the foreground; it replaced
+`a_background_job_runs_under_the_shell_s_confinement`, whose confined
+half no longer has jobs), `a_background_job_is_reviewed_as_the_same_command` (manual
 mode asks, plan mode's review), `a_helpers_background_job_is_refused`;
 `approval::policy::tests::a_background_shell_is_judged_as_the_same_command_in_the_foreground`,
 `tier_table`; `outcome::tests::a_background_shell_job_s_end_is_its_header_and_its_output_s_tail`,

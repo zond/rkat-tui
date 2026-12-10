@@ -633,11 +633,11 @@ impl Runner {
                 Ok(attributed) => self.on_mob_event(stream, attributed),
                 Err(err) => tracing::debug!(error = %err, "not an attributed event"),
             },
-            // The conversation's own stream: the daemon seated the agent
-            // again on it (a model switch rebuilt its agent).
             // The daemon's compaction repair seats the agent again: its
             // stream is opened again when the repair is over.
             Push::StreamEnd(stream) if stream == link.stream && self.switches.repairing => {}
+            // The conversation's own stream: the daemon seated the agent
+            // again on it (a model switch rebuilt its agent).
             Push::StreamEnd(stream) if stream == link.stream && !self.switches.running => {
                 let session = link.session.clone();
                 self.rerender(session, Shown::Reseated);

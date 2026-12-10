@@ -122,7 +122,9 @@ async fn an_agent_s_request_carries_every_tool_definition() {
     );
     // 29,304 bytes with the shell's job controls (`shell_jobs`,
     // `shell_job_status`, `shell_job_cancel`) and its background sentence,
-    // 2026-12-10.
+    // 2026-12-10; 132 more with its `$TMPDIR` clause. The rig's daemon is
+    // unconfined: under the sandbox the job controls and the sentence are
+    // not sent.
     assert!(total < 29_600, "{report}");
     // What is hidden: the eight schedule tools and 20 mob tools.
     let session = rig.current_session().await;
@@ -207,9 +209,10 @@ async fn an_agent_s_request_carries_every_tool_definition() {
     // 17,846 bytes with the engine's tools in our words.
     assert!(helper.total_tool_bytes() < 19_000, "{helper_bytes:?}");
     // The shell for both; its job controls for the agent alone (a helper
-    // starts no background job); `monitor_start`, which Meerkat 0.9.17
-    // offers beside `shell` unless it is denied, for neither (it is in
-    // `NOT_OFFERED`, below).
+    // starts no background job; the rig's daemon is unconfined, and under
+    // the sandbox neither has them, `shell_jobs::a_confined_agent_has_no_background_jobs`);
+    // `monitor_start`, which Meerkat 0.9.17 offers beside `shell` unless it
+    // is denied, for neither (it is in `NOT_OFFERED`, below).
     assert!(rkat_tui::approval::policy::NOT_OFFERED.contains(&"monitor_start"));
     for (who, request) in [("agent", main), ("helper", helper)] {
         assert!(
@@ -221,6 +224,10 @@ async fn an_agent_s_request_carries_every_tool_definition() {
         assert!(
             main.tools.iter().any(|t| t == job_tool),
             "the agent lacks {job_tool}: {report}"
+        );
+        assert!(
+            !helper.tools.iter().any(|t| t == job_tool),
+            "the helper is offered {job_tool}: {helper_bytes:?}"
         );
     }
     // Meerkat 0.9.20's `no_action`: the agent has it (the gate refuses it

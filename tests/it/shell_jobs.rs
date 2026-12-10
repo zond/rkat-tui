@@ -5,7 +5,9 @@
 //! cancel it, and a cancel ends every process of it. A job ends with its
 //! conversation (`/new`), with its agent leaving and with the daemon's
 //! stop (`daemon::shell_jobs`). It is judged as the same command in the
-//! foreground, runs under the same confinement, and a helper starts none.
+//! foreground, and a helper starts none. The agents have background jobs
+//! only unconfined (the rig's default): under the sandbox none is offered
+//! and a call is refused (`approval::policy::BackgroundJobs`).
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -20,6 +22,7 @@ use meerkat_core::Message;
 use rig::{Attached, Setup};
 use rkat_tui::approval::engine::BACKGROUND_HELPER;
 use rkat_tui::approval::policy::SHELL_JOB_TOOLS;
+use rkat_tui::daemon::tool_texts::BACKGROUND_SENTENCE;
 use rkat_tui::ui::transcript::outcome::JobOutcome;
 use rkat_tui::ui::{Effect, Msg};
 use serde_json::json;
@@ -427,133 +430,260 @@ async fn no_job_outlives_the_daemon() {
     rig.quit().await;
 }
 
-/// A background job runs as the same command in the foreground does:
-/// confined, it writes the workspace and not outside it; unconfined
-/// (`--no-confinement`, the rig's default), outside too.
+/// Unconfined (`--no-confinement`, the rig's default) a background job
+/// runs as the same command in the foreground does: as the host, so it
+/// writes outside the workspace too. The agent's request offers the job
+/// controls, and `shell`'s description tells of background jobs.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_background_job_runs_under_the_shell_s_confinement() {
-    use rkat_tui::bootstrap::confinement::HostPaths;
-    for confined in [true, false] {
-        let ws = Workspace::new();
-        let outside = ws.sibling("outside");
-        std::fs::create_dir_all(&outside).unwrap();
-        // The outside path relative, so the command's text is fixed: a
-        // confined background command must hold no value of the shell's
-        // environment (`a_confined_background_job_naming_an_environment_value_is_refused`).
-        assert_eq!(outside.parent(), ws.root.parent());
-        let command = "echo in > inside.txt; echo out > ../outside/outside.txt; echo END";
-        let mode = if confined {
-            if let Some(reason) =
-                common::sandbox_unavailable(&ws.root, rkat_tui::cli::ConfinementArg::Workspace)
-                    .await
-            {
-                common::sandbox_skipped(&format!(
-                    "--confinement=workspace is unavailable on this host: {reason}"
-                ));
-                continue;
-            }
-            vec!["--confinement=workspace"]
-        } else {
-            vec![]
-        };
-        let step = Step::Dynamic(Arc::new(move |messages: &[Message]| {
-            if notice_in(messages) {
-                return Step::Text("heard");
-            }
-            if common::after(messages, "bg") {
-                return Step::Text("started");
-            }
-            Step::Tool {
-                id: "bg",
-                name: "shell",
-                args: json!({"command": command, "background": true}),
-            }
-        }));
-        let llm = ScriptedLlmClient::new(vec![step; 6]);
-        let setup = Setup {
-            host_paths: Some(HostPaths::default()),
-            ..Setup::args(&mode[..])
-        };
-        let mut rig = Attached::start_with(&ws.root, &llm, setup).await;
-        rig.send(Effect::StartTurn("start it".into()));
-        assert_eq!(rig.turn_finished().await.unwrap().text, "started");
-        let told = rig.wait_for(|msg| outcome_of(msg).is_some()).await;
-        let outcome = outcome_of(&told).unwrap();
-        assert!(
-            outcome.text.as_deref().unwrap_or_default().contains("END"),
-            "{outcome:?}"
-        );
-        assert!(ws.root.join("inside.txt").exists());
-        assert_eq!(
-            outside.join("outside.txt").exists(),
-            !confined,
-            "confined {confined}: {outcome:?}"
-        );
-        rig.quit().await;
+async fn an_unconfined_background_job_runs_as_the_host() {
+    let ws = Workspace::new();
+    let outside = ws.sibling("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    assert_eq!(outside.parent(), ws.root.parent());
+    let command = "echo in > inside.txt; echo out > ../outside/outside.txt; echo END";
+    let step = Step::Dynamic(Arc::new(move |messages: &[Message]| {
+        if notice_in(messages) {
+            return Step::Text("heard");
+        }
+        if common::after(messages, "bg") {
+            return Step::Text("started");
+        }
+        Step::Tool {
+            id: "bg",
+            name: "shell",
+            args: json!({"command": command, "background": true}),
+        }
+    }));
+    let llm = ScriptedLlmClient::new(vec![step; 6]);
+    let mut rig = Attached::start(&ws.root, &llm).await;
+    rig.send(Effect::StartTurn("start it".into()));
+    assert_eq!(rig.turn_finished().await.unwrap().text, "started");
+    let told = rig.wait_for(|msg| outcome_of(msg).is_some()).await;
+    let outcome = outcome_of(&told).unwrap();
+    assert!(
+        outcome.text.as_deref().unwrap_or_default().contains("END"),
+        "{outcome:?}"
+    );
+    assert!(ws.root.join("inside.txt").exists());
+    assert!(outside.join("outside.txt").exists(), "{outcome:?}");
+    let first = &llm.recorded()[0];
+    for tool in SHELL_JOB_TOOLS {
+        assert!(first.tools.iter().any(|t| t == tool), "agent lacks {tool}");
     }
+    let shell = first
+        .defs
+        .iter()
+        .find(|def| def.name.as_str() == "shell")
+        .unwrap();
+    assert!(
+        shell.description.contains(BACKGROUND_SENTENCE),
+        "{}",
+        shell.description
+    );
+    rig.quit().await;
 }
 
-/// ENGINE GAP (Meerkat 0.9.21, pinned): a confined shell's background
-/// job is refused when its command contains the value of any variable of
-/// the shell's curated environment (`configured_redactions` takes every
-/// `ShellConfig::env_vars` value for credential material): here `false`,
-/// the value of the `GIT_CONFIG_VALUE_n` the confinement plan sets. The
-/// same command runs in the foreground, and unconfined in the background
-/// too.
+/// Under the sandbox the agent has no background jobs: its request offers
+/// no job control, `shell`'s description says nothing of them and its
+/// `background` field says to leave it out, and a background call is
+/// refused, typed, with what to do instead; nothing runs. The same command
+/// runs in the foreground. (Meerkat 0.9.21 would refuse nearly every
+/// confined background command, as holding a value of the curated
+/// environment, `an_unconfined_background_command_naming_the_scratch_path_is_refused`.)
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_confined_background_job_naming_an_environment_value_is_refused() {
+async fn a_confined_agent_has_no_background_jobs() {
+    use rkat_tui::approval::engine::BACKGROUND_SANDBOXED;
     use rkat_tui::bootstrap::confinement::HostPaths;
-    for confined in [true, false] {
-        let ws = Workspace::new();
-        if confined
-            && let Some(reason) =
-                common::sandbox_unavailable(&ws.root, rkat_tui::cli::ConfinementArg::Workspace)
-                    .await
-        {
-            common::sandbox_skipped(&format!("--confinement=workspace is unavailable: {reason}"));
-            continue;
-        }
-        let commands = ["echo false"];
-        for (n, command) in commands.into_iter().enumerate() {
-            let id = leak(format!("bg{n}"));
-            let fg = leak(format!("fg{n}"));
-            let llm = ScriptedLlmClient::new(vec![
-                Step::Tool {
-                    id,
-                    name: "shell",
-                    args: json!({"command": command, "background": true}),
-                },
-                Step::Tool {
-                    id: fg,
-                    name: "shell",
-                    args: json!({"command": command}),
-                },
-                Step::Text("done"),
-            ]);
-            let mode: Vec<&str> = if confined {
-                vec!["--confinement=workspace"]
-            } else {
-                vec![]
-            };
-            let setup = Setup {
-                host_paths: Some(HostPaths::default()),
-                ..Setup::args(&mode[..])
-            };
-            let mut rig = Attached::start_with(&ws.root, &llm, setup).await;
-            rig.send(Effect::StartTurn("run it".into()));
-            assert_eq!(rig.turn_finished().await.unwrap().text, "done");
-            let last = llm.recorded().last().unwrap().messages.clone();
-            let background = common::tool_text(&last, id);
-            let foreground = common::tool_text(&last, fg);
-            assert!(foreground.starts_with("exit code 0"), "{foreground}");
-            assert_eq!(
-                background.contains("contains a resolved environment value"),
-                confined,
-                "confined {confined}, {command}: {background}; foreground: {foreground}"
-            );
-            rig.quit().await;
-        }
+    let ws = Workspace::new();
+    if let Some(reason) =
+        common::sandbox_unavailable(&ws.root, rkat_tui::cli::ConfinementArg::Workspace).await
+    {
+        common::sandbox_skipped(&format!("--confinement=workspace is unavailable: {reason}"));
+        return;
     }
+    let llm = ScriptedLlmClient::new(vec![
+        Step::Tool {
+            id: "bg",
+            name: "shell",
+            args: json!({"command": "touch background.ran", "background": true}),
+        },
+        Step::Tool {
+            id: "jobs",
+            name: "shell_jobs",
+            args: json!({}),
+        },
+        Step::Tool {
+            id: "fg",
+            name: "shell",
+            args: json!({"command": "touch foreground.ran"}),
+        },
+        Step::Text("done"),
+    ]);
+    let setup = Setup {
+        host_paths: Some(HostPaths::default()),
+        ..Setup::args(&["--confinement=workspace"])
+    };
+    let mut rig = Attached::start_with(&ws.root, &llm, setup).await;
+    rig.send(Effect::StartTurn("run it".into()));
+    assert_eq!(rig.turn_finished().await.unwrap().text, "done");
+    let recorded = llm.recorded();
+    let first = &recorded[0];
+    for tool in SHELL_JOB_TOOLS {
+        assert!(!first.tools.iter().any(|t| t == tool), "{tool} offered");
+    }
+    let shell = first
+        .defs
+        .iter()
+        .find(|def| def.name.as_str() == "shell")
+        .unwrap();
+    assert!(
+        !shell.description.contains("background"),
+        "{}",
+        shell.description
+    );
+    let field = shell.input_schema["properties"]["background"]["description"]
+        .as_str()
+        .unwrap();
+    assert!(field.starts_with("Leave it out"), "{field}");
+    assert!(
+        first
+            .system()
+            .contains("background jobs are not available under the sandbox"),
+        "{}",
+        first.system()
+    );
+    let last = &recorded.last().unwrap().messages;
+    let refused: serde_json::Value = serde_json::from_str(&common::tool_text(last, "bg")).unwrap();
+    assert_eq!(refused["error"], "policy_denied", "{refused}");
+    assert_eq!(
+        refused["data"]["message"],
+        format!("Not available: {BACKGROUND_SANDBOXED}."),
+        "{refused}"
+    );
+    // A job control the request does not offer is not found by the engine
+    // (it never reaches the gate, which would refuse it the same way).
+    let jobs = common::tool_text(last, "jobs");
+    assert!(!jobs.contains("job_id"), "{jobs}");
+    assert!(
+        common::tool_text(last, "fg").starts_with("exit code 0"),
+        "{}",
+        common::tool_text(last, "fg")
+    );
+    assert!(!ws.root.join("background.ran").exists());
+    assert!(ws.root.join("foreground.ran").exists());
+    rig.quit().await;
+}
+
+/// ENGINE GAP (Meerkat 0.9.21, pinned): the engine takes every value of
+/// the shell's configured environment (`ShellConfig::env_vars`) for
+/// credential material in a background job (`configured_redactions`): a
+/// background command holding one is refused, and the values are replaced
+/// in the job's output. Unconfined the configured values are only the
+/// scratch directory's path (`TMPDIR`, `TMP`, `TEMP`): a background command
+/// naming the path is refused, one naming `$TMPDIR` runs, and the path its
+/// output prints reads `[REDACTED]`. The same command with the path runs
+/// in the foreground. (Under the sandbox the configured values are the
+/// curated environment, `false` and `HOME` among them, which is why the
+/// sandbox has no background jobs: `a_confined_agent_has_no_background_jobs`.)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unconfined_background_command_naming_the_scratch_path_is_refused() {
+    /// The scratch directory, from the foreground call `dir`'s output.
+    fn scratch(messages: &[Message]) -> String {
+        let text = common::tool_text(messages, "dir");
+        let (_, rest) = text.split_once("DIR<").unwrap_or_else(|| panic!("{text}"));
+        rest.split_once('>').unwrap().0.to_string()
+    }
+    let step = Step::Dynamic(Arc::new(|messages: &[Message]| {
+        if notice_in(messages) {
+            return Step::Text("heard");
+        }
+        if common::after(messages, "var") {
+            return Step::Text("started");
+        }
+        if common::after(messages, "fg") {
+            return Step::Tool {
+                id: "var",
+                name: "shell",
+                args: json!({
+                    "command": "echo b > \"$TMPDIR/b.txt\"; \
+                                while [ ! -e \"$TMPDIR/go\" ]; do sleep 0.05; done; \
+                                echo \"AT<$TMPDIR>\"",
+                    "background": true,
+                }),
+            };
+        }
+        if common::after(messages, "lit") {
+            let dir = scratch(messages);
+            return Step::Tool {
+                id: "fg",
+                name: "shell",
+                args: json!({"command": format!("echo f > '{dir}/f.txt'")}),
+            };
+        }
+        if common::after(messages, "dir") {
+            let dir = scratch(messages);
+            return Step::Tool {
+                id: "lit",
+                name: "shell",
+                args: json!({
+                    "command": format!("echo a > '{dir}/a.txt'"),
+                    "background": true,
+                }),
+            };
+        }
+        Step::Tool {
+            id: "dir",
+            name: "shell",
+            args: json!({"command": "printf 'DIR<%s>' \"$TMPDIR\""}),
+        }
+    }));
+    let ws = Workspace::new();
+    let llm = ScriptedLlmClient::new(vec![step; 12]);
+    // The agent has a scratch directory where the temp directory is one
+    // the user lets it write (as on a real host).
+    let temp = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+    let setup = Setup {
+        host_paths: Some(rkat_tui::bootstrap::confinement::HostPaths {
+            write: vec![temp],
+            ..rkat_tui::bootstrap::confinement::HostPaths::default()
+        }),
+        ..Setup::default()
+    };
+    let mut rig = Attached::start_with(&ws.root, &llm, setup).await;
+    rig.send(Effect::StartTurn("run it".into()));
+    assert_eq!(rig.turn_finished().await.unwrap().text, "started");
+    let last = llm.recorded().last().unwrap().messages.clone();
+    let dir = std::path::PathBuf::from(scratch(&last));
+    // The job ends once the turn is over.
+    std::fs::write(dir.join("go"), "").unwrap();
+    let told = rig.wait_for(|msg| outcome_of(msg).is_some()).await;
+    let outcome = outcome_of(&told).unwrap();
+    assert!(
+        dir.file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with(rkat_tui::approval::scratch::SCRATCH_PREFIX),
+        "{}",
+        dir.display()
+    );
+    // The literal path: refused, nothing ran.
+    let literal = common::tool_text(&last, "lit");
+    assert!(
+        literal.contains("contains a resolved environment value"),
+        "{literal}"
+    );
+    assert!(!dir.join("a.txt").exists());
+    // The same path in the foreground runs.
+    let foreground = common::tool_text(&last, "fg");
+    assert!(foreground.starts_with("exit code 0"), "{foreground}");
+    assert!(dir.join("f.txt").exists());
+    // `$TMPDIR`: the job runs; the path it prints is redacted.
+    assert_eq!(outcome.status, "completed", "{outcome:?}");
+    let output = outcome.text.as_deref().unwrap_or_default();
+    assert!(dir.join("b.txt").exists(), "{outcome:?}");
+    assert!(output.contains("AT<[REDACTED]>"), "{output}");
+    assert!(!output.contains(&dir.display().to_string()), "{output}");
+    rig.quit().await;
 }
 
 /// Starting a job is judged as the same command in the foreground: in

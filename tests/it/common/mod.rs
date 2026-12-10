@@ -367,9 +367,10 @@ pub fn tool_family(def: &meerkat_core::ToolDef) -> &'static str {
 }
 
 /// The bytes one tool definition costs a request (as the daemon counts
-/// them for `/context`).
+/// them for `/context`), on the rig's default daemon: unconfined, so the
+/// agents have background shell jobs.
 pub fn tool_def_bytes(def: &meerkat_core::ToolDef) -> usize {
-    rkat_tui::daemon::context::def_bytes(def)
+    rkat_tui::daemon::context::def_bytes(def, rkat_tui::approval::policy::BackgroundJobs::Offered)
 }
 
 impl Recorded {

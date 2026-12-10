@@ -736,7 +736,11 @@ impl Agents {
         let whose = Whose {
             name: name.to_string(),
             agent: Some(name.to_string()),
-            sections: super::instructions::agent_sections(name, self.core.prepare.memory()),
+            sections: super::instructions::agent_sections(
+                name,
+                self.core.prepare.memory(),
+                self.core.engine.background_jobs(),
+            ),
         };
         let revisions = Arc::clone(&self.core.revisions);
         if !revisions.needs(session, &whose).await {

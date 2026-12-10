@@ -52,6 +52,7 @@ use serde_json::{Map, Value};
 use super::compaction_call::{self, SummaryCalls};
 use super::empty_reply::{self, EmptyReplies};
 use super::{blank_text, call_ids, comms_text, tool_texts};
+use crate::approval::policy::BackgroundJobs;
 use crate::endpoints::EndpointRegistry;
 
 /// How deep `$ref`s are inlined into each other (a recursive type stops
@@ -393,16 +394,17 @@ fn wire_messages(
 /// client: [`SchemaCompat`] around it, refusing every request of a model
 /// `endpoints`' lists (`endpoints.<name>.models`) do not allow, and
 /// recording each compaction summary call's usage in `summaries`, and
-/// every call's empty reply in `replies`.
+/// every call's empty reply in `replies`; `shell` is worded for `jobs`.
 #[must_use]
 pub fn decorator(
     endpoints: Arc<EndpointRegistry>,
     summaries: Arc<SummaryCalls>,
     replies: Arc<EmptyReplies>,
+    jobs: BackgroundJobs,
 ) -> AgentLlmClientDecorator {
     Arc::new(move |inner| {
         Arc::new(
-            SchemaCompat::new(inner)
+            SchemaCompat::new(inner, jobs)
                 .with_endpoints(Arc::clone(&endpoints))
                 .with_summaries(Arc::clone(&summaries))
                 .with_empty_replies(Arc::clone(&replies)),
@@ -478,21 +480,26 @@ pub struct SchemaCompat {
     /// What sees every call's result for an empty reply
     /// ([`super::empty_reply`]); none: not observed.
     replies: Option<Arc<EmptyReplies>>,
+    /// Whether the agents may start background shell jobs (how `shell` is
+    /// worded, [`tool_texts::as_sent`]).
+    jobs: BackgroundJobs,
 }
 
 /// [`SchemaCompat`]'s cache.
 type Normalized = HashMap<String, (Arc<ToolDef>, Arc<ToolDef>)>;
 
 impl SchemaCompat {
-    /// `inner` with normalized tool schemas.
+    /// `inner` with normalized tool schemas, the engine's tools worded as
+    /// [`tool_texts::as_sent`] does for `jobs`.
     #[must_use]
-    pub fn new(inner: Arc<dyn AgentLlmClient>) -> Self {
+    pub fn new(inner: Arc<dyn AgentLlmClient>, jobs: BackgroundJobs) -> Self {
         Self {
             inner,
             cache: Arc::default(),
             endpoints: None,
             summaries: None,
             replies: None,
+            jobs,
         }
     }
 
@@ -690,7 +697,8 @@ impl SchemaCompat {
                 {
                     return Arc::clone(made);
                 }
-                let mut made = tool_texts::as_sent(def).unwrap_or_else(|| ToolDef::clone(def));
+                let mut made =
+                    tool_texts::as_sent(def, self.jobs).unwrap_or_else(|| ToolDef::clone(def));
                 made.input_schema = normalize(&made.input_schema);
                 let made = Arc::new(made);
                 cache.insert(def.name.to_string(), (Arc::clone(def), Arc::clone(&made)));
@@ -899,6 +907,7 @@ impl AgentLlmClient for SchemaCompat {
             endpoints: self.endpoints.clone(),
             summaries: self.summaries.clone(),
             replies: self.replies.clone(),
+            jobs: self.jobs,
         }))
     }
 
@@ -1314,8 +1323,11 @@ mod tests {
             params: Mutex::new(Vec::new()),
         });
         let summaries = SummaryCalls::new();
-        let client = SchemaCompat::new(Arc::clone(&inner) as Arc<dyn AgentLlmClient>)
-            .with_summaries(Arc::clone(&summaries));
+        let client = SchemaCompat::new(
+            Arc::clone(&inner) as Arc<dyn AgentLlmClient>,
+            BackgroundJobs::Offered,
+        )
+        .with_summaries(Arc::clone(&summaries));
         let prompt = meerkat::DefaultCompactor::new(Default::default())
             .compaction_prompt()
             .to_string();
@@ -1398,6 +1410,7 @@ mod tests {
                 Arc::clone(&endpoints),
                 SummaryCalls::new(),
                 EmptyReplies::new(),
+                BackgroundJobs::Offered,
             ))(Arc::clone(&inner) as Arc<dyn AgentLlmClient>);
             (inner, client)
         };
