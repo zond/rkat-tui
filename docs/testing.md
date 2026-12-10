@@ -263,6 +263,20 @@ output now says why; report it rather than retrying silently:
   allowed when the note is folded into the call after the tool result).
   No timeout was raised; `an_assigned_helper_naming_its_model_runs_on_the_alias`
   shares the script but asserts no order.
+- `a_member_of_a_profile_naming_another_provider_runs_on_the_alias`
+  (`tests/it/litellm.rs`): failed on hosted CI (commit 947d5d6, the turn's
+  answer was "ok", the fake endpoint's answer once its queue is used up,
+  not "done"). The queue of four replies had no answer for the daemon's
+  "helper `w1` went idle" note to the agent: a probe with gated replies
+  showed five model calls in both orders (create, spawn, the member's,
+  the agent's after the spawn, the agent's reading the note), and when
+  the member went idle while the agent's call after the spawn was open
+  the note's call ended the same turn. No product fault: the member is
+  the agent's helper and the note is meant. The test now runs both orders
+  on the same gated script as the test above (`ordered`, with the
+  agent's tool calls in order): "waiting" then a run for the note, or the
+  turn ending "done"; five model calls, four when the note is folded into
+  the call after the spawn. No timeout was raised.
 
 - `a_helper_below_a_raised_depth_limit_starts_one_more`
   (`tests/it/mobs.rs`): failed on hosted CI (commit 5aaf6c9, "the wait at

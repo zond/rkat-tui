@@ -380,6 +380,16 @@ fn first_user_text(body: &serde_json::Value) -> String {
         .unwrap_or_default()
 }
 
+/// How many tool results a model call's `body` carries.
+fn tool_results(body: &serde_json::Value) -> usize {
+    ["messages", "input"]
+        .iter()
+        .filter_map(|key| body[*key].as_array())
+        .flatten()
+        .filter(|item| item["role"] == "tool" || item["type"] == "function_call_output")
+        .count()
+}
+
 /// Whether the last item of a model call's `body` is a tool result.
 fn after_a_tool(body: &serde_json::Value) -> bool {
     ["messages", "input"]
@@ -395,11 +405,11 @@ fn after_a_tool(body: &serde_json::Value) -> bool {
 /// finished or went idle and to a call that failed, and "waiting" after a
 /// call that started one.
 fn starting(call: Reply, task: &'static str, helper: &'static str) -> Vec<Reply> {
-    ordered(call, task, helper, None)
+    ordered(vec![call], task, helper, None)
 }
 
-/// Which of the two model calls racing after the agent's `assign` call
-/// is answered first ([`ordered`]).
+/// Which of the two model calls racing after the agent's call that
+/// started the helper is answered first ([`ordered`]).
 enum First {
     /// The agent's call after the tool result: the helper's answer waits
     /// for the gate.
@@ -409,10 +419,12 @@ enum First {
     Helper(Arc<tokio::sync::Notify>),
 }
 
-/// [`starting`], the race after the `assign` call ordered by `first`
-/// (`None`: as it happens).
+/// [`starting`] with the agent's tool `calls` in order (the last one
+/// starts the helper; each further one answers the previous one's
+/// result), the race after the last ordered by `first` (`None`: as it
+/// happens).
 fn ordered(
-    call: Reply,
+    calls: Vec<Reply>,
     task: &'static str,
     helper: &'static str,
     first: Option<First>,
@@ -431,6 +443,10 @@ fn ordered(
         if text.contains("finished its task") || text.contains("went idle") {
             return Reply::Text("done");
         }
+        let results = tool_results(body);
+        if after_a_tool(body) && results < calls.len() {
+            return calls[results].clone();
+        }
         if after_a_tool(body) {
             return if text.contains("was not started") || text.contains("\"error\"") {
                 Reply::Text("done")
@@ -440,7 +456,7 @@ fn ordered(
                 Reply::Text("waiting")
             };
         }
-        call.clone()
+        calls[results.min(calls.len() - 1)].clone()
     }))]
 }
 
@@ -482,7 +498,8 @@ async fn a_helper_inherits_the_alias_with(helper_first: bool) {
     } else {
         First::Agent(Arc::clone(&gate))
     };
-    let fake = FakeEndpoint::start(models(), ordered(assign, "say hi", NOTE, Some(first))).await;
+    let fake =
+        FakeEndpoint::start(models(), ordered(vec![assign], "say hi", NOTE, Some(first))).await;
     let ws = Workspace::new();
     let llm = ScriptedLlmClient::new(Vec::new());
     let mut rig = Attached::start_with(&ws.root, &llm, setup(&fake, CLAUDE, &[])).await;
@@ -563,13 +580,7 @@ async fn a_helper_naming_its_model_in_an_inline_profile_runs_on_the_alias() {
         if body.to_string().contains("went idle") {
             return Reply::Text("done");
         }
-        let results = ["messages", "input"]
-            .iter()
-            .filter_map(|key| body[*key].as_array())
-            .flatten()
-            .filter(|item| item["role"] == "tool" || item["type"] == "function_call_output")
-            .count();
-        match results {
+        match tool_results(body) {
             0 => Reply::Tool {
                 name: "mob_create",
                 args: json!({"definition": {"id": "team", "profiles": {"worker": {
@@ -660,30 +671,42 @@ async fn an_assigned_helper_naming_its_model_runs_on_the_alias() {
 /// no model, runs on the agent's alias through the endpoint, although the
 /// profile names another model and the provider of its public API: the
 /// customizer gives it the profile with the model, provider and server
-/// replaced by the owner's.
+/// replaced by the owner's. The agent's model call after its spawn and
+/// the member's first race, and the member going idle is a note to the
+/// agent (a model call of its own, or folded into the call after the
+/// spawn); both orders are run.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_member_of_a_profile_naming_another_provider_runs_on_the_alias() {
-    let fake = FakeEndpoint::start(
-        models(),
-        vec![
-            Reply::Tool {
-                name: "mob_create",
-                args: json!({"definition": {"id": "team", "profiles": {"worker": {
-                    "model": "claude-sonnet-4-6",
-                    "provider": "anthropic",
-                    "tools": {"builtins": true, "comms": true},
-                }}}}),
-            },
-            Reply::Tool {
-                name: "mob_spawn_member",
-                args: json!({"mob_id": "team", "profile": "worker", "member_id": "w1", "initial_message": "say hi"}),
-            },
-            // The agent's last call and the member's first, in either order.
-            Reply::Text("done"),
-            Reply::Text("done"),
-        ],
-    )
-    .await;
+    for member_first in [false, true] {
+        a_member_of_a_profile_runs_on_the_alias_with(member_first).await;
+    }
+}
+
+/// [`a_member_of_a_profile_naming_another_provider_runs_on_the_alias`]
+/// with the member's model call answered first or last.
+async fn a_member_of_a_profile_runs_on_the_alias_with(member_first: bool) {
+    const NOTE: &str = "hi from w1";
+    let calls = vec![
+        Reply::Tool {
+            name: "mob_create",
+            args: json!({"definition": {"id": "team", "profiles": {"worker": {
+                "model": "claude-sonnet-4-6",
+                "provider": "anthropic",
+                "tools": {"builtins": true, "comms": true},
+            }}}}),
+        },
+        Reply::Tool {
+            name: "mob_spawn_member",
+            args: json!({"mob_id": "team", "profile": "worker", "member_id": "w1", "initial_message": "say hi"}),
+        },
+    ];
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let first = if member_first {
+        First::Helper(Arc::clone(&gate))
+    } else {
+        First::Agent(Arc::clone(&gate))
+    };
+    let fake = FakeEndpoint::start(models(), ordered(calls, "say hi", NOTE, Some(first))).await;
     let ws = Workspace::new();
     let llm = ScriptedLlmClient::new(Vec::new());
     let mut rig = Attached::start_with(&ws.root, &llm, setup(&fake, LOCAL, &[])).await;
@@ -691,23 +714,54 @@ async fn a_member_of_a_profile_naming_another_provider_runs_on_the_alias() {
         .reveal(&rig.daemon.session, &["mob_create", "mob_spawn_member"])
         .await;
     rig.send(Effect::StartTurn("seat one".into()));
-    let outcome = rig.turn_finished().await;
-    assert_eq!(outcome.unwrap().text, "done");
-    // The agent's last request holds the spawn's result.
-    let spawned = fake
-        .turns()
+    if member_first {
+        // The agent's call after the spawn waits until the member went
+        // idle and the note is in the agent's runtime (the run's input and
+        // the note), or the call already carries the note.
+        let session = rig.current_session().await;
+        let local = rig.daemon.local();
+        common::until_async(async || {
+            fake.turns().iter().any(|turn| {
+                !first_user_text(&turn.body).contains("say hi")
+                    && turn.body.to_string().contains(NOTE)
+            }) || local.core().conversations.gate().held(&session).await >= 2
+        })
+        .await;
+        gate.notify_one();
+        // The turn ends with the agent's answer to the note.
+        assert_eq!(rig.turn_finished().await.unwrap().text, "done");
+    } else {
+        assert_eq!(rig.turn_finished().await.unwrap().text, "waiting");
+        gate.notify_one();
+    }
+    until_told(&rig, &fake, NOTE).await;
+    let turns = fake.turns();
+    // The agent's three calls (create, spawn, after the spawn), the
+    // member's, and the agent's that read the note (folded into the call
+    // after the spawn: one fewer).
+    assert!(
+        turns.len() == 5 || member_first && turns.len() == 4,
+        "{turns:#?}"
+    );
+    // The agent's call after the spawn holds its result.
+    let spawned = turns
         .iter()
-        .rfind(|turn| turn.body.to_string().contains("seat one"))
+        .find(|turn| tool_results(&turn.body) == 2)
         .map(|turn| turn.body.to_string())
         .unwrap_or_default();
-    assert!(!spawned.contains("Tool execution failed"), "{spawned}");
-    let turns = common::poll(async || {
-        let turns = fake.turns();
-        (turns.len() >= 4).then_some(turns)
-    })
-    .await;
+    assert!(
+        spawned.contains("\"agent_identity\\\":\\\"w1\\\"")
+            && !spawned.contains("Tool execution failed"),
+        "{spawned}"
+    );
+    assert!(
+        turns
+            .iter()
+            .any(|turn| first_user_text(&turn.body).contains("say hi")),
+        "{turns:#?}"
+    );
     for turn in &turns {
-        assert_eq!(turn.body["model"], LOCAL, "{spawned}");
+        assert_eq!(turn.body["model"], LOCAL, "{turns:#?}");
         assert_eq!(
             turn.header("authorization"),
             Some(format!("Bearer {}", key()).as_str())

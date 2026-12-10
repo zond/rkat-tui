@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.19] - 2026-12-10
+
 ### Added
 
 - Agents can run shell commands as background jobs (`shell` with

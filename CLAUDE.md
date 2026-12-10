@@ -236,7 +236,7 @@ repository). Open upstream issues this code waits on:
   the agents' from 0.1.19 (`src/daemon/shell_jobs.rs` ends them with
   their conversation and at the stop: the engine ends none; helpers are
   refused, `approval::engine::BACKGROUND_HELPER`).
-- Not filed yet: a background shell job refused when its command holds
+- #3542 (filed 2026-12-10): a background shell job refused when its command holds
   any value of the shell's configured environment, and its output with
   those values replaced (`configured_redactions` takes every
   `ShellConfig::env_vars` value for credential material; a confined
@@ -318,7 +318,10 @@ repository). Open upstream issues this code waits on:
 - #3109 (filed 2026-12-06): start-path costs (the approval store's
   ancestor syncs on every open, sync counts on seat and realm creation,
   restore time growing with history). Nothing of ours goes when it ships.
-- Not filed yet: the tool gateway lists every inexact child twice
+- #3540 (filed 2026-12-10): `mob_profile_get`'s description names a tool
+  that does not exist (`shell_exec`) in its example. Nothing waits on it:
+  the description is ours (`src/daemon/tool_texts.rs`).
+- #3539 (filed 2026-12-10): the tool gateway lists every inexact child twice
   (`tool_catalog()` and `tools()`, from 0.9.20), doubling per composition
   level: about 0.5 s CPU per tool call in a debug build, 3.4× a scripted
   turn (`docs/evidence.md`, "A step's cost on Meerkat 0.9.21"). Nothing
