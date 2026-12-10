@@ -176,6 +176,7 @@ pub(crate) async fn steer_member_as(
     member: AgentIdentity,
     text: String,
 ) -> Result<Option<meerkat_core::lifecycle::InputId>, meerkat_mob::MobError> {
+    let _admitted = admitted(core, mob, &member).await;
     let send = |text: String| {
         core.state.mob_member_send(
             mob,
@@ -193,6 +194,20 @@ pub(crate) async fn steer_member_as(
         other => other?,
     };
     Ok(receipt.admission.map(|admission| admission.input_id))
+}
+
+/// An input of ours to `member` of `mob` passing the workspace's agents'
+/// gate ([`crate::daemon::seat_gate`]): held until the engine answered it.
+/// A member of another mob (a council's) is never seated again: `None`.
+pub(crate) async fn admitted(
+    core: &Core,
+    mob: &MobId,
+    member: &AgentIdentity,
+) -> Option<crate::daemon::seat_gate::Admitted> {
+    if mob.as_str() != MOB_ID {
+        return None;
+    }
+    Some(core.conversations.gate().admit(member.as_str()).await)
 }
 
 /// How long the engine may take to admit the user's typed input.
@@ -236,6 +251,7 @@ pub(crate) async fn send_user_input(
     let delivery = meerkat_mob::MobDeliveryIdentity::new(id, uuid)
         .map_err(|err| meerkat_mob::MobError::Internal(err.to_string()))?;
     let handle = core.state.handle_for(mob).await?;
+    let _admitted = admitted(core, mob, &member).await;
     let send = || {
         let spec = meerkat_mob::WorkSpec::new(text, meerkat_mob::WorkOrigin::External)
             .with_requester(requester.clone())

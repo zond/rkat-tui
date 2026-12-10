@@ -521,6 +521,9 @@ pub struct Observed {
     pub request: Value,
     /// An input for an agent: on its way until the engine answers it.
     pub input: Option<super::activity::Sending>,
+    /// An input's pass of its agent's gate ([`super::seat_gate`]): awaited
+    /// right before it is forwarded, held until the engine answered it.
+    pub admission: Option<super::seat_gate::Admission>,
     /// What the request waits for before it is forwarded (a prompt: the
     /// mode changes the client sent before it).
     pub wait: Option<Wait>,
@@ -546,6 +549,7 @@ impl Observed {
         Self {
             request,
             input: None,
+            admission: None,
             wait: None,
             send_key: None,
         }
@@ -1000,6 +1004,7 @@ async fn proxy_with<R, W, E, L>(
             Routed::Forward {
                 line: forward,
                 awaits,
+                admission,
                 wait,
             } => {
                 // Bounded (the mode change's own bound): the client's
@@ -1007,10 +1012,24 @@ async fn proxy_with<R, W, E, L>(
                 if let Some(Wait(wait)) = wait {
                     wait.await;
                 }
-                if let Some((id, awaiting)) = awaits {
+                // An input waits for a reseat of its agent under way (as
+                // long as the engine takes to seat it): it then goes to the
+                // seated agent. Its later lines wait behind it, in order.
+                let mut admitted = match admission {
+                    Some(admission) => Some(admission.0.await),
+                    None => None,
+                };
+                if let Some((id, mut awaiting)) = awaits {
+                    if let Awaiting::Input { admitted: held, .. } = &mut awaiting {
+                        *held = admitted.take();
+                    }
                     pending.lock().by_id.insert(id, awaiting);
                 }
-                if engine_write.write_all(forward.as_bytes()).await.is_err() {
+                let written = engine_write.write_all(forward.as_bytes()).await;
+                // A notification's input: no answer says when the engine
+                // took it, so it passes only until it is written.
+                drop(admitted);
+                if written.is_err() {
                     break;
                 }
             }
@@ -1078,6 +1097,9 @@ pub enum Awaiting {
         send: bool,
         /// The client's key of the send, when it gave one.
         key: Option<String>,
+        /// Its pass of the agent's gate ([`super::seat_gate`]), held until
+        /// the answer.
+        admitted: Option<super::seat_gate::Admitted>,
     },
     /// A mob-wide stream open (`mob/stream_open` with a `mob_id` and no
     /// `agent_identity`) of this mob: its answer names the stream.
@@ -1164,6 +1186,7 @@ fn awaits(
             sending,
             send: method == protocol::engine::MEMBER_SEND,
             key,
+            admitted: None,
         },
         (None, protocol::engine::INITIALIZE) => Awaiting::Initialize,
         (None, protocol::engine::STREAM_OPEN)
@@ -1249,6 +1272,8 @@ pub enum Routed {
         awaits: Option<(String, Awaiting)>,
         /// What it waits for first ([`Observed::wait`]).
         wait: Option<Wait>,
+        /// Then its pass of its agent's gate ([`Observed::admission`]).
+        admission: Option<super::seat_gate::Admission>,
     },
     /// A line that is not a JSON-RPC request the proxy accepts (unparsable,
     /// not an object, no `method`, a bad `jsonrpc` or `id`): never
@@ -1328,12 +1353,14 @@ pub fn route<L: LocalMethods + ?Sized>(line: &str, local: &L, caller: &Caller) -
                 Ok(Observed {
                     request,
                     input,
+                    admission,
                     wait,
                     send_key,
                 }) => Routed::Forward {
                     line: format!("{request}\n"),
                     awaits: awaits(&request, &method, input, send_key),
                     wait,
+                    admission,
                 },
                 Err(refusal) => Routed::Denied { id, refusal },
             }

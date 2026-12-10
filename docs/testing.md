@@ -231,6 +231,39 @@ the last message or a shared queue).
 These tests were flaky on CI and have been hardened. If one fails again, the
 output now says why; report it rather than retrying silently:
 
+- `the_repair_waits_for_the_agent_s_helpers`
+  (`tests/it/compaction_repair.rs`): failed on hosted CI (commit 12c8dfc,
+  "timed out after 30s waiting for the run of "again" to end, after 0
+  steps"), a real loss in the product. The compaction repair seated the
+  agent again just as "again" reached the engine: queued after the
+  repair's idle decision, it was cancelled by the engine's retire, with
+  no run and no error. Every input of ours now passes a per-agent gate
+  that a reseat shuts for its decision and its retire and spawn
+  (`daemon::seat_gate`), and the decision also reads the runtime's
+  queued inputs; the loss is reproduced with a hold of the reseat
+  (`a_message_sent_during_the_repair_runs_after_the_seat`, failed before
+  the fix). The test itself waited on a stream of the incarnation the
+  reseat replaced while the repair could come at the idleness before
+  "again": it now asserts what is guaranteed (repaired at the first
+  idleness with no helper seated, "again" answered in the same
+  conversation). No timeout was raised (`docs/evidence.md`, "A message
+  typed while the daemon seated the agent again").
+- `a_helper_inherits_the_alias_through_the_owner_s_endpoint`
+  (`tests/it/litellm.rs`): failed on hosted CI (commit 7011f6a, the first
+  turn's answer was "done", not "waiting"). The test assumed the agent's
+  model call after its `assign` call is answered before the helper's; on
+  the slow runner the helper answered first and its ending note was
+  steered into the agent's open run, which answered it in the same turn.
+  Both orders are now scripted with a gated reply of the fake endpoint
+  (`Reply::Gated`): the helper's answer held until the agent's turn ended
+  ("waiting", then a run for the note), or the agent's call after the tool
+  result held until the note is in its runtime (`SeatGate::held`: the
+  run's input and the note), the turn then ending "done". In both the
+  note reaches the agent once and the endpoint sees four model calls (three
+  allowed when the note is folded into the call after the tool result).
+  No timeout was raised; `an_assigned_helper_naming_its_model_runs_on_the_alias`
+  shares the script but asserts no order.
+
 - `a_helper_below_a_raised_depth_limit_starts_one_more`
   (`tests/it/mobs.rs`): failed on hosted CI (commit 5aaf6c9, "the wait at
   tests/it/mobs.rs:579"), a real race in the product. The nested `assign`

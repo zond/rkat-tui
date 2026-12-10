@@ -226,21 +226,25 @@ impl Agents {
             .handle_for(mob)
             .await
             .map_err(|e| failed(&e))?;
+        let member_id = member;
         let member = handle.member(member).await.map_err(|e| failed(&e))?;
         let overlay = meerkat_core::TurnToolOverlay {
             tool_choice_plan: vec![meerkat_core::ToolChoice::None],
             ..meerkat_core::TurnToolOverlay::default()
         };
-        let turn = member
-            .start_turn_bounded(
-                request,
-                HandlingMode::Queue,
-                MemberTurnOptions::new().with_turn_tool_overlay(overlay),
-                None,
-                spec.clone(),
-            )
-            .await
-            .map_err(|e| failed(&e))?;
+        let turn = {
+            let _admitted = super::notes::admitted(&self.core, mob, member_id).await;
+            member
+                .start_turn_bounded(
+                    request,
+                    HandlingMode::Queue,
+                    MemberTurnOptions::new().with_turn_tool_overlay(overlay),
+                    None,
+                    spec.clone(),
+                )
+                .await
+                .map_err(|e| failed(&e))?
+        };
         let Ok(answered) = tokio::time::timeout(STATUS_WAIT, turn.wait_bounded(spec)).await else {
             return Err(StatusError::Failed("it did not answer in time".to_string()));
         };

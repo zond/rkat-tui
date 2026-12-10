@@ -65,6 +65,7 @@ pub mod protocol;
 pub mod remote_wire;
 pub mod schedules;
 pub mod schema_compat;
+pub mod seat_gate;
 pub mod serve;
 pub mod settings;
 pub mod settings_watch;
@@ -1109,12 +1110,24 @@ fn open_conversations(
         Arc<std::sync::atomic::AtomicUsize>,
     >,
 ) -> Result<Arc<conversations::Conversations>, DaemonError> {
+    let machine = composed.runtime.runtime_adapter();
+    let gate = seat_gate::SeatGate::new(Box::new(move |session| {
+        let machine = Arc::clone(&machine);
+        Box::pin(async move {
+            use meerkat_runtime::SessionServiceRuntimeExt as _;
+            machine
+                .list_active_inputs(&session)
+                .await
+                .map_or(1, |inputs| inputs.len())
+        })
+    }));
     let conversations = conversations::Conversations::open(
         Arc::clone(&composed.state),
         Arc::clone(&composed.root.registry),
         &composed.scope.realm_root(),
         composed.root.model.clone(),
         composed.root.auth_binding.clone(),
+        gate,
     )?
     .with_deferral(Arc::clone(&composed.deferral))
     .with_shell_jobs(Arc::clone(&composed.shell_jobs));

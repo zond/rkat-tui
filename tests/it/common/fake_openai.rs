@@ -48,6 +48,10 @@ pub enum Reply {
     /// actors call the model and their order is not known). Every model
     /// call takes it, and it is never used up.
     Dynamic(Arc<dyn Fn(&Value) -> Reply + Send + Sync>),
+    /// The reply, sent once the gate is notified (the request is recorded
+    /// at once): a test orders two actors' model calls with it. Given by a
+    /// [`Reply::Dynamic`] (or first in the queue).
+    Gated(Arc<tokio::sync::Notify>, Box<Reply>),
     /// A stream given event by event, for the shapes the other replies do
     /// not make (text split across parts or items, events between its
     /// deltas). On the Responses API each value is one event sent between
@@ -77,6 +81,7 @@ impl std::fmt::Debug for Reply {
                 .field("args", args)
                 .finish(),
             Self::Dynamic(_) => f.write_str("Dynamic"),
+            Self::Gated(_, reply) => f.debug_tuple("Gated").field(reply).finish(),
             Self::Events(events) => f.debug_tuple("Events").field(events).finish(),
         }
     }
@@ -228,15 +233,50 @@ async fn serve(mut socket: TcpStream, shared: &Shared) -> std::io::Result<()> {
             headers,
             body,
         };
+        if let Some(gate) = gate_of(&recorded, shared) {
+            // Recorded while it waits: the test sees the call made.
+            shared.requests.lock().unwrap().push(recorded.clone());
+            gate.notified().await;
+            let (content_type, payload) = respond(&recorded, shared);
+            write_response(&mut socket, content_type, &payload).await?;
+            continue;
+        }
         let (content_type, payload) = respond(&recorded, shared);
         shared.requests.lock().unwrap().push(recorded);
-        let response = format!(
-            "HTTP/1.1 200 OK\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\n\r\n",
-            payload.len()
-        );
-        socket.write_all(response.as_bytes()).await?;
-        socket.write_all(payload.as_bytes()).await?;
-        socket.flush().await?;
+        write_response(&mut socket, content_type, &payload).await?;
+    }
+}
+
+async fn write_response(
+    socket: &mut TcpStream,
+    content_type: &str,
+    payload: &str,
+) -> std::io::Result<()> {
+    let response = format!(
+        "HTTP/1.1 200 OK\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\n\r\n",
+        payload.len()
+    );
+    socket.write_all(response.as_bytes()).await?;
+    socket.write_all(payload.as_bytes()).await?;
+    socket.flush().await
+}
+
+/// The gate a turn request's reply waits on ([`Reply::Gated`]).
+fn gate_of(request: &Recorded, shared: &Shared) -> Option<Arc<tokio::sync::Notify>> {
+    if request.method != "POST"
+        || !(request.path.ends_with("/responses") || request.path.ends_with("/chat/completions"))
+    {
+        return None;
+    }
+    let replies = shared.replies.lock().unwrap();
+    let reply = match replies.front() {
+        Some(Reply::Dynamic(make)) => make(&request.body),
+        Some(other) => other.clone(),
+        None => return None,
+    };
+    match reply {
+        Reply::Gated(gate, _) => Some(gate),
+        _ => None,
     }
 }
 
@@ -280,9 +320,14 @@ fn respond(request: &Recorded, shared: &Shared) -> (&'static str, String) {
 
 fn next_reply(shared: &Shared, body: &Value) -> Reply {
     let mut replies = shared.replies.lock().unwrap();
-    match replies.front() {
+    let reply = match replies.front() {
         Some(Reply::Dynamic(make)) => make(body),
         _ => replies.pop_front().unwrap_or(Reply::Text("ok")),
+    };
+    match reply {
+        // Its gate was waited on ([`gate_of`]).
+        Reply::Gated(_, reply) => *reply,
+        reply => reply,
     }
 }
 
@@ -317,7 +362,7 @@ fn responses_sse(reply: &Reply, n: u64) -> String {
     match reply {
         Reply::Text(answer) => text(&mut events, answer),
         // Resolved by `next_reply`; one that makes another is "ok".
-        Reply::Dynamic(_) => text(&mut events, "ok"),
+        Reply::Dynamic(_) | Reply::Gated(..) => text(&mut events, "ok"),
         Reply::Reasoning(thought, answer) => {
             events.push(json!({"type": "response.reasoning_summary_text.delta", "delta": thought}));
             text(&mut events, answer);
@@ -391,7 +436,7 @@ fn chat_sse(reply: &Reply, n: u64) -> String {
             "stop"
         }
         // Resolved by `next_reply`; one that makes another is "ok".
-        Reply::Dynamic(_) => {
+        Reply::Dynamic(_) | Reply::Gated(..) => {
             events.push(chunk(json!({"role": "assistant", "content": "ok"}), None));
             "stop"
         }

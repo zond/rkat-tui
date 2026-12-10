@@ -395,9 +395,37 @@ fn after_a_tool(body: &serde_json::Value) -> bool {
 /// finished or went idle and to a call that failed, and "waiting" after a
 /// call that started one.
 fn starting(call: Reply, task: &'static str, helper: &'static str) -> Vec<Reply> {
+    ordered(call, task, helper, None)
+}
+
+/// Which of the two model calls racing after the agent's `assign` call
+/// is answered first ([`ordered`]).
+enum First {
+    /// The agent's call after the tool result: the helper's answer waits
+    /// for the gate.
+    Agent(Arc<tokio::sync::Notify>),
+    /// The helper's: the agent's call after the tool result waits for the
+    /// gate.
+    Helper(Arc<tokio::sync::Notify>),
+}
+
+/// [`starting`], the race after the `assign` call ordered by `first`
+/// (`None`: as it happens).
+fn ordered(
+    call: Reply,
+    task: &'static str,
+    helper: &'static str,
+    first: Option<First>,
+) -> Vec<Reply> {
+    let gated = move |gate: &Arc<tokio::sync::Notify>, reply: Reply| {
+        Reply::Gated(Arc::clone(gate), Box::new(reply))
+    };
     vec![Reply::Dynamic(Arc::new(move |body: &serde_json::Value| {
         if first_user_text(body).contains(task) {
-            return Reply::Text(helper);
+            return match &first {
+                Some(First::Agent(gate)) => gated(gate, Reply::Text(helper)),
+                _ => Reply::Text(helper),
+            };
         }
         let text = body.to_string();
         if text.contains("finished its task") || text.contains("went idle") {
@@ -406,6 +434,8 @@ fn starting(call: Reply, task: &'static str, helper: &'static str) -> Vec<Reply>
         if after_a_tool(body) {
             return if text.contains("was not started") || text.contains("\"error\"") {
                 Reply::Text("done")
+            } else if let Some(First::Helper(gate)) = &first {
+                gated(gate, Reply::Text("waiting"))
             } else {
                 Reply::Text("waiting")
             };
@@ -428,25 +458,78 @@ async fn until_told(rig: &Attached, fake: &FakeEndpoint, note: &str) {
 
 /// An `assign` helper of an agent on an alias inherits it,
 /// through the owner's endpoint: its request names the endpoint's model and
-/// carries the endpoint's key, as every request of its agent does.
+/// carries the endpoint's key, as every request of its agent does. The
+/// agent's model call after its `assign` call and the helper's race; in
+/// either order the helper's note reaches the agent once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_helper_inherits_the_alias_through_the_owner_s_endpoint() {
+    for helper_first in [false, true] {
+        a_helper_inherits_the_alias_with(helper_first).await;
+    }
+}
+
+/// [`a_helper_inherits_the_alias_through_the_owner_s_endpoint`] with the
+/// helper's model call answered first or last.
+async fn a_helper_inherits_the_alias_with(helper_first: bool) {
+    const NOTE: &str = "hi from the helper";
     let assign = Reply::Tool {
         name: "assign",
         args: json!({"name": "scout", "task": "say hi"}),
     };
-    let fake =
-        FakeEndpoint::start(models(), starting(assign, "say hi", "hi from the helper")).await;
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let first = if helper_first {
+        First::Helper(Arc::clone(&gate))
+    } else {
+        First::Agent(Arc::clone(&gate))
+    };
+    let fake = FakeEndpoint::start(models(), ordered(assign, "say hi", NOTE, Some(first))).await;
     let ws = Workspace::new();
     let llm = ScriptedLlmClient::new(Vec::new());
     let mut rig = Attached::start_with(&ws.root, &llm, setup(&fake, CLAUDE, &[])).await;
     rig.send(Effect::StartTurn("start one".into()));
-    assert_eq!(rig.turn_finished().await.unwrap().text, "waiting");
-    until_told(&rig, &fake, "hi from the helper").await;
+    if helper_first {
+        // The agent's call after the tool result waits until the helper
+        // answered and its note is in the agent's runtime (the run's
+        // input and the note), or the call already carries the note.
+        let session = rig.current_session().await;
+        let local = rig.daemon.local();
+        common::until_async(async || {
+            fake.turns().iter().any(|turn| {
+                !first_user_text(&turn.body).contains("say hi")
+                    && turn.body.to_string().contains(NOTE)
+            }) || local.core().conversations.gate().held(&session).await >= 2
+        })
+        .await;
+        gate.notify_one();
+        // The turn ends with the agent's answer to the note.
+        assert_eq!(rig.turn_finished().await.unwrap().text, "done");
+    } else {
+        assert_eq!(rig.turn_finished().await.unwrap().text, "waiting");
+        gate.notify_one();
+    }
+    until_told(&rig, &fake, NOTE).await;
     let turns = fake.turns();
     // The agent's call, the helper's, the agent's after the call, and the
-    // one that read the note.
-    assert_eq!(turns.len(), 4, "{turns:#?}");
+    // one that read the note (the note folded into the call after the tool
+    // result: one fewer).
+    assert!(
+        turns.len() == 4 || helper_first && turns.len() == 3,
+        "{turns:#?}"
+    );
+    // The note reached the agent once: one user-side item of its history
+    // carries it.
+    let last = turns
+        .iter()
+        .rev()
+        .find(|turn| !first_user_text(&turn.body).contains("say hi"))
+        .unwrap();
+    let carried = ["messages", "input"]
+        .iter()
+        .filter_map(|key| last.body[*key].as_array())
+        .flatten()
+        .filter(|item| item.to_string().contains(NOTE) && item["role"] != "assistant")
+        .count();
+    assert_eq!(carried, 1, "{:#}", last.body);
     assert!(
         turns
             .iter()

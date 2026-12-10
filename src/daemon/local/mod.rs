@@ -519,6 +519,7 @@ impl Local {
             _ => return Ok(Observed::plain(request)),
         };
         let mut input = None;
+        let mut admission = None;
         let mut wait = None;
         match method.as_str() {
             engine::MEMBER_SEND => {
@@ -539,6 +540,9 @@ impl Local {
                 // On its way until the engine answers: the agent is not
                 // idle meanwhile.
                 input = Some(self.core.activity.sending(&agent));
+                // It passes the agent's gate before it goes: a reseat under
+                // way is waited for (`crate::daemon::seat_gate`).
+                admission = Some(self.core.conversations.gate().admission(&agent));
                 // Followed by its key until the engine answers it
                 // (`rkat/sent`).
                 if let Some(key) = &send_key {
@@ -617,6 +621,7 @@ impl Local {
         Ok(Observed {
             request,
             input,
+            admission,
             wait,
             send_key,
         })

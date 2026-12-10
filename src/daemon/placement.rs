@@ -19,7 +19,11 @@
 //!   input it still holds runs first: the repair waits for the next
 //!   idleness), and no helper seated for its conversation (a reseat stops
 //!   them: it waits until none is). A refusal during a run waits for the
-//!   run's end.
+//!   run's end. The reseat decides again with the agent's input gate shut
+//!   ([`super::seat_gate`]): a run open or input held then (a message the
+//!   user sent as the repair began) refuses it, retiring nothing, and the
+//!   next idleness repairs; a message sent after that waits for the seat
+//!   and runs on the seated agent.
 //! - **Once.** Once per agent for this cause in a daemon's life
 //!   ([`Placement`]): a refusal after the repair, or after a failed one,
 //!   is not repaired again.
@@ -232,10 +236,10 @@ async fn repair(
             tell(&live, &agent, &session, CompactionRefusal::Done);
         }
         Err(super::conversations::SwitchError::Running) => {
-            // A run started since (nothing was retired): the next
-            // idleness. The clients told it was under way open the
+            // A run started since, or the runtime holds input (nothing was
+            // retired): the next idleness. The clients told it was under way open the
             // agent's stream again.
-            tracing::info!(%agent, %session, "the compaction repair waits: a run started");
+            tracing::info!(%agent, %session, "the compaction repair waits: a run started or input is held");
             live.placement().set(&agent, Stage::Owed);
             tell(&live, &agent, &session, CompactionRefusal::Done);
             when_idle(agents, &agent, &session, over_window, false);

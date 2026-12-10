@@ -42,7 +42,8 @@ the `##` section named after it):
   queued messages and commands to match Claude Code" (`/compact`); "P3b and
   the 0.9.11 adoption"; "A compaction the runtime refused to save, said
   plainly"; "A compaction refused for want of a placement, repaired by
-  the daemon"; "`memory_handover` in the prepare step".
+  the daemon"; "`memory_handover` in the prepare step"; "A message typed
+  while the daemon seated the agent again".
 - **Models and endpoints:** "Phase 4 (models, endpoints, cost)"; "Runtime,
   endpoints and structure: first review fixes"; "Anthropic thinking per
   model"; "`/model` in attach mode switches in place (`rkat/set_model`)";
@@ -7068,3 +7069,101 @@ mode asks, plan mode's review), `a_helpers_background_job_is_refused`;
 `restore::tests::a_background_shell_job_s_end_restores_as_its_outcome`,
 `tool_line::tests::a_background_job_s_lines_name_the_job`,
 `tool_texts::tests::the_shell_tells_of_background_jobs_and_their_end`.
+
+## A message typed while the daemon seated the agent again (hosted CI on 12c8dfc, 2026-12-10)
+
+**What was seen.** `compaction_repair::the_repair_waits_for_the_agent_s_helpers`
+timed out on hosted CI ("waiting for the run of "again" to end, after 0
+steps"). The daemon's log: the engine's retire found the agent's runtime
+`phase=Attached control_run=None queue_len=1` and logged
+"cancel_active_runtime_turn_before_retire cancelling queued input"; then
+"the agent was seated again on its conversation (re-placed)". The
+compaction repair (`daemon::placement`) had decided at an idleness (no
+run open; the second `refuse_running` right before the retire read only
+the run state) and the user's "again" reached the engine between that
+decision and the retire: queued, not yet a run, so nothing refused the
+reseat, and the retire cancelled it. No run, no error: the message was
+lost. A model switch that rebuilds the agent (`rkat/set_model`'s
+reseat, the same `Conversations::reseat`) had the same window. The test
+also waited for the end of "again"'s run on a stream opened on the
+incarnation the reseat replaced, when the repair could also come at the
+idleness before it.
+
+**What the engine does (Meerkat 0.9.21, `meerkat-mob`
+`runtime/actor/retirement_io.rs` `retirement_runtime_quiesce`,
+`provisioner.rs` `cancel_queued_runtime_inputs_before_retire`).** A
+retire that does not keep the session (ours: `mob_retire`, then a fresh
+spawn on the session) cancels the member's run and every input in the
+snapshot's `queue` and `steer_queue` ("abandoned typed (`Cancelled`)"),
+then detaches the member's ingress. (`MobHandle::respawn_member`, a
+same-session rotation, hands queued durable prompts to the next
+incarnation instead; it was set aside for the repair on 2026-12-07, "A
+compaction refused for want of a placement", and still is: its in-flight
+turn is cancelled too, and nothing of ours is tested with it.)
+
+**Reproduced first.** A test-support hold of the reseat after its
+decision and before the retire (`Conversations::hold_next_reseat`), a
+`mob/member_send` while it holds, the reseat let go once the send was
+answered, the model's answer held until the seat: before the fix the
+send was answered (admitted), the repair completed, and the answer never
+came ("timed out after 30s" at the transcript wait, run locally on
+7011f6a with the hold added).
+
+**The mechanism: one gate per agent (`src/daemon/seat_gate.rs`,
+`SeatGate`).** A fair `tokio::sync::RwLock` per agent name. Every input
+of ours to a member of the workspace's mob takes the read side for the
+time of its admission, from right before the engine call until the
+engine answered it: the proxy's `mob/member_send` (`Local::observe`
+returns an `Admission`; the proxy awaits it after the mode-change wait
+and keeps the `Admitted` in `Awaiting::Input` until the answer passes;
+a notification holds it until written), the daemon's steers
+(`agents::steer_member_as`: helpers' endings, approvals, plan-mode notes,
+watch batches, the smart compaction's request, the waited note, the
+notes of direct exchanges, the OOM note, the checkpoint's continue), the
+user's typed input to a member (`agents::send_user_input`) and the
+checkpoint's status turn (`start_turn_bounded`). A reseat
+(`Conversations::seat` with `again`) cancels the conversation's helpers,
+takes the write side (waiting for the inputs being admitted to be
+answered; inputs after it wait behind it, the lock is write-preferring),
+then decides: the member's run open, or any unfinished input of the
+session in the runtime (`list_active_inputs`, queued ones included; one
+that cannot be read counts), refuses with `SwitchError::Running` and
+retires nothing; else it retires, spawns and registers with the gate shut
+and opens it once seated. An input is so either answered before the
+decision (the decision sees it) or waits and goes to the seated member on
+the same session. A switch to another conversation (`/new`, `/resume`)
+keeps its behaviour and does not shut the gate: it refuses an open run
+(read twice), and an input queued but not yet a run is cancelled by the
+retire, as before. Appends to the system context (`append_note`, the
+proxy's `mob/append_system_context`) are durable session messages, not
+runtime input (`SessionServiceControlExt::append_system_context`), and
+do not pass the gate. The gate lives in `Conversations` (it decides the
+reseat) and is built at composition with the runtime's reader
+(`daemon::open_conversations`); it was chosen over widening
+`activity::Sending`, which a checkpoint holds for its whole run (a
+reseat waiting behind it would hold every input off meanwhile).
+
+**What the engine admits past the gate (probed on the rig).** Another
+agent's `send_message` to the agent, sent while the reseat was held
+after its decision: the engine answered the sender `accepted`
+(`durably_resolved`), the message started a run on the member being
+retired (its model request held), the retire hard-cancelled that run
+(the snapshot read `phase=Running` for about 2 s, then `Attached`), and
+after the seat the engine ran the message again on the seated member:
+its history holds the peer notice once and the answer once. Not lost.
+Schedule firings, a background job's end and wired agents' messages
+enter the same way (engine comms and runtime inputs); only the peer
+message was probed.
+
+**Tests.** `compaction_repair::a_message_sent_during_the_repair_runs_after_the_seat`
+(the send waits at the gate unanswered while the reseat holds, then runs
+on the seated agent in the same conversation; failed before the fix),
+`compaction_repair::a_peer_s_message_during_the_reseat_runs_on_the_seated_agent`
+(the engine's behaviour above),
+`compaction_repair::the_repair_waits_for_the_agent_s_helpers` (now
+asserts what is guaranteed: repaired at the first idleness with no
+helper seated, before or after "again", and "again" answered in the same
+conversation), `seat_gate::tests::a_reseat_waits_for_inputs_passing_and_holds_later_ones`,
+`seat_gate::tests::an_admission_waits_when_awaited_and_a_dropped_one_is_gone`,
+`seat_gate::tests::held_reads_the_runtime_for_the_session`. No timeout
+was raised.

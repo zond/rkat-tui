@@ -93,6 +93,17 @@
   failed says so in plain words: whether it was carried out is not known,
   so it is not run again.
 
+### Fixed
+
+- A message typed just as the daemon seated the agent again (the
+  automatic repair of a compaction that could not be saved, or a model
+  switch that rebuilds the agent) could be dropped without a word: no
+  answer and no error. Such a message now waits the second or two the seat
+  takes and then runs as usual, in the same conversation; a message that
+  was already on its way when the daemon decided makes it wait for the
+  next quiet moment instead (a model switch then says a turn is running).
+  Notes the daemon itself sends the agent are kept the same way.
+
 ## [0.1.18] - 2026-12-09
 
 ### Added

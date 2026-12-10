@@ -32,6 +32,7 @@ use meerkat_mob::{AgentIdentity, MemberLaunchMode, MobId, MobRuntimeMode, SpawnM
 use meerkat_mob_mcp::MobMcpState;
 use serde::{Deserialize, Serialize};
 
+use super::seat_gate::SeatGate;
 use super::{AGENT_PROFILE, MOB_ID};
 use crate::approval::transcript::StoredWords;
 use crate::mobs::{HelperKey, HelperRegistry};
@@ -411,9 +412,52 @@ pub struct Conversations {
     /// Ends the background shell jobs of a conversation an agent left
     /// ([`super::shell_jobs`]).
     shell_jobs: Option<Arc<super::shell_jobs::ShellJobs>>,
+    /// Shut by a reseat, passed by every input of ours to an agent
+    /// ([`super::seat_gate`]).
+    gate: Arc<SeatGate>,
     /// Tests: how many of the next spawns fail ([`Self::spawn`]).
     #[cfg(any(test, feature = "test-support"))]
     spawn_faults: Option<Arc<std::sync::atomic::AtomicUsize>>,
+    /// Tests: holds the next reseat after its decision, before the retire
+    /// ([`Self::hold_next_reseat`]).
+    #[cfg(any(test, feature = "test-support"))]
+    reseat_hold: parking_lot::Mutex<Option<Arc<ReseatHold>>>,
+}
+
+/// Tests: a reseat held after its decision that the agent is idle and
+/// before the engine retires the member ([`Conversations::hold_next_reseat`]).
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Debug)]
+pub struct ReseatHold {
+    reached: tokio::sync::watch::Sender<bool>,
+    released: tokio::sync::watch::Sender<bool>,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl ReseatHold {
+    fn new() -> Self {
+        Self {
+            reached: tokio::sync::watch::channel(false).0,
+            released: tokio::sync::watch::channel(false).0,
+        }
+    }
+
+    /// Resolves once the reseat is held.
+    pub async fn reached(&self) {
+        let mut reached = self.reached.subscribe();
+        let _ = reached.wait_for(|reached| *reached).await;
+    }
+
+    /// Let the reseat go on.
+    pub fn release(&self) {
+        self.released.send_replace(true);
+    }
+
+    async fn hold(&self) {
+        self.reached.send_replace(true);
+        let mut released = self.released.subscribe();
+        let _ = released.wait_for(|released| *released).await;
+    }
 }
 
 impl std::fmt::Debug for Conversations {
@@ -425,7 +469,8 @@ impl std::fmt::Debug for Conversations {
 }
 
 impl Conversations {
-    /// The conversations of the realm at `realm_root`.
+    /// The conversations of the realm at `realm_root`, the agents' reseats
+    /// shutting `gate`.
     ///
     /// # Errors
     ///
@@ -437,6 +482,7 @@ impl Conversations {
         realm_root: &Path,
         model: String,
         auth_binding: Option<meerkat_core::AuthBindingRef>,
+        gate: Arc<SeatGate>,
     ) -> Result<Self, LogError> {
         let log_file = Log::path(realm_root);
         let log = Log::read(&log_file)?.unwrap_or_default();
@@ -455,9 +501,23 @@ impl Conversations {
             auth_binding,
             deferral: None,
             shell_jobs: None,
+            gate,
             #[cfg(any(test, feature = "test-support"))]
             spawn_faults: None,
+            #[cfg(any(test, feature = "test-support"))]
+            reseat_hold: parking_lot::Mutex::new(None),
         })
+    }
+
+    /// Tests: hold the next reseat ([`Self::reseat`]) after it decided
+    /// the agent is idle, before the engine retires the member, until the
+    /// hold is released.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn hold_next_reseat(&self) -> Arc<ReseatHold> {
+        let hold = Arc::new(ReseatHold::new());
+        *self.reseat_hold.lock() = Some(Arc::clone(&hold));
+        hold
     }
 
     /// Seat the agents under `deferral`'s gate.
@@ -500,6 +560,12 @@ impl Conversations {
     #[must_use]
     pub fn key(agent: &str) -> HelperKey {
         HelperKey::new(MobId::from(MOB_ID), AgentIdentity::from(agent))
+    }
+
+    /// The gate every input of ours to an agent passes and a reseat shuts.
+    #[must_use]
+    pub fn gate(&self) -> &Arc<SeatGate> {
+        &self.gate
     }
 
     fn lock_of(&self, agent: &str) -> Arc<tokio::sync::Mutex<()>> {
@@ -895,11 +961,14 @@ impl Conversations {
     /// Seat `agent` again on the session it runs as, so its agent is built
     /// anew from the realm config (a model profile written since is in a
     /// rebuilt agent's model registry only: the engine captures the
-    /// registry at build). Refused while a turn runs.
+    /// registry at build). Refused while a turn runs or the runtime holds
+    /// input of the agent's; decided and made with its input gate shut, so
+    /// no input of ours is lost to the retire ([`super::seat_gate`]).
     ///
     /// # Errors
     ///
-    /// [`SwitchError`]; [`SwitchError::NoSession`] without a session.
+    /// [`SwitchError`]; [`SwitchError::NoSession`] without a session,
+    /// [`SwitchError::Running`] when a run is open or input is held.
     pub async fn reseat(&self, agent: &str) -> Result<SessionId, SwitchError> {
         let current = self.current(agent).ok_or(SwitchError::NoSession)?;
         self.seat(agent, Target::Resume(current), true).await
@@ -989,12 +1058,41 @@ impl Conversations {
         if let Some(previous) = &previous {
             crate::mobs::cancel_helpers(&self.state, &self.registry, previous).await;
         }
-        // Once more right before the retire: a turn another client started
-        // while the helpers were being cancelled is not retired mid-run.
-        // The engine offers no way to hold turns off across the read and
-        // the retire, so a turn admitted in between still loses its member
-        // (see `docs/evidence.md`); the window is that of one status read.
-        self.refuse_running(&mob, &identity).await?;
+        // A reseat decides with the agent's input gate shut, and keeps it
+        // shut until the agent is seated again (`super::seat_gate`): an
+        // input of ours answered before the decision is seen in the
+        // runtime (its run, or held unfinished, queued ones included) and
+        // the reseat is refused, retiring nothing; one that comes after it
+        // waits and goes to the seated member, on the same session.
+        let _excluded = match (again, &previous) {
+            (true, Some(previous)) => {
+                let excluded = self.gate.exclude(agent).await;
+                self.refuse_running(&mob, &identity).await?;
+                let held = self.gate.held(previous).await;
+                if held > 0 {
+                    tracing::info!(%agent, session = %previous, held, "not seated again: the runtime holds input of the agent's");
+                    return Err(SwitchError::Running);
+                }
+                Some(excluded)
+            }
+            // A switch to another conversation: once more right before the
+            // retire, a turn another client started while the helpers were
+            // being cancelled is not retired mid-run. Its gate stays open
+            // (the user leaves this conversation), so a turn admitted in
+            // between still loses its member (see `docs/evidence.md`); the
+            // window is that of one status read.
+            _ => {
+                self.refuse_running(&mob, &identity).await?;
+                None
+            }
+        };
+        #[cfg(any(test, feature = "test-support"))]
+        if again {
+            let hold = self.reseat_hold.lock().take();
+            if let Some(hold) = hold {
+                hold.hold().await;
+            }
+        }
         self.state
             .mob_retire(&mob, identity.clone())
             .await
