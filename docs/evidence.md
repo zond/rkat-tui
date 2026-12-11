@@ -55,7 +55,8 @@ the `##` section named after it):
   daemon after the senior review"; "The daemon's stop waits for the realm's
   databases to close"; "The daemon's proxy serves an allow-list of engine
   methods"; "The proxy forwards only what it parsed"; "Where a daemon
-  start's time went"; "The client's command is `rk`".
+  start's time went"; "The client's command is `rk`"; "A start reads a
+  stored conversation once".
 - **Helpers and mobs:** "P5 — Mobs (helpers as mob members)"; "Fork — the
   TUI's `fork` tool"; "Helper depth limit"; "P4: helpers, conversations and
   detach in attach mode"; "A team outlives a SIGKILL of its daemon"; "The
@@ -7167,3 +7168,66 @@ conversation), `seat_gate::tests::a_reseat_waits_for_inputs_passing_and_holds_la
 `seat_gate::tests::an_admission_waits_when_awaited_and_a_dropped_one_is_gone`,
 `seat_gate::tests::held_reads_the_runtime_for_the_session`. No timeout
 was raised.
+
+## A start reads a stored conversation once (coordinator, 2026-12-11)
+
+A start with one idle stored agent read its whole session three times;
+none of them woke it (the engine restores it dormant, `OnDemand`). Debug
+build under `.handover/lim`, a temporary probe (25 turns of scripted
+text, restarted twice):
+
+| Step of `Agents::start` | 15 MB | 100 MB |
+|---|---|---|
+| `mob_member_status`, for `current_session_id` only | 0.66 s | 1.00 s |
+| `Conversations::seed` (`load_persisted_session`) | 0.70 s | 4.03 s |
+| `Instructions::needs` (`read_history`, `limit: None`) | 0.66 s | 4.03 s |
+| whole start, before → after | 2.12 → 0.78 s | 9.15 → 4.52 s |
+
+The engine has no cheaper read of a session's rows: `read_history`
+loads the whole session whatever the page (`PersistentSessionService`,
+`load_authoritative_session_base_for_observation`), and the metadata
+view holds no prompt. What replaced each read:
+
+- The session id: `MobHandle::resolve_bridge_session_id`, the machine
+  state's binding, no actor command, no session read (it equals the
+  status's `current_session_id`; the test asserts it).
+- The instructions' check: `<realm>/tui_instructions.json` (new stored
+  state, `docs/state.md`), each conversation with the SHA-256 of the
+  sections its row was seen holding, written when a check finds it
+  current and after a bring-up. Absent or of other sections, the check
+  reads the messages the seed just read (`Instructions::needs`,
+  `stored`), else reads them as before (a helper, a switch). A build
+  that goes back to older sections and forward again keeps a note the
+  older build did not clear; we do not support downgrades.
+- The seed stays: it needs every user message and tool call. Moving it
+  off the start (in the background, or at the classifier's first use)
+  needs every reader of the classifier's transcript to wait for it (the
+  review, `record_user_input`, whose words file would otherwise be
+  rewritten from an empty transcript, a helper's view of its owner's,
+  checkpoints); left to the owner.
+
+The wake after a build change goes. Probed: `update_system_prompt`
+on a dormant agent's session answers `Updated`,
+the member stays unmaterialized, and its next request carries this
+build's sections once and no old line (the engine writes a dormant
+session store-only, as its doc says of `prune_system_rows`, which takes
+the same path). `Conversations::apply_dormant_or_idle` skips the running
+check and the wake for a dormant member; `bring_up_helpers` wakes only a
+helper that is live already. This corrects "It needs the session live
+and idle" in "An earlier build's instructions on a restored
+conversation" (part 5), measured on an earlier engine.
+
+Left as they are, on the client's attach (daemon side, 15 MB):
+`rkat/transcript` 0.69 s (the whole conversation is what the client
+shows), `rkat/usage` 0.69 s (`SessionService::read` for the billing
+totals), `rkat/status` 0.16 to 0.65 s (`mob_member_status` per agent
+for its run state).
+
+Tests: `upgrades::an_idle_stored_agent_is_read_once_at_start_and_left_dormant`
+(counts the daemon's own reads: one seed, no instructions read, on the
+first restart with no record and the second with one; the agent
+unmaterialized when the daemon serves; the record names the session),
+`upgrades::an_agent_s_older_instructions_are_replaced_once` and
+`upgrades::a_restored_helper_s_older_instructions_are_replaced` (now
+also: unmaterialized after the bring-up; a later start reads nothing),
+`daemon::instructions::tests::the_record_holds_a_conversation_under_its_sections`.

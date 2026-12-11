@@ -18,22 +18,137 @@
 //! compaction read only the latest version of a key, so the old text does
 //! not stay beside the new; the rest of the row (the base prompt, the
 //! instruction files, the skills, the tools' instructions) is kept as it
-//! was. The prompt row itself is the record of the revision: no other
-//! state is stored, and a row with none of this build's text is older.
+//! was. The prompt row itself is the record of the revision: a row with
+//! none of this build's text is older.
+//!
+//! The engine has no read of the prompt row alone: a history read loads the
+//! whole session, seconds on a long one. So each conversation whose row
+//! was seen holding this build's sections, or was brought up to them, is
+//! noted in the realm ([`RECORD_FILE`]) under a digest of those sections
+//! ([`Instructions::needs`]); a later seat with the same sections reads
+//! nothing. A conversation with no note, or a note of other sections (an
+//! upgrade that changed them), is read as before.
 //!
 //! The update needs the session idle; one refused as busy is made again
-//! when its run ends ([`Instructions::run_ended`]).
+//! when its run ends ([`Instructions::run_ended`]). A member the engine
+//! restored dormant is not woken for it: the engine writes a dormant
+//! session's update store-only and its next build reads the new row
+//! (`upgrades::an_agent_s_older_instructions_are_replaced_once`).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 
 use meerkat_core::{Message, SessionId};
 use meerkat_rpc::session_runtime::SessionRuntime;
+use serde::{Deserialize, Serialize};
 
 use super::audit::{AuditLog, Line};
+use crate::paths::{FileMode, write_atomic};
 
 /// The key of the replaceable prompt slot this module writes.
 pub const PROMPT_KEY: &str = "rkat-tui-instructions";
+
+/// The record of the conversations whose instructions are known current,
+/// under the realm directory.
+pub const RECORD_FILE: &str = "tui_instructions.json";
+
+/// The record's format version.
+const RECORD_VERSION: u32 = 1;
+
+/// The record's contents: each conversation and the digest of the
+/// sections its prompt row was last seen holding ([`digest`]).
+#[derive(Debug, Serialize, Deserialize)]
+struct RecordFile {
+    version: u32,
+    #[serde(default)]
+    current: BTreeMap<String, String>,
+}
+
+/// The digest of `sections` the record keeps.
+fn digest(sections: &[String]) -> String {
+    let mut bytes = Vec::new();
+    for section in sections {
+        bytes.extend_from_slice(section.trim_end().as_bytes());
+        bytes.push(0);
+    }
+    crate::hex::sha256(&bytes)
+}
+
+/// The conversations whose instructions are known current, in memory and
+/// (when persistent) in [`RECORD_FILE`].
+#[derive(Debug)]
+struct Record {
+    /// The file (`None`: memory only).
+    path: Option<PathBuf>,
+    current: parking_lot::Mutex<BTreeMap<String, String>>,
+}
+
+impl Record {
+    /// The record under `realm_root`: a missing file is empty; one that
+    /// cannot be read, parsed, or is of another version is logged and taken
+    /// as empty (every conversation is read once more).
+    fn open(realm_root: &Path) -> Self {
+        let path = realm_root.join(RECORD_FILE);
+        let current = match std::fs::read(&path) {
+            Ok(bytes) => match serde_json::from_slice::<RecordFile>(&bytes) {
+                Ok(file) if file.version == RECORD_VERSION => file.current,
+                Ok(file) => {
+                    tracing::warn!(path = %path.display(), version = file.version, "instructions record of an unknown version: each conversation's instructions are read");
+                    BTreeMap::new()
+                }
+                Err(err) => {
+                    tracing::warn!(path = %path.display(), error = %err, "instructions record unreadable: each conversation's instructions are read");
+                    BTreeMap::new()
+                }
+            },
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
+            Err(err) => {
+                tracing::warn!(path = %path.display(), error = %err, "instructions record unreadable: each conversation's instructions are read");
+                BTreeMap::new()
+            }
+        };
+        Self {
+            path: Some(path),
+            current: parking_lot::Mutex::new(current),
+        }
+    }
+
+    /// Whether `session` is recorded as holding the sections of `digest`.
+    fn holds(&self, session: &SessionId, digest: &str) -> bool {
+        self.current
+            .lock()
+            .get(&session.to_string())
+            .is_some_and(|recorded| recorded == digest)
+    }
+
+    /// Record `session` as holding the sections of `digest`. A failed write
+    /// is logged: the next start reads the conversation again.
+    fn note(&self, session: &SessionId, digest: String) {
+        let mut current = self.current.lock();
+        let key = session.to_string();
+        if current.get(&key) == Some(&digest) {
+            return;
+        }
+        current.insert(key, digest);
+        let Some(path) = &self.path else {
+            return;
+        };
+        let file = RecordFile {
+            version: RECORD_VERSION,
+            current: current.clone(),
+        };
+        let written = serde_json::to_vec_pretty(&file)
+            .map_err(|err| err.to_string())
+            .and_then(|bytes| {
+                write_atomic(path, &bytes, FileMode::Private, path.parent())
+                    .map_err(|err| err.to_string())
+            });
+        if let Err(err) = written {
+            tracing::warn!(path = %path.display(), error = %err, "cannot write the instructions record; the next start reads the conversation's instructions again");
+        }
+    }
+}
 
 /// What the agent's clients are told once its instructions were replaced.
 pub const UPGRADED_NOTICE: &str = "the agent's instructions were brought up to this build's";
@@ -256,9 +371,14 @@ pub struct Instructions {
     /// Whether a bring-up was made with no `on_updated` (said once,
     /// [`crate::late`]).
     no_hook: std::sync::atomic::AtomicBool,
+    /// The conversations whose instructions are known current.
+    record: Record,
     /// Tests: the agents and helpers are seated with [`stale`] sections.
     #[cfg(any(test, feature = "test-support"))]
     stale: bool,
+    /// Tests: how many conversations were read whole.
+    #[cfg(any(test, feature = "test-support"))]
+    reads: std::sync::atomic::AtomicUsize,
 }
 
 /// The name of the hook the daemon's start-up binds ([`crate::late`]).
@@ -275,32 +395,56 @@ impl std::fmt::Debug for Instructions {
 }
 
 impl Instructions {
-    /// Over `runtime`'s sessions, writing the audit lines to `audit`.
+    /// Over `runtime`'s sessions, writing the audit lines to `audit` and
+    /// the record of current conversations under `realm_root`.
     #[must_use]
-    pub fn new(runtime: &Arc<SessionRuntime>, audit: Option<Arc<AuditLog>>) -> Arc<Self> {
-        Arc::new(Self::built(runtime, audit))
+    pub fn new(
+        runtime: &Arc<SessionRuntime>,
+        audit: Option<Arc<AuditLog>>,
+        realm_root: &Path,
+    ) -> Arc<Self> {
+        Arc::new(Self::built(runtime, audit, realm_root))
     }
 
-    fn built(runtime: &Arc<SessionRuntime>, audit: Option<Arc<AuditLog>>) -> Self {
+    fn built(
+        runtime: &Arc<SessionRuntime>,
+        audit: Option<Arc<AuditLog>>,
+        realm_root: &Path,
+    ) -> Self {
         Self {
             runtime: Arc::downgrade(runtime),
             audit,
             waiting: parking_lot::Mutex::new(HashMap::new()),
             on_updated: parking_lot::Mutex::new(None),
             no_hook: std::sync::atomic::AtomicBool::new(false),
+            record: Record::open(realm_root),
             #[cfg(any(test, feature = "test-support"))]
             stale: false,
+            #[cfg(any(test, feature = "test-support"))]
+            reads: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
     /// Tests: [`Self::new`], seating with [`stale`] sections.
     #[cfg(any(test, feature = "test-support"))]
     #[must_use]
-    pub fn stale(runtime: &Arc<SessionRuntime>, audit: Option<Arc<AuditLog>>) -> Arc<Self> {
+    pub fn stale(
+        runtime: &Arc<SessionRuntime>,
+        audit: Option<Arc<AuditLog>>,
+        realm_root: &Path,
+    ) -> Arc<Self> {
         Arc::new(Self {
             stale: true,
-            ..Self::built(runtime, audit)
+            ..Self::built(runtime, audit, realm_root)
         })
+    }
+
+    /// Tests: how many conversations were read whole for their
+    /// instructions so far.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn reads(&self) -> usize {
+        self.reads.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// `section` as this daemon seats it (tests: [`stale`]).
@@ -332,22 +476,46 @@ impl Instructions {
     }
 
     /// Whether `session`'s stored conversation needs a bring-up for
-    /// `whose` (unreadable: no).
-    pub async fn needs(&self, session: &SessionId, whose: &Whose) -> bool {
+    /// `whose` (unreadable: no). With `stored` (the caller read the
+    /// conversation already) the messages answer, whatever the record says:
+    /// the check is free there, and a build without the record that seated
+    /// the conversation in between (a downgrade and back) left a note it
+    /// could not clear. Else a conversation recorded as holding these
+    /// sections is not read, and any other is read. One found current is
+    /// recorded.
+    pub async fn needs(
+        &self,
+        session: &SessionId,
+        whose: &Whose,
+        stored: Option<&[Message]>,
+    ) -> bool {
         #[cfg(any(test, feature = "test-support"))]
         if self.stale {
             return false;
         }
-        match self.messages(session).await {
-            Ok(messages) => Self::needed(&messages, &whose.sections),
-            Err(err) => {
-                tracing::warn!(%session, error = %err, "cannot read a conversation's instructions");
-                false
-            }
+        let digest = digest(&whose.sections);
+        if stored.is_none() && self.record.holds(session, &digest) {
+            return false;
         }
+        let needed = match stored {
+            Some(messages) => Self::needed(messages, &whose.sections),
+            None => match self.messages(session).await {
+                Ok(messages) => Self::needed(&messages, &whose.sections),
+                Err(err) => {
+                    tracing::warn!(%session, error = %err, "cannot read a conversation's instructions");
+                    return false;
+                }
+            },
+        };
+        if !needed {
+            self.record.note(session, digest);
+        }
+        needed
     }
 
     async fn messages(&self, session: &SessionId) -> Result<Vec<Message>, String> {
+        #[cfg(any(test, feature = "test-support"))]
+        self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let runtime = self.runtime.upgrade().ok_or("the daemon stops")?;
         runtime
             .session_service()
@@ -364,7 +532,8 @@ impl Instructions {
     }
 
     /// Bring `session`'s instructions up to `whose`'s sections: the session
-    /// is live (woken) and idle, or the update waits for its run's end.
+    /// is dormant (the engine writes it store-only, without waking it) or
+    /// live and idle, or the update waits for its run's end.
     pub async fn bring_up(&self, session: &SessionId, whose: &Whose) -> Outcome {
         #[cfg(any(test, feature = "test-support"))]
         if self.stale {
@@ -379,6 +548,7 @@ impl Instructions {
         };
         let Some(content) = brought_up(prompt, &whose.sections) else {
             self.waiting.lock().remove(session);
+            self.record.note(session, digest(&whose.sections));
             return Outcome::Current;
         };
         let Some(runtime) = self.runtime.upgrade() else {
@@ -398,6 +568,7 @@ impl Instructions {
         match runtime.update_system_prompt(session, request).await {
             Ok(result) => {
                 self.waiting.lock().remove(session);
+                self.record.note(session, digest(&whose.sections));
                 tracing::info!(%session, name = %whose.name, version = result.version.get(), "brought a conversation's instructions up to this build's");
                 if let Some(audit) = &self.audit {
                     let mut line = Line::event(
@@ -552,6 +723,35 @@ mod tests {
             "{new}"
         );
         assert_eq!(brought_up(&new, &sections), None);
+    }
+
+    /// The record holds a conversation under the digest of the sections
+    /// it was seen holding: other sections (a build that changed them) are
+    /// not held, it is read back by the next start, and a file of another
+    /// version or that does not parse is taken as empty (each conversation
+    /// is read again).
+    #[test]
+    fn the_record_holds_a_conversation_under_its_sections() {
+        let realm = tempfile::tempdir().unwrap();
+        let sections = helper_sections(true);
+        let session = SessionId::new();
+        let record = Record::open(realm.path());
+        assert!(!record.holds(&session, &digest(&sections)));
+        record.note(&session, digest(&sections));
+        assert!(record.holds(&session, &digest(&sections)));
+        let other: Vec<String> = sections.iter().map(|s| stale(s)).collect();
+        assert!(!record.holds(&session, &digest(&other)));
+        assert!(!record.holds(&SessionId::new(), &digest(&sections)));
+
+        let reopened = Record::open(realm.path());
+        assert!(reopened.holds(&session, &digest(&sections)));
+
+        let path = realm.path().join(RECORD_FILE);
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, text.replace("\"version\": 1", "\"version\": 2")).unwrap();
+        assert!(!Record::open(realm.path()).holds(&session, &digest(&sections)));
+        std::fs::write(&path, "not json").unwrap();
+        assert!(!Record::open(realm.path()).holds(&session, &digest(&sections)));
     }
 
     fn system(content: &str) -> Message {

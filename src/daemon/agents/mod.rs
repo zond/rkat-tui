@@ -454,6 +454,12 @@ impl Agents {
             .mob_list_members(&mob)
             .await
             .map_err(|err| super::DaemonError::mob(&mob, err))?;
+        let handle = self
+            .core
+            .state
+            .handle_for(&mob)
+            .await
+            .map_err(|err| super::DaemonError::mob(&mob, err))?;
         let mut restored: Vec<(String, SessionId)> = Vec::new();
         for member in members {
             let name = member.agent_identity.to_string();
@@ -466,13 +472,12 @@ impl Agents {
             let session = match self.core.conversations.current(&name) {
                 Some(session) => Some(session),
                 None => {
-                    let session = self
-                        .core
-                        .state
-                        .mob_member_status(&mob, &member.agent_identity)
-                        .await
-                        .ok()
-                        .and_then(|status| status.current_session_id);
+                    // The mob's own binding of the member to its session,
+                    // from the machine state it published: a dormant
+                    // agent's status projection reads its whole session.
+                    let session = handle
+                        .resolve_bridge_session_id(&member.agent_identity)
+                        .await;
                     if let Some(session) = &session {
                         self.core.conversations.register(&name, session);
                     }
@@ -517,11 +522,16 @@ impl Agents {
             // before it is live, so no ending finds it live and unmarked.
             self.interrupted(name);
             self.admit(name, false, true);
-            self.core
+            // The one read of its whole conversation at a start: the
+            // classifier's seed, whose messages the instructions' check
+            // reads too when the realm's record does not answer it.
+            let stored = self
+                .core
                 .conversations
                 .seed(&self.core.engine, session)
                 .await;
-            self.bring_up_instructions(name, session).await;
+            self.bring_up_instructions(name, session, stored.as_ref().map(|s| s.messages()))
+                .await;
         }
         self.bring_up_helpers().await;
         let names: Vec<String> = restored.iter().map(|(name, _)| name.clone()).collect();
@@ -730,8 +740,14 @@ impl Agents {
     /// Bring the instructions of `name`, seated on its stored conversation
     /// `session`, up to this build's ([`super::instructions`]); its
     /// clients are told when they were (once: the next seat finds them
-    /// current).
-    async fn bring_up_instructions(&self, name: &str, session: &SessionId) {
+    /// current). `stored`: the conversation's messages, when the seat read
+    /// them already (its classifier's seed).
+    async fn bring_up_instructions(
+        &self,
+        name: &str,
+        session: &SessionId,
+        stored: Option<&[meerkat_core::Message]>,
+    ) {
         use super::instructions::{Outcome, Whose};
         let whose = Whose {
             name: name.to_string(),
@@ -743,14 +759,16 @@ impl Agents {
             ),
         };
         let revisions = Arc::clone(&self.core.revisions);
-        if !revisions.needs(session, &whose).await {
+        if !revisions.needs(session, &whose, stored).await {
             return;
         }
+        // A dormant agent's stored session is updated as it is: the engine
+        // takes the update store-only, and its next build reads it.
         let outcome = {
             let whose = whose.clone();
             self.core
                 .conversations
-                .apply_if_idle(name, |session| async move {
+                .apply_dormant_or_idle(name, |session| async move {
                     revisions.bring_up(&session, &whose).await
                 })
                 .await
@@ -769,9 +787,10 @@ impl Agents {
     /// Bring the instructions of the helpers the last daemon left up to
     /// this build's, before anything reaches them: the engine restores a
     /// helper dormant and builds it only when something wakes it, which
-    /// would run that first turn on the old instructions. Only a helper
-    /// whose instructions are an earlier build's is woken for it (waking
-    /// runs no turn).
+    /// would run that first turn on the old instructions. A dormant
+    /// helper's stored session is updated as it is (the engine takes the
+    /// update store-only; its next build reads it), so it stays dormant; one
+    /// already live is woken as before (a no-op) and updated idle.
     async fn bring_up_helpers(&self) {
         use super::instructions::{Whose, helper_sections};
         for (key, tag) in self.core.registry.bound_members() {
@@ -802,16 +821,18 @@ impl Agents {
                     .map(|root| root.member.to_string()),
                 sections: helper_sections(self.core.prepare.memory()),
             };
-            if !self.core.revisions.needs(&session, &whose).await {
+            if !self.core.revisions.needs(&session, &whose, None).await {
                 continue;
             }
-            if let Err(err) = handle.ensure_member_live(&key.member).await {
-                tracing::warn!(helper = %key, error = %err, "cannot wake a restored helper to bring its instructions up to this build's");
-                continue;
+            if !handle.member_unmaterialized(&key.member) {
+                if let Err(err) = handle.ensure_member_live(&key.member).await {
+                    tracing::warn!(helper = %key, error = %err, "cannot wake a restored helper to bring its instructions up to this build's");
+                    continue;
+                }
+                // Woken for no run: idle until one starts, not at work (a
+                // single-use parent of it is done when its own run ends).
+                self.core.registry.endings().restored_idle(&key);
             }
-            // Woken for no run: idle until one starts, not at work (a
-            // single-use parent of it is done when its own run ends).
-            self.core.registry.endings().restored_idle(&key);
             self.core.revisions.bring_up(&session, &whose).await;
         }
     }
@@ -996,15 +1017,18 @@ impl Agents {
         }
         let name = name.unwrap_or_else(|| new_name(|name| self.taken(name)));
         let session = self.core.conversations.seat_new(&name, &target).await?;
-        if matches!(target, Target::Resume(_)) {
+        let stored = if matches!(target, Target::Resume(_)) {
             self.core
                 .conversations
                 .seed(&self.core.engine, &session)
-                .await;
-        }
+                .await
+        } else {
+            None
+        };
         self.admit(&name, false, false);
         if matches!(target, Target::Resume(_)) {
-            self.bring_up_instructions(&name, &session).await;
+            self.bring_up_instructions(&name, &session, stored.as_ref().map(|s| s.messages()))
+                .await;
         }
         self.wire_up(std::slice::from_ref(&name)).await;
         // The others are told it joined once its client is bound
@@ -1029,7 +1053,7 @@ impl Agents {
             return switched;
         }
         if resumed && let Ok(session) = &switched {
-            self.bring_up_instructions(name, session).await;
+            self.bring_up_instructions(name, session, None).await;
         }
         // Every client of the agent follows it there (the one that asked
         // too: it reads the answer).

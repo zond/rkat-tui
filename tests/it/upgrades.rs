@@ -103,6 +103,10 @@ async fn an_agent_s_older_instructions_are_replaced_once() {
     let lines = updates(&ws.root);
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert_eq!(lines[0]["agent"], agent.as_str());
+    // Brought up as stored: the agent was not woken for it.
+    let mob = meerkat_mob::MobId::from(rkat_tui::daemon::MOB_ID);
+    let handle = daemon.state().handle_for(&mob).await.unwrap();
+    assert!(handle.member_unmaterialized(&meerkat_mob::AgentIdentity::from(agent.as_str())));
     let connection = daemon.connect_bound().await;
     assert_eq!(told_upgrade(&missed(&connection).await), 1);
     assert_eq!(told_upgrade(&missed(&connection).await), 0, "told once");
@@ -126,6 +130,55 @@ async fn an_agent_s_older_instructions_are_replaced_once() {
     current_once(&llm.recorded()[0].system(), &agent_sections(&agent, true));
     drop(connection);
     daemon.stop().await;
+}
+
+/// A start with an idle stored agent leaves it dormant (nothing of ours
+/// wakes it) and reads its conversation once, for the classifier's seed:
+/// never for its instructions (the seed's read answers the first check,
+/// the realm's record each later one) nor for its session, which the mob's
+/// binding names (the session its status names too). Counted through the
+/// daemon's own reads, not timed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_idle_stored_agent_is_read_once_at_start_and_left_dormant() {
+    let ws = Workspace::new();
+    let llm = ScriptedLlmClient::new(vec![Step::Text("one")]);
+    let daemon = Running::start(&ws.root, &llm).await;
+    let agent = daemon.agent.clone();
+    let session = daemon.session.clone();
+    let connection = daemon.connect_bound().await;
+    daemon.prompt(&connection, "first").await;
+    drop(connection);
+    daemon.stop().await;
+    let record = common::realm_of(&ws.root).join(rkat_tui::daemon::instructions::RECORD_FILE);
+    assert!(!record.exists(), "a fresh seat records nothing");
+
+    let mob = meerkat_mob::MobId::from(rkat_tui::daemon::MOB_ID);
+    let identity = meerkat_mob::AgentIdentity::from(agent.as_str());
+    for start in ["first restart (no record)", "second restart"] {
+        let llm = ScriptedLlmClient::new(vec![]);
+        let daemon = Running::start(&ws.root, &llm).await;
+        assert!(!daemon.created, "{start}");
+        assert_eq!(daemon.agent, agent, "{start}");
+        assert_eq!(daemon.session, session, "{start}");
+        let handle = daemon.state().handle_for(&mob).await.unwrap();
+        assert!(handle.member_unmaterialized(&identity), "{start}: woken");
+        let core = Arc::clone(daemon.local().core());
+        assert_eq!(core.conversations.seeds(), 1, "{start}");
+        assert_eq!(core.revisions.reads(), 0, "{start}");
+        let status = daemon
+            .state()
+            .mob_member_status(&mob, &identity)
+            .await
+            .unwrap();
+        assert_eq!(status.current_session_id, Some(session.clone()), "{start}");
+        let recorded = std::fs::read_to_string(&record).unwrap();
+        assert!(
+            recorded.contains(&session.to_string()),
+            "{start}: {recorded}"
+        );
+        assert!(updates(&ws.root).is_empty(), "{start}");
+        daemon.stop().await;
+    }
 }
 
 /// A compaction after the replacement keeps this build's instructions:
@@ -274,6 +327,15 @@ async fn a_restored_helper_s_older_instructions_are_replaced() {
         }),
         "{lines:?}"
     );
+    // Brought up as stored: the helper was not woken for it.
+    let (key, _) = daemon
+        .registry()
+        .bound_members()
+        .into_iter()
+        .find(|(key, _)| key.member.as_str() == "w1")
+        .unwrap();
+    let handle = daemon.state().handle_for(&key.mob).await.unwrap();
+    assert!(handle.member_unmaterialized(&key.member));
     let connection = daemon.connect_bound().await;
     daemon.prompt(&connection, "TELL-IT-AGAIN").await;
     common::until(|| helper_heard(&llm, "SAY-IT-ONCE-MORE")).await;
@@ -295,5 +357,12 @@ async fn a_restored_helper_s_older_instructions_are_replaced() {
     .await;
     daemon.idle(&agent).await;
     drop(connection);
+    daemon.stop().await;
+
+    // A later start: the helper is recorded current, and nothing is read
+    // for anyone's instructions.
+    let llm = ScriptedLlmClient::new(vec![]);
+    let daemon = Running::start(&ws.root, &llm).await;
+    assert_eq!(daemon.local().core().revisions.reads(), 0);
     daemon.stop().await;
 }

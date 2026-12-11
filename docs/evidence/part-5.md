@@ -6,6 +6,11 @@ entries go to `docs/evidence.md`, whose topic index covers these too.
 
 ## An earlier build's instructions on a restored conversation (2026-11-17)
 
+**Superseded in part (2026-12-11, "A start reads a stored conversation
+once" in `docs/evidence.md`):** a dormant member is no longer woken for
+the update (the engine writes its stored session as it sleeps), and the
+realm's `tui_instructions.json` records the conversations found current.
+
 Seen on 0.0.14: an agent whose conversation began on an older build
 quoted that build's sentence that a `fork_off` child is wired to no one.
 

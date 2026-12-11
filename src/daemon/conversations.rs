@@ -422,6 +422,9 @@ pub struct Conversations {
     /// ([`Self::hold_next_reseat`]).
     #[cfg(any(test, feature = "test-support"))]
     reseat_hold: parking_lot::Mutex<Option<Arc<ReseatHold>>>,
+    /// Tests: how many conversations [`Self::seed`] read.
+    #[cfg(any(test, feature = "test-support"))]
+    seeds: std::sync::atomic::AtomicUsize,
 }
 
 /// Tests: a reseat held after its decision that the agent is idle and
@@ -506,6 +509,8 @@ impl Conversations {
             spawn_faults: None,
             #[cfg(any(test, feature = "test-support"))]
             reseat_hold: parking_lot::Mutex::new(None),
+            #[cfg(any(test, feature = "test-support"))]
+            seeds: std::sync::atomic::AtomicUsize::new(0),
         })
     }
 
@@ -808,7 +813,18 @@ impl Conversations {
     /// user's words; the words the daemon stored as the user typed them
     /// ([`Self::store_user_words`]) give them back, in their places
     /// ([`crate::approval::transcript::ApprovalTranscript::seed_with_words`]).
-    pub async fn seed(&self, engine: &crate::approval::ApprovalEngine, session: &SessionId) {
+    ///
+    /// Returns the stored conversation it read (the whole session), which
+    /// the seat's check of its instructions reads too
+    /// ([`super::instructions::Instructions::needs`]) rather than reading
+    /// it again.
+    pub async fn seed(
+        &self,
+        engine: &crate::approval::ApprovalEngine,
+        session: &SessionId,
+    ) -> Option<meerkat_core::Session> {
+        #[cfg(any(test, feature = "test-support"))]
+        self.seeds.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         match self
             .state
             .session_service()
@@ -818,12 +834,21 @@ impl Conversations {
             Ok(Some(stored)) => {
                 let words = self.stored_user_words(session);
                 engine.seed_transcript(&words.kept, &words.words, &stored);
+                Some(stored)
             }
-            Ok(None) => {}
+            Ok(None) => None,
             Err(err) => {
                 tracing::warn!(%session, error = %err, "cannot seed the classifier transcript");
+                None
             }
         }
+    }
+
+    /// Tests: how many conversations [`Self::seed`] read so far.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn seeds(&self) -> usize {
+        self.seeds.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Where the user's words for the classifier of `session` are stored.
@@ -1212,15 +1237,41 @@ impl Conversations {
         Ok(apply(session).await)
     }
 
-    /// Wake `identity` of `mob` when its session is not materialized in
-    /// the runtime ([`Self::apply_if_idle`]).
-    async fn ensure_live(&self, mob: &MobId, identity: &AgentIdentity) -> Result<(), SwitchError> {
+    /// [`Self::apply_if_idle`] for a change the engine also takes on a
+    /// dormant member's stored session (the system prompt's keyed update,
+    /// [`super::instructions`]): a member restored dormant is neither woken
+    /// nor read for its run (it has none) and `apply` writes its session as
+    /// it is stored; any other member is checked idle and woken as there.
+    /// Dormant when checked: one woken after the check is the engine's busy
+    /// answer, or converges on the write.
+    pub async fn apply_dormant_or_idle<T, F>(
+        &self,
+        agent: &str,
+        apply: impl FnOnce(SessionId) -> F,
+    ) -> Result<T, SwitchError>
+    where
+        F: std::future::Future<Output = T>,
+    {
+        let lock = self.lock_of(agent);
+        let _one = lock.lock().await;
+        let session = self.current(agent).ok_or(SwitchError::NoSession)?;
+        let mob = MobId::from(MOB_ID);
+        let identity = AgentIdentity::from(agent);
+        if !self.handle(&mob).await?.member_unmaterialized(&identity) {
+            self.refuse_running(&mob, &identity).await?;
+            self.ensure_live(&mob, &identity).await?;
+        }
+        Ok(apply(session).await)
+    }
+
+    /// The handle of `mob`.
+    async fn handle(&self, mob: &MobId) -> Result<meerkat_mob::MobHandle, SwitchError> {
         let handles = self
             .state
             .mob_handles_snapshot()
             .await
             .map_err(|err| SwitchError::mob("finding the agent's mob", err))?;
-        let handle = handles
+        handles
             .into_iter()
             .find_map(|(id, handle)| (&id == mob).then_some(handle))
             .ok_or_else(|| {
@@ -1228,8 +1279,14 @@ impl Conversations {
                     "finding the agent's mob",
                     meerkat_mob::MobError::MobNotFound(mob.clone()),
                 )
-            })?;
-        handle
+            })
+    }
+
+    /// Wake `identity` of `mob` when its session is not materialized in
+    /// the runtime ([`Self::apply_if_idle`]).
+    async fn ensure_live(&self, mob: &MobId, identity: &AgentIdentity) -> Result<(), SwitchError> {
+        self.handle(mob)
+            .await?
             .ensure_member_live(identity)
             .await
             .map_err(|err| SwitchError::mob("waking the agent", err))

@@ -386,12 +386,12 @@ pub fn compose(
     // This build's instructions on a conversation an earlier one began.
     #[cfg(any(test, feature = "test-support"))]
     let revisions = if policy.stale_instructions {
-        super::instructions::Instructions::stale(&runtime, audit.clone())
+        super::instructions::Instructions::stale(&runtime, audit.clone(), &realm_root)
     } else {
-        super::instructions::Instructions::new(&runtime, audit.clone())
+        super::instructions::Instructions::new(&runtime, audit.clone(), &realm_root)
     };
     #[cfg(not(any(test, feature = "test-support")))]
-    let revisions = super::instructions::Instructions::new(&runtime, audit.clone());
+    let revisions = super::instructions::Instructions::new(&runtime, audit.clone(), &realm_root);
     // What the registry reports, each to a task made below or by the
     // daemon once its agents exist; a report made before its task runs
     // waits in its channel.
