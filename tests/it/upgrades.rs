@@ -133,13 +133,17 @@ async fn an_agent_s_older_instructions_are_replaced_once() {
 }
 
 /// A start with an idle stored agent leaves it dormant (nothing of ours
-/// wakes it) and reads its conversation once, for the classifier's seed:
-/// never for its instructions (the seed's read answers the first check,
-/// the realm's record each later one) nor for its session, which the mob's
-/// binding names (the session its status names too). Counted through the
-/// daemon's own reads, not timed.
+/// wakes it) and reads none of its conversation: the classifier's
+/// transcript is the one the daemon stored, the instructions' check reads
+/// the realm's record (written at the agent's fresh seat), and its session
+/// is the one the mob's binding names (the session its status names too).
+/// A realm as 0.1.19 left it (a words file of version 1, no record) is
+/// read once, for the classifier's seed, whose messages answer the
+/// instructions' check too; the transcript and the record are stored
+/// then, and the next start reads nothing. Counted through the daemon's
+/// own reads, not timed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_idle_stored_agent_is_read_once_at_start_and_left_dormant() {
+async fn an_idle_stored_agent_is_read_at_start_only_without_its_stored_transcript() {
     let ws = Workspace::new();
     let llm = ScriptedLlmClient::new(vec![Step::Text("one")]);
     let daemon = Running::start(&ws.root, &llm).await;
@@ -149,12 +153,37 @@ async fn an_idle_stored_agent_is_read_once_at_start_and_left_dormant() {
     daemon.prompt(&connection, "first").await;
     drop(connection);
     daemon.stop().await;
-    let record = common::realm_of(&ws.root).join(rkat_tui::daemon::instructions::RECORD_FILE);
-    assert!(!record.exists(), "a fresh seat records nothing");
+    let realm = common::realm_of(&ws.root);
+    let record = realm.join(rkat_tui::daemon::instructions::RECORD_FILE);
+    let recorded = std::fs::read_to_string(&record).unwrap();
+    assert!(
+        recorded.contains(&session.to_string()),
+        "a fresh seat is recorded: {recorded}"
+    );
+    let words = realm
+        .join(rkat_tui::daemon::conversations::WORDS_DIR)
+        .join(format!("{session}.json"));
+    let stored: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&words).unwrap()).unwrap();
+    assert_eq!(
+        stored["version"],
+        rkat_tui::daemon::conversations::TRANSCRIPT_VERSION
+    );
 
     let mob = meerkat_mob::MobId::from(rkat_tui::daemon::MOB_ID);
     let identity = meerkat_mob::AgentIdentity::from(agent.as_str());
-    for start in ["first restart (no record)", "second restart"] {
+    // (start, whole-session reads of the seed): a start on what this
+    // build stored, then on the realm as 0.1.19 left it, then on what
+    // that start stored.
+    for (start, reads) in [
+        ("restart on this build's files", 0),
+        ("restart on 0.1.19's files", 1),
+        ("restart after the rebuild", 0),
+    ] {
+        if reads == 1 {
+            std::fs::write(&words, r#"{"version":1,"words":["first"]}"#).unwrap();
+            std::fs::remove_file(&record).unwrap();
+        }
         let llm = ScriptedLlmClient::new(vec![]);
         let daemon = Running::start(&ws.root, &llm).await;
         assert!(!daemon.created, "{start}");
@@ -163,8 +192,10 @@ async fn an_idle_stored_agent_is_read_once_at_start_and_left_dormant() {
         let handle = daemon.state().handle_for(&mob).await.unwrap();
         assert!(handle.member_unmaterialized(&identity), "{start}: woken");
         let core = Arc::clone(daemon.local().core());
-        assert_eq!(core.conversations.seeds(), 1, "{start}");
+        assert_eq!(core.conversations.session_reads(), reads, "{start}");
         assert_eq!(core.revisions.reads(), 0, "{start}");
+        let transcript = daemon.engine().transcript(&session).unwrap();
+        assert_eq!(transcript, "[user] first\n", "{start}");
         let status = daemon
             .state()
             .mob_member_status(&mob, &identity)
@@ -179,6 +210,45 @@ async fn an_idle_stored_agent_is_read_once_at_start_and_left_dormant() {
         assert!(updates(&ws.root).is_empty(), "{start}");
         daemon.stop().await;
     }
+    // What the record said is so: the conversation's prompt holds this
+    // build's sections.
+    let stored = rig::stored_session(&ws.root, &session).await;
+    assert!(!rkat_tui::daemon::instructions::Instructions::needed(
+        stored.messages(),
+        &agent_sections(&agent, true)
+    ));
+}
+
+/// A daemon of a build without the instructions' record (0.1.19 and
+/// earlier) that serves the realm in between records another last use in
+/// the realm's manifest: this build's record is not trusted then, and the
+/// conversation's instructions are read once more (the older build may
+/// have written its own; it cannot have cleared the record's note).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn another_daemon_s_use_of_the_realm_makes_the_record_read_again() {
+    let ws = Workspace::new();
+    let llm = ScriptedLlmClient::new(vec![Step::Text("one")]);
+    let daemon = Running::start(&ws.root, &llm).await;
+    let connection = daemon.connect_bound().await;
+    daemon.prompt(&connection, "first").await;
+    drop(connection);
+    daemon.stop().await;
+    // As an older build's serve records it.
+    let realm = common::realm_of(&ws.root);
+    let manifest = realm.join("workspace.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    let used = rkat_tui::bootstrap::realm_home::last_use_of(&realm).unwrap();
+    std::fs::write(&manifest, text.replace(&used, "2020-01-01T00:00:00Z")).unwrap();
+    let llm = ScriptedLlmClient::new(vec![]);
+    let daemon = Running::start(&ws.root, &llm).await;
+    let core = Arc::clone(daemon.local().core());
+    assert_eq!(core.conversations.session_reads(), 0);
+    assert_eq!(core.revisions.reads(), 1, "the record was not trusted");
+    daemon.stop().await;
+    // Recorded again with this daemon's use: the next start reads nothing.
+    let daemon = Running::start(&ws.root, &llm).await;
+    assert_eq!(daemon.local().core().revisions.reads(), 0);
+    daemon.stop().await;
 }
 
 /// A compaction after the replacement keeps this build's instructions:

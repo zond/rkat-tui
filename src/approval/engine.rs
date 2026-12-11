@@ -110,7 +110,7 @@ use super::statements::{
     MAX_STATEMENTS, StatementOrigin, StatementRefusal, StatementRow, Statements,
 };
 use super::stats::Stats;
-use super::transcript::{ApprovalTranscript, InputKey, Selection, StoredWords};
+use super::transcript::{ApprovalTranscript, InputKey, Selection, StoredTranscript, StoredWords};
 use super::{ApprovalEvent, DenyReason, Verdict, prompts, shell};
 use crate::config::registry::Level;
 use crate::config::{self, AutoSettings};
@@ -127,6 +127,7 @@ const ORIGINS: &str = "the approval engine's tool catalogs";
 const ATTENDANCE: &str = "the approval engine's attendance";
 const PERMISSION_FILES: &str = "the approval engine's settings files";
 const FORGET_HOOKS: &str = "the approval engine's forget hooks";
+const TRANSCRIPT_STORE: &str = "the approval engine's transcript store";
 
 /// How long the human has to answer an escalation by default.
 pub const DEFAULT_ESCALATION_TIMEOUT: Duration = Duration::from_mins(10);
@@ -445,6 +446,24 @@ pub enum PersistError {
 /// A callback run when a session's per-session state is forgotten.
 pub type ForgetHook = Arc<dyn Fn(&SessionId) + Send + Sync>;
 
+/// A session's classifier transcript as the daemon stores it for a
+/// restart: the user's words (the kept older messages and the recent
+/// ones) and the whole transcript.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TranscriptSnapshot {
+    pub words: StoredWords,
+    pub transcript: StoredTranscript,
+}
+
+/// Who stores each session's classifier transcript (the daemon's
+/// conversations): told every change, with the transcript as it is after
+/// it ([`ApprovalEngine::set_transcript_store`]).
+pub trait TranscriptStore: Send + Sync {
+    /// `session`'s transcript changed to `snapshot`. Called on the
+    /// decision path: it must not block.
+    fn changed(&self, session: &SessionId, snapshot: TranscriptSnapshot);
+}
+
 /// The approval engine, shared behind an [`Arc`] by every session's gate.
 ///
 /// It holds the decision path's own state (the rules, the mode and its
@@ -489,6 +508,8 @@ pub struct ApprovalEngine {
     /// Who is with each agent ([`super::attendance`]); unset: nobody is
     /// attached, and only a run a client's input started is attended.
     attendance: Late<Arc<dyn Attendance>>,
+    /// Who stores the sessions' transcripts for a restart; unset: nobody.
+    transcript_store: Late<Arc<dyn TranscriptStore>>,
     /// The workspace's agents as peers (a message to one is tier 1).
     agent_peers: OnceLock<Arc<dyn super::attendance::AgentPeers>>,
     /// Who answered each escalation, by its id, as the desk was told
@@ -632,6 +653,7 @@ impl ApprovalEngine {
             between_steps: OnceLock::new(),
             origins: Late::new(),
             attendance: Late::new(),
+            transcript_store: Late::new(),
             agent_peers: OnceLock::new(),
             answerers: Mutex::new(HashMap::new()),
             forget_hooks: RwLock::new(Vec::new()),
@@ -732,6 +754,34 @@ impl ApprovalEngine {
     /// already.
     pub fn set_attendance(&self, attendance: Arc<dyn Attendance>) -> bool {
         self.attendance.set(attendance)
+    }
+
+    /// Who stores the sessions' transcripts for a restart: told every
+    /// change from now on. Set once; returns `false` when it was set
+    /// already.
+    pub fn set_transcript_store(&self, store: Arc<dyn TranscriptStore>) -> bool {
+        self.transcript_store.set(store)
+    }
+
+    /// Tell the transcript store that `session_id`'s transcript changed,
+    /// with it as it is now (a session forgotten meanwhile is not told).
+    fn transcript_changed(&self, session_id: &SessionId) {
+        let Some(store) = self.transcript_store.get(TRANSCRIPT_STORE) else {
+            return;
+        };
+        let snapshot = self.sessions.lock().get(session_id).map(|state| {
+            let transcript = &state.transcript;
+            TranscriptSnapshot {
+                words: StoredWords {
+                    kept: transcript.standing().to_vec(),
+                    words: transcript.user_words(),
+                },
+                transcript: transcript.stored(),
+            }
+        });
+        if let Some(snapshot) = snapshot {
+            store.changed(session_id, snapshot);
+        }
     }
 
     /// Tell the gate which comms peers are the workspace's agents: a
@@ -899,13 +949,25 @@ impl ApprovalEngine {
         let mut transcript = ApprovalTranscript::default();
         transcript.seed_stored(kept, words, session);
         self.session(session.id()).transcript = transcript;
+        // Stored, so the next seat reads the stored transcript instead.
+        self.transcript_changed(session.id());
+    }
+
+    /// Adopt a session this process opened from the transcript the daemon
+    /// stored for it ([`TranscriptStore`]; [`ApprovalTranscript::restore`]):
+    /// what was shown before the restart, without reading the session.
+    pub fn restore_transcript(&self, session_id: &SessionId, snapshot: &TranscriptSnapshot) {
+        let transcript =
+            ApprovalTranscript::restore(&snapshot.words.kept, snapshot.transcript.clone());
+        self.session(session_id).transcript = transcript;
     }
 
     /// The user's words the classifier's transcript of `session` keeps
-    /// now, oldest first (what the daemon stores for it): the older
-    /// messages kept from those the budget pushed out, and the recent
-    /// ones.
+    /// now, oldest first (what the daemon stores for it, with the
+    /// transcript, [`TranscriptStore`]): the older messages kept from
+    /// those the budget pushed out, and the recent ones.
     #[must_use]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn user_words(&self, session_id: &SessionId) -> StoredWords {
         self.sessions
             .lock()
@@ -954,6 +1016,8 @@ impl ApprovalEngine {
                     .filter_map(|&at| selection.messages.get(at).cloned())
                     .collect();
                 state.transcript.keep(kept);
+                drop(state);
+                self.transcript_changed(session_id);
             }
             Err(err) => {
                 drop(state);
@@ -975,10 +1039,13 @@ impl ApprovalEngine {
     /// Does not clear a previous Stop: only a new run does that
     /// ([`Self::new_run_started`]).
     pub fn record_user_input(&self, session_id: &SessionId, key: InputKey, text: &str) {
-        let mut state = self.session(session_id);
-        state.transcript.push_prompt(Some(key), text);
-        state.allow_cache.clear();
-        state.plan_cache.clear();
+        {
+            let mut state = self.session(session_id);
+            state.transcript.push_prompt(Some(key), text);
+            state.allow_cache.clear();
+            state.plan_cache.clear();
+        }
+        self.transcript_changed(session_id);
     }
 
     /// [`Self::new_run_started`] without its answer (tests).
@@ -1141,6 +1208,7 @@ impl ApprovalEngine {
         for (name, bound) in [
             (ORIGINS, self.origins.is_bound()),
             (ATTENDANCE, self.attendance.is_bound()),
+            (TRANSCRIPT_STORE, self.transcript_store.is_bound()),
             (PERMISSION_FILES, self.permission_files.is_bound()),
             (FORGET_HOOKS, !self.forget_hooks.read().is_empty()),
             (
@@ -1285,6 +1353,7 @@ impl ApprovalEngine {
             call.args,
             Some(summary),
         );
+        self.transcript_changed(session_id);
         tracing::debug!(tool = call.name, %tier, ?summary, "auto-mode decision");
         if let Some(audit) = self.outlets.audit() {
             let current = run.cloned().or_else(|| {
@@ -3576,6 +3645,7 @@ mod tests {
             [
                 ORIGINS,
                 ATTENDANCE,
+                TRANSCRIPT_STORE,
                 PERMISSION_FILES,
                 FORGET_HOOKS,
                 "the approval engine's scratch directories",

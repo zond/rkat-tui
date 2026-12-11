@@ -478,10 +478,14 @@ hold (standing requests, permissions, prohibitions, constraints); they
 stay word for word, within 8 KiB of the 32. Nothing the model writes is
 kept; if the pick fails, the previous choice stays.
 
-The daemon stores your words per conversation (`tui_user_words/` in the
-workspace's state), so they survive a restart, `/resume` and compaction.
-A conversation written by a build before that file existed has no words
-of yours in the classifier's transcript after a restart. A helper's call
+The daemon stores the classifier's transcript per conversation, your
+words with it (`tui_user_words/` in the workspace's state), so after a
+restart or `/resume` the classifier sees what it saw before, including
+the agent's calls from before a compaction. Only after a hard kill (the
+daemon killed, a power loss) can its last few entries be missing, or one
+call of a reply the conversation never kept be there. A conversation
+written by a build before that file existed has no words of yours in the
+classifier's transcript after a restart. A helper's call
 is judged on its agent's transcript; the helper's assignment is the
 agent's text, never yours.
 

@@ -600,22 +600,33 @@ pub fn open_or_create(root: &Path, workspace: &Path) -> Result<Opened, HomeError
 
 /// Record now as the last use of `workspace`'s (canonical) realm under
 /// `root`, under the lock: the daemon does once it serves, off its start's
-/// path. Whether there was a realm to record it in (none is made).
+/// path. The moment written (`None`: there was no realm to record it in;
+/// none is made).
 ///
 /// # Errors
 ///
 /// See [`scan`] and [`find_in`]; [`HomeError::Io`] when the manifest cannot
 /// be written.
-pub fn record_use(root: &Path, workspace: &Path) -> Result<bool, HomeError> {
+pub fn record_use(root: &Path, workspace: &Path) -> Result<Option<String>, HomeError> {
     let _lock = Lock::take(root)?;
     let homes = scan(root)?;
     let Some(home) = find_in(&homes, workspace)? else {
-        return Ok(false);
+        return Ok(None);
     };
     let mut home = home.clone();
     home.manifest.last_used = now();
     home.write()?;
-    Ok(true)
+    Ok(Some(home.manifest.last_used))
+}
+
+/// The last use the manifest of the realm directory `dir` records
+/// ([`record_use`]); `None` when it cannot be read.
+#[must_use]
+pub fn last_use_of(dir: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(dir.join(MANIFEST_FILE)).ok()?;
+    toml::from_str::<Manifest>(&text)
+        .ok()
+        .map(|manifest| manifest.last_used)
 }
 
 /// The start-up notice offering `orphans` to a workspace that got a new
@@ -1353,9 +1364,11 @@ mod tests {
             before,
             "opening rewrote it"
         );
-        assert!(record_use(&root, &ws).unwrap());
+        let moment = record_use(&root, &ws).unwrap().unwrap();
         let recorded = find(&root, &ws).unwrap().unwrap();
         assert_ne!(recorded.manifest.last_used, stale.last_used);
+        assert_eq!(recorded.manifest.last_used, moment);
+        assert_eq!(last_use_of(&opened.home.dir), Some(moment));
         assert!(
             recorded
                 .describe()
@@ -1370,7 +1383,7 @@ mod tests {
         // A workspace with no realm records nothing and makes none.
         let other = tmp.path().join("other");
         std::fs::create_dir_all(&other).unwrap();
-        assert!(!record_use(&root, &other).unwrap());
+        assert!(record_use(&root, &other).unwrap().is_none());
         assert!(find(&root, &other).unwrap().is_none());
     }
 

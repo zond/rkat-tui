@@ -36,6 +36,7 @@ use meerkat_core::compact::COMPACTION_SUMMARY_PREFIX;
 use meerkat_core::types::{
     Message, RenderClass, TranscriptTurnInput, TranscriptUserRole, UserMessage,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use serde_json::value::RawValue;
 use std::collections::VecDeque;
@@ -378,6 +379,43 @@ pub struct StoredWords {
     pub words: Vec<String>,
 }
 
+/// One place of a stored transcript ([`StoredTranscript`]), oldest first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum StoredSlot {
+    /// The user's words.
+    User { text: String },
+    /// A context note.
+    Context { text: String },
+    /// A tool call, its arguments as rendered ([`render_raw_args`]).
+    Action {
+        id: String,
+        name: String,
+        args: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        verdict: Option<VerdictSummary>,
+    },
+    /// A gap: what the budgets dropped there.
+    Omitted {
+        #[serde(default)]
+        users: usize,
+        #[serde(default)]
+        actions: usize,
+        #[serde(default)]
+        notes: usize,
+    },
+}
+
+/// A transcript as the daemon stores it for a restart
+/// ([`ApprovalTranscript::stored`], [`ApprovalTranscript::restore`]): its
+/// entries and gaps in order. The kept older messages are stored beside it
+/// (the words file's `kept`); a live input's key and a selection's
+/// candidates are not stored.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredTranscript {
+    pub slots: Vec<StoredSlot>,
+}
+
 /// The user's older messages to choose the kept ones from
 /// ([`ApprovalTranscript::take_selection`]): those kept before, then those
 /// pushed out since, oldest first.
@@ -672,6 +710,94 @@ impl ApprovalTranscript {
         self.keep(kept.to_vec());
         self.seed_with_words(words, session);
         self.candidates.clear();
+    }
+
+    /// This transcript as the daemon stores it ([`Self::restore`] after a
+    /// restart): every entry and gap in order; the kept older messages are
+    /// [`Self::standing`].
+    #[must_use]
+    pub fn stored(&self) -> StoredTranscript {
+        let slots = self
+            .slots
+            .iter()
+            .map(|slot| match slot {
+                Slot::Entry(TranscriptEntry::User { text, .. }, _) => {
+                    StoredSlot::User { text: text.clone() }
+                }
+                Slot::Entry(TranscriptEntry::Context { text }, _) => {
+                    StoredSlot::Context { text: text.clone() }
+                }
+                Slot::Entry(
+                    TranscriptEntry::ToolCall {
+                        tool_use_id,
+                        name,
+                        args,
+                        verdict,
+                    },
+                    _,
+                ) => StoredSlot::Action {
+                    id: tool_use_id.clone(),
+                    name: name.clone(),
+                    args: args.clone(),
+                    verdict: *verdict,
+                },
+                Slot::Gap(gap) => StoredSlot::Omitted {
+                    users: gap.users,
+                    actions: gap.actions,
+                    notes: gap.notes,
+                },
+            })
+            .collect();
+        StoredTranscript { slots }
+    }
+
+    /// The transcript the daemon stored ([`Self::stored`]) with the kept
+    /// older messages `kept`, as it was shown before the restart: no live
+    /// key (a key of the earlier process names no input of this one) and
+    /// no selection of its own. Each entry goes through the budgets again,
+    /// so a stored file that holds more than they allow is cut as a live
+    /// transcript would be.
+    #[must_use]
+    pub fn restore(kept: &[String], stored: StoredTranscript) -> Self {
+        let mut transcript = Self::default();
+        transcript.keep(kept.to_vec());
+        for slot in stored.slots {
+            match slot {
+                StoredSlot::User { text } => transcript.push_user(text),
+                StoredSlot::Context { text } => transcript.push_context(text),
+                StoredSlot::Action {
+                    id,
+                    name,
+                    args,
+                    verdict,
+                } => transcript.push(TranscriptEntry::ToolCall {
+                    tool_use_id: id,
+                    name,
+                    args,
+                    verdict,
+                }),
+                StoredSlot::Omitted {
+                    users,
+                    actions,
+                    notes,
+                } => {
+                    let gap = Omitted {
+                        users,
+                        actions,
+                        notes,
+                    };
+                    if gap == Omitted::default() {
+                        continue;
+                    }
+                    match transcript.slots.back_mut() {
+                        Some(Slot::Gap(before)) => before.merge(gap),
+                        _ => transcript.slots.push_back(Slot::Gap(gap)),
+                    }
+                }
+            }
+        }
+        transcript.candidates.clear();
+        transcript
     }
 
     /// The user's words kept now, oldest first: what the daemon stores for
@@ -1257,6 +1383,63 @@ mod tests {
                 .collect()
         };
         assert_eq!(lines(&restored), lines(&t));
+    }
+
+    /// A stored transcript restores as it was shown: the kept older
+    /// messages, the user's words, the context notes, the calls with their
+    /// verdicts and the gaps, in order; no live key comes back (a key of
+    /// the earlier process names no input of this one), and a stored
+    /// transcript over the budgets is cut as a live one is.
+    #[test]
+    fn a_stored_transcript_restores_as_it_was_shown() {
+        let pad = "p".repeat(6 * 1024);
+        let mut t = ApprovalTranscript::default();
+        t.keep(vec!["NEVER force-push".to_string()]);
+        t.push_prompt(
+            Some(InputKey::new("k1")),
+            "fix @a.rs\n\n<file path=\"a.rs\">\nx\n</file>",
+        );
+        for i in 0..60 {
+            t.push_tool_call(
+                format!("t{i}"),
+                "shell",
+                &raw(&json!({"command": format!("step {i} {pad:.900}")})),
+                Some(VerdictSummary::Denied {
+                    tier: Tier::Classifier,
+                    by: Decider::Classifier,
+                }),
+            );
+        }
+        for i in 0..6 {
+            t.push_user(format!("M{i} {pad}"));
+        }
+        let _ = t.take_selection();
+        let rendered = t.render();
+        assert!(rendered.contains("[omitted]") && rendered.contains("-> blocked"));
+        let stored = t.stored();
+        let text = serde_json::to_string(&stored).unwrap();
+        let back: StoredTranscript = serde_json::from_str(&text).unwrap();
+        let mut restored = ApprovalTranscript::restore(t.standing(), back);
+        assert_eq!(restored.render(), rendered);
+        assert_eq!(restored.user_words(), t.user_words());
+        assert_eq!(restored.take_selection(), None);
+        // The same key again is a new input of this process.
+        restored.push_user_input(InputKey::new("k1"), "fix it again");
+        assert!(restored.render().ends_with("[user] fix it again\n"));
+        // Over the budgets: cut as a live transcript is.
+        let big = StoredTranscript {
+            slots: (0..200)
+                .map(|i| StoredSlot::Action {
+                    id: format!("{i}"),
+                    name: "shell".into(),
+                    args: format!("{i} {pad:.900}"),
+                    verdict: None,
+                })
+                .collect(),
+        };
+        let cut = ApprovalTranscript::restore(&[], big);
+        assert!(cut.other_bytes <= DEFAULT_BYTE_BUDGET);
+        assert!(cut.render().starts_with("[omitted] "));
     }
 
     /// A helper's review reads the user's lines as the user's words to the

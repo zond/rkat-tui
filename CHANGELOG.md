@@ -5,15 +5,22 @@
 ### Changed
 
 - A daemon with long stored conversations starts faster: a restored idle
-  agent's conversation is read once at the start (for the classifier's
-  memory of what you asked), where it was read three times. Measured on a
-  debug build with one idle agent: a 15 MB conversation from 2.1 s to
-  0.8 s, a 100 MB one from 9.1 s to 4.5 s (release builds were not
-  measured). The daemon now keeps `tui_instructions.json` in the realm: the
-  conversations whose instructions it found current, so it need not read
-  them again for that. After an upgrade that changes rkat-tui's own
-  instructions, a restored agent or helper is no longer woken to receive
-  them: they are written into its stored conversation as it sleeps.
+  agent's conversation is no longer read at the start at all, where it was
+  read three times. The classifier's transcript is now stored with your
+  words (`tui_user_words/<session>.json`, version 2) and restored as it
+  was, instead of being rebuilt from the whole conversation; a
+  conversation an earlier build stored is read once more, at its first
+  start on this build, and stored then. The daemon also keeps
+  `tui_instructions.json` in the realm: the conversations whose
+  instructions it found current or seated fresh, so it need not read them
+  for that (a realm another build served since is read once more).
+  Measured on a debug build with one idle agent: a 15 MB conversation from
+  2.1 s to about 0.08 s, a 100 MB one from 9.1 s to about 0.08 s (release
+  builds were not measured). After a restart the classifier also keeps the
+  agent's calls from before a compaction, with their verdicts. After an
+  upgrade that changes rkat-tui's own instructions, a restored agent or
+  helper is no longer woken to receive them: they are written into its
+  stored conversation as it sleeps.
 
 ## [0.1.19] - 2026-12-10
 

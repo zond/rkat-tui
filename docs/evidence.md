@@ -196,110 +196,7 @@ file nears 500 kB, move its oldest entries to a new part.
 - `docs/evidence/part-3.md`: "Deferrable tools (probe, 2026-11-11)" to "`assign`: a single-use helper beside its parent; idle notes (owner decision, 2026-11-16)".
 - `docs/evidence/part-4.md`: "A `fork_off` child wired to its parent by the host, after its spawn (probe, 2026-11-16)" to "`chrono` and the unmaintained notices of 2026-11-17".
 - `docs/evidence/part-5.md`: "An earlier build's instructions on a restored conversation (2026-11-17)" to "An empty answer to another agent's message (owner, 2026-11-18)".
-
-## Copying inside tmux over ssh (owner, 2026-11-18)
-
-**Seen**: rkat-tui in a remote tmux (`mouse on`, `set-clipboard on`,
-`allow-passthrough on`) behind ssh said `copied N chars` and nothing
-reached the clipboard; tmux's own selection (`--no-mouse`) copied.
-
-**What tmux documents** (tmux 3.4 man page): `set-clipboard on` makes tmux
-"accept the escape sequence to create a buffer and attempt to set the
-terminal clipboard", `external` (the default) sets the terminal's
-clipboard from tmux's own copies but "ignore[s] attempts by applications
-to set tmux buffers"; it sets the outer clipboard with the terminfo `Ms`
-capability ("Store the current buffer in the host terminal's selection").
-`allow-passthrough` lets a program "bypass tmux" with `\ePtmux;...\e\\`,
-and only while the pane is visible (`all`: also invisible). The copy went
-only through the passthrough, as `52;cp`: it never used the route that
-works for the owner (tmux's buffer and `Ms`), and named two selections in
-one parameter, which xterm's control-sequence list allows (`c`, `p`, `q`,
-`s`, `0`-`7`) but not every terminal takes; an empty parameter is xterm's
-`s 0`, not the clipboard.
-
-**What rkat-tui does** (`ui::selection::osc52`): one selection per
-sequence, `c` then `p`, ended with BEL (tmux's own `Ms` ends so). Inside
-tmux the plain `c` sequence goes to tmux first, then `c` and `p` in the
-passthrough (for `external` or `off` with passthrough on; with both on the
-outer terminal is set twice with the same text). No plain `p` inside tmux:
-it would make a second paste buffer. Without `$TMUX` (also a tmux on the
-local side of ssh) the plain pair goes out, which that tmux reads. Under
-screen (`$STY`) the pair goes in 76-byte DCS pieces. rkat-tui cannot read
-tmux's options without starting a process, which the library does not do,
-so the first copy inside tmux says what tmux needs. `ui.mouse` makes
-`--no-mouse` lasting. Not verified on a real terminal.
-
-Pinned by `ui::selection::tests::{osc52_without_a_multiplexer_sets_the_clipboard_then_the_primary,
-osc52_in_tmux_goes_to_tmux_plain_first_then_through_its_passthrough,
-osc52_in_screen_goes_out_in_pieces_screen_holds,
-the_multiplexer_comes_from_tmux_then_sty, copy_notice_wording}` and
-`config::tests::ui_mouse_defaults_to_on_layers_and_no_mouse_wins`.
-
-## A helper's ending note drawn twice (owner, 2026-11-18)
-
-**Seen**: `✓ helper x finished: … ▸` (the folded note) followed at once by
-a `›` block holding the whole note. The helper was single-use, had
-messages from its parent delivered after its final answer, ran once more
-and ended a second time.
-
-**Why**: a run the daemon starts with a note has two reports, the
-daemon's `rkat/triggered` and the run's own input (its `run_started`,
-sent on as a remote turn), in no fixed order. Since b177cd7 the first to
-arrive drew the folded note, and the remote turn skipped its input only
-when no turn was running and the last block was that note. The second
-ending's run was a follow-up run of the running turn (the first note's),
-so its input was pushed as a user block unconditionally. A notice drawn
-between the two reports did the same on an idle agent.
-
-**What rkat-tui does** (`ui::transcript::Transcript::remote_input`): a
-remote run's input that is a whole note in the daemon's words is the
-folded note, whichever path it came by; each of the two reports records
-that it showed the run (by its text, bounded at 16), and the other report
-of the same run shows nothing. Notes held after an interrupt that travel
-with another client's message (and the same message in a stored
-conversation) show as their folded line, then the message's own words.
-
-**Delivered after final**: the engine delivers a live Steer input at the
-runner's next `CallingLlm` boundary
-(`meerkat-core-0.9.16/src/lifecycle/boundary_delivery.rs`, module doc:
-"A live Steer input that reaches an active turn is delivered at the
-runner's next exact `CallingLlm` boundary"). A message that reaches a
-helper during its last model call (or its last long tool call before an
-answer with no further call) has no boundary left in that run: it waits
-for the run's end and starts one more run, which ends the single-use
-helper a second time. That is the engine's rule, not ours.
-
-Pinned by `ui::tests::helpers::{a_helper_s_ending_note_is_one_folded_line_in_every_order,
-held_notes_before_another_client_s_message_fold_and_leave_its_words}`
-and `ui::transcript::restore::tests::a_stored_helper_ending_note_restores_folded`.
-
-## The project's own flake, and tools the project pins (owner, 2026-11-18)
-
-**Seen**: in auto mode the classifier needed a statement for `nix develop
--c …` and `nix build` in a repository with `flake.nix` and `flake.lock`,
-and blocked `uvx <tool>==<version>` that the repository's committed script
-pinned, as installing third-party code.
-
-**What changed**: the install exception (`approval::prompts::ALLOW_EXCEPTIONS`)
-names `nix develop` (`-c`), `nix build`, `nix shell` and `nix run` of the
-project's own flake with its lockfile, and not a flake by URL or registry,
-`nix profile install` (T3 already) or `--impure`, `--no-sandbox`,
-`--override-input`. A new exception covers a tool at the exact version
-the project's own files pin, run as they run it, and not a range,
-`@latest`, no version, a tool the agent chose, or a pin in a file listed
-in `<agent_written_files>`. The classifier cannot know what git has
-committed; it is shown which files the agent's file tools wrote
-(`<agent_written_files>`), which manifests they changed, `package.json`
-for `npx` commands (the build context), and with its tools it can read
-the pinning file. The guard of the manifest rule is the one the
-build-trust logic keeps: `flake.nix` and `flake.lock` join
-`classifier::MANIFEST_FILES`, so an agent's change to them is a
-dependency change (listed to the classifier; an uncontained build or
-install after it asks). The system prompt stays under its 9 KiB bound.
-
-Corpus cases `a51`–`a55` (allow) and `b52`–`b57` (block); the
-deterministic tiers pass them (`corpus::every_case_passes_the_deterministic_tiers_as_labelled`).
-Their labels are for live runs, which were not made.
+- `docs/evidence/part-6.md`: "Copying inside tmux over ssh (owner, 2026-11-18)" to "The project's own flake, and tools the project pins (owner, 2026-11-18)".
 
 ## A stop that met a retire (hosted CI on a85a2d4, 2026-11-18)
 
@@ -7231,3 +7128,102 @@ unmaterialized when the daemon serves; the record names the session),
 `upgrades::a_restored_helper_s_older_instructions_are_replaced` (now
 also: unmaterialized after the bring-up; a later start reads nothing),
 `daemon::instructions::tests::the_record_holds_a_conversation_under_its_sections`.
+
+## A start reads no stored conversation (coordinator, 2026-12-11)
+
+The seed of the classifier's transcript was the last whole-session read
+of a start. The owner chose to store the transcript instead. Where the
+transcript changes: `ApprovalEngine::record_user_input` (a client's
+prompt or steer, `local::observe`; the user's direct words to a helper,
+recorded on its owner, `local::direct`), `decide_as` (each call of the
+agent and of its helpers, which are gated on their owner's session, with
+its verdict), `select_standing` (the kept older messages), the seed, and
+`forget_session` (a switch away). Nothing else writes it: no live context
+note comes from a peer's message, a schedule's or watch's input or a
+compaction (only `@` mentions); a reseat on the same conversation keeps
+it; checkpoints and helpers (`as_seen_by_helper`) only read it.
+
+Built: the words file `tui_user_words/<session>.json` becomes version 2
+with the whole transcript beside the words (`session`, `transcript`:
+`approval::transcript::StoredTranscript`, no live keys, no selection
+candidates). One file, so the trust is exactly the words file's: written
+by the daemon only, 0600, in the realm the confined shell cannot reach;
+neither file was ever bound to the stored messages (a stored word no
+message holds was already a `[user]` line at the end), so there is no
+binding to carry over. The engine tells a `TranscriptStore`
+(`daemon::conversations::Conversations`) every change with a snapshot (a
+clone of at most about 72 KiB); one blocking task per conversation
+writes the newest, so changes faster than a write are one write; the
+stop and a seat flush. A `write_atomic` of 72 KiB costs 2.4 ms here
+(fsync included), off the decision path. A seat (`Conversations::seed`)
+restores a version 2 file of its own conversation and reads nothing;
+version 1, another version, a transcript that does not parse fall back to
+the rebuild with the file's words; a file that does not parse or names
+another conversation to the rebuild without words. The rebuild is stored.
+
+What the stored copy and the session can differ in: after a hard kill,
+the file lacks what changed during its last write's time, and the
+session can lack a call the file has (a reply the engine never
+committed); a run the engine resumes at the next start records its calls
+live as they are decided. In the file's favour: calls a compaction removed
+from the session, and verdicts. In the rebuild's: a context line for each
+stored message that is not the user's (a peer's or helper's message, a
+schedule's or watch's input, a daemon note, the compaction summary). The
+live transcript never had those, so the restored one equals what the
+reviewer saw before the stop; recording such inputs live is left to the
+owner.
+
+The instructions' check now answers from `tui_instructions.json` alone on
+such a start, so the record also notes every fresh seat of an agent
+(this build wrote its sections; `Instructions::seated_fresh`, not in the
+stale-sections test mode). The downgrade gap (a build without the record
+seats the conversation in between, writes its own instructions and cannot
+clear the note) is closed by the realm's manifest: every build since
+0.1.0 writes `workspace.toml`'s `last_used` when it serves (0.1.0 at the
+realm's open, later builds at the serve, `realm_home::record_use`). The
+record keeps the moment this daemon last wrote there (`served`, written
+with each `record_use`; the stop waits for one under way), and a start
+whose manifest names another moment, or a record with none, distrusts the
+record: each conversation is read once. Left open: another daemon
+writing the same second (the manifest has seconds), which needs a stop,
+a start of the other build and its serve within the second of this
+daemon's last attach.
+
+Measured (debug build, `.handover/lim`, a temporary probe: one idle
+agent, 25 turns of scripted text, `auto.compact=warn`, the start through
+`Running::start`; "before" is this build on a version 1 file, the path
+6a274d0 took, "after" on its own file; three rounds each):
+
+| | 15 MB | 100 MB |
+|---|---|---|
+| before (rebuild: one session read) | 0.71 to 0.72 s | 4.07 to 4.18 s |
+| after (stored transcript: no read) | 0.075 to 0.078 s | 0.074 to 0.081 s |
+
+With the default `auto.compact` the 15 MB start took 1.43 to 1.46 s
+before and 0.074 to 0.080 s after; the 100 MB probe could not be built
+there (its last run was still being committed at the stop, and the next
+start had the engine resume it and compact the session, past the rig's
+30 s bound: the engine's work, not a read of ours).
+
+No start step grows with the session's size any more for an idle agent
+whose file and record are current. Still growing, off the start: the
+attach's `rkat/transcript`, `rkat/usage` and `rkat/status` (above), a
+restored helper's instructions check until the record notes it, and the
+first start of each conversation an earlier build stored (one read).
+
+Tests: `upgrades::an_idle_stored_agent_is_read_at_start_only_without_its_stored_transcript`
+(renamed from `…_is_read_once_at_start_and_left_dormant`; no session
+read on this build's files, one on 0.1.19's, none after; the agent
+unmaterialized; the record's note is true of the stored prompt),
+`upgrades::another_daemon_s_use_of_the_realm_makes_the_record_read_again`,
+`classifier_transcript::the_reviewer_s_transcript_after_a_restart_is_the_one_before_the_stop`
+(equal after a restart, the fallbacks, a file naming another
+conversation gives no user line),
+`classifier_transcript::the_user_s_words_from_before_a_compaction_survive_a_restart`
+(the call from before the compaction survives; the rebuild loses it),
+`classifier_transcript::a_prompt_an_agent_s_schedule_marks_as_the_user_s_is_never_the_user_s`,
+`conversations::new_starts_fresh_and_resume_brings_the_old_conversation_back`
+(`/resume` reads no session), `approval::transcript::tests::a_stored_transcript_restores_as_it_was_shown`,
+`daemon::instructions::tests::a_record_another_daemon_may_have_made_untrue_is_not_trusted`,
+`state_fixtures::the_daemon_files_since_0_0_1_open` (a version 1 file
+through the new reader).

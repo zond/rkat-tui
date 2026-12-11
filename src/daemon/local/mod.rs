@@ -120,7 +120,7 @@ pub struct Local {
     modes_done: tokio::sync::watch::Sender<u64>,
     /// A record of the realm's last use is being written
     /// ([`Local::record_use`]).
-    recording_use: Arc<std::sync::atomic::AtomicBool>,
+    recording_use: Arc<tokio::sync::watch::Sender<bool>>,
     /// Tests: what they observe and hold ([`probe::Probe`]).
     #[cfg(any(test, feature = "test-support"))]
     probe: probe::Probe,
@@ -219,7 +219,7 @@ impl Local {
             btws: parking_lot::Mutex::default(),
             modes_routed: AtomicU64::new(0),
             modes_done: tokio::sync::watch::Sender::new(0),
-            recording_use: Arc::default(),
+            recording_use: Arc::new(tokio::sync::watch::channel(false).0),
             #[cfg(any(test, feature = "test-support"))]
             probe: probe::Probe::default(),
         }
@@ -231,19 +231,35 @@ impl Local {
     /// realms' lock and a write); an error is logged, nothing else (the
     /// last use is for people). While one is being written another is
     /// nothing: the one under way writes the same moment. Its task, when
-    /// one started.
+    /// one started. The moment written is noted in the instructions'
+    /// record as this daemon's ([`super::instructions::Instructions::served`]):
+    /// a later start whose manifest names another moment knows another
+    /// daemon served the realm since.
     pub fn record_use(&self) -> Option<tokio::task::JoinHandle<()>> {
-        if self.recording_use.swap(true, Ordering::SeqCst) {
+        if self.recording_use.send_replace(true) {
             return None;
         }
         let recording = Arc::clone(&self.recording_use);
+        let revisions = Arc::clone(&self.core.revisions);
         let (realms, workspace) = (self.parts.realms.clone(), self.parts.workspace.clone());
         Some(tokio::task::spawn_blocking(move || {
-            if let Err(err) = crate::bootstrap::realm_home::record_use(&realms, &workspace) {
-                tracing::warn!(error = %err, "the realm manifest's last use was not recorded");
+            match crate::bootstrap::realm_home::record_use(&realms, &workspace) {
+                Ok(Some(moment)) => revisions.served(moment),
+                Ok(None) => {}
+                Err(err) => {
+                    tracing::warn!(error = %err, "the realm manifest's last use was not recorded");
+                }
             }
-            recording.store(false, Ordering::SeqCst);
+            recording.send_replace(false);
         }))
+    }
+
+    /// Wait for a record of the realm's last use under way
+    /// ([`Self::record_use`]; the daemon's stop): the next start reads
+    /// the moment it wrote and the instructions' record together.
+    pub async fn use_recorded(&self) {
+        let mut recording = self.recording_use.subscribe();
+        let _ = recording.wait_for(|recording| !*recording).await;
     }
 
     /// The proxy read `caller`'s local call `method` and is about to run
@@ -559,13 +575,11 @@ impl Local {
                     {
                         let n = self.inputs.fetch_add(1, Ordering::Relaxed);
                         let key = InputKey::new(format!("rkat-attach:{}:{n}", std::process::id()));
+                        // Stored for a restart with the rest of the
+                        // transcript (`Conversations` as its store): the
+                        // conversation alone does not say which of its
+                        // messages were the user's.
                         self.core.engine.record_user_input(&session, key, &text);
-                        // Stored for a restart: the conversation alone
-                        // does not say which of its messages were the
-                        // user's.
-                        self.core
-                            .conversations
-                            .store_user_words(&session, self.core.engine.user_words(&session));
                         // Over their budget: the user's older messages to
                         // keep are chosen off this path.
                         select_standing(&self.core, &session);
@@ -767,7 +781,7 @@ fn answer(result: impl serde::Serialize) -> Result<Value, Refusal> {
 
 /// When the user's words of `session` overran their budget, choose on a
 /// task of its own which of the older ones stay
-/// ([`crate::approval::standing`]), store the result, and go on while
+/// ([`crate::approval::standing`]; the engine stores the result), and go on while
 /// more were pushed out meanwhile. A review never waits for it.
 fn select_standing(core: &Arc<super::core::Core>, session: &meerkat_core::SessionId) {
     let Some(selection) = core.engine.standing_selection(session) else {
@@ -779,8 +793,6 @@ fn select_standing(core: &Arc<super::core::Core>, session: &meerkat_core::Sessio
         let mut selection = Some(selection);
         while let Some(next) = selection.take() {
             core.engine.select_standing(&session, next).await;
-            core.conversations
-                .store_user_words(&session, core.engine.user_words(&session));
             selection = core.engine.standing_selection(&session);
         }
     });

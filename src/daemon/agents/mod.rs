@@ -510,6 +510,7 @@ impl Agents {
                 .seat_new(&name, &Target::Fresh)
                 .await
                 .map_err(|err| super::DaemonError::FirstAgent(err.to_string()))?;
+            self.seated_fresh(&name, &session);
             self.admit(&name, true, false);
             tracing::info!(agent = %name, %session, "seated the workspace's first agent");
             return Ok((name, session, true));
@@ -742,14 +743,10 @@ impl Agents {
     /// clients are told when they were (once: the next seat finds them
     /// current). `stored`: the conversation's messages, when the seat read
     /// them already (its classifier's seed).
-    async fn bring_up_instructions(
-        &self,
-        name: &str,
-        session: &SessionId,
-        stored: Option<&[meerkat_core::Message]>,
-    ) {
-        use super::instructions::{Outcome, Whose};
-        let whose = Whose {
+    /// Whose the instructions of agent `name` are, with this build's
+    /// sections.
+    fn whose(&self, name: &str) -> super::instructions::Whose {
+        super::instructions::Whose {
             name: name.to_string(),
             agent: Some(name.to_string()),
             sections: super::instructions::agent_sections(
@@ -757,7 +754,25 @@ impl Agents {
                 self.core.prepare.memory(),
                 self.core.engine.background_jobs(),
             ),
-        };
+        }
+    }
+
+    /// Agent `name` was seated on a fresh conversation, `session`: this
+    /// build wrote its instructions, so the realm's record says so and a
+    /// later seat reads nothing for them
+    /// ([`super::instructions::Instructions::seated_fresh`]).
+    fn seated_fresh(&self, name: &str, session: &SessionId) {
+        self.core.revisions.seated_fresh(session, &self.whose(name));
+    }
+
+    async fn bring_up_instructions(
+        &self,
+        name: &str,
+        session: &SessionId,
+        stored: Option<&[meerkat_core::Message]>,
+    ) {
+        use super::instructions::Outcome;
+        let whose = self.whose(name);
         let revisions = Arc::clone(&self.core.revisions);
         if !revisions.needs(session, &whose, stored).await {
             return;
@@ -1023,6 +1038,7 @@ impl Agents {
                 .seed(&self.core.engine, &session)
                 .await
         } else {
+            self.seated_fresh(&name, &session);
             None
         };
         self.admit(&name, false, false);
@@ -1065,6 +1081,11 @@ impl Agents {
                     session_id: session.clone(),
                 },
             );
+            // Its record written after the clients were told: a fresh
+            // seat's switch waits on nothing of it.
+            if !resumed {
+                self.seated_fresh(name, session);
+            }
         }
         self.wire_up(&[name.to_string()]).await;
         switched

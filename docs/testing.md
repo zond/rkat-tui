@@ -270,6 +270,25 @@ the last message or a shared queue).
 These tests were flaky on CI and have been hardened. If one fails again, the
 output now says why; report it rather than retrying silently:
 
+- `shell_jobs::a_cancel_ends_the_job_and_its_processes` (hosted CI on
+  6a274d0: timed out after 30 s at the wait for the job's outcome, after
+  the "CANCEL" turn ended). The test's: the cancelled job's end starts a
+  run of its own once the cancel's run ends, and the test assumed this
+  client closes the cancel's turn first, then waited for the outcome with
+  `wait_for`, which reads only messages still to come. A probe (48 runs
+  under `--stress-count`, 16 at a time) saw the other order once: the
+  job's run started before the client closed the turn, joined it
+  (`RunStart::Later`: its `RemoteTurn` with the job's outcome inside the
+  turn, before its `TurnFinished`, which then read "heard"), so
+  `turn_finished` had taken the outcome into `seen`. No product fault: the
+  agent was not idle in between. The test now looks for the outcome with
+  `saw` (seen or arriving), takes either end of the turn ("asked", or
+  "heard" when the job's run joined it) and reads the cancel's answer from
+  the request after the cancel, whichever came last. The other tests of
+  the file wait for an outcome only of a job the test lets end after the
+  turn (`go` written once `turn_finished` returned), so no outcome can
+  come inside it. No timeout was raised.
+
 - `deferral::a_search_reveals_its_matches_and_the_schedule_fires`: failed
   on hosted CI (commit 1d83bef, the user's turn ended "checked", not
   "scheduled"), and under the hosted-speed run below with

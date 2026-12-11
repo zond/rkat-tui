@@ -295,10 +295,21 @@ async fn a_cancel_ends_the_job_and_its_processes() {
     let kid = pid_in(&root.join("kid")).await;
     assert!(alive(&pid) && alive(&kid));
     rig.send(Effect::StartTurn("CANCEL".into()));
-    assert_eq!(rig.turn_finished().await.unwrap().text, "asked");
-    let answer = common::tool_text(&llm.recorded().last().unwrap().messages, "cx");
+    // The job's end starts a run of its own once the cancel's run ends.
+    // On a slow host that run starts before this client has closed the
+    // cancel's turn: it joins the turn (the outcome is shown inside it,
+    // before the turn's end, and the turn ends on "heard"), so the outcome
+    // is looked for among the messages seen already too.
+    let text = rig.turn_finished().await.unwrap().text;
+    assert!(text == "asked" || text == "heard", "{text}");
+    let asked = llm
+        .recorded()
+        .into_iter()
+        .find(|request| common::after(&request.messages, "cx"))
+        .expect("the model was asked after the cancel");
+    let answer = common::tool_text(&asked.messages, "cx");
     assert!(answer.contains("cancel"), "{answer}");
-    let told = rig.wait_for(|msg| outcome_of(msg).is_some()).await;
+    let told = rig.saw(|msg| outcome_of(msg).is_some()).await;
     assert_eq!(outcome_of(&told).unwrap().status, "cancelled");
     // Cancelled is recorded once the processes are contained.
     assert!(!alive(&pid), "the job's shell {pid} outlived its cancel");

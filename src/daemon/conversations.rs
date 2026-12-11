@@ -34,7 +34,8 @@ use serde::{Deserialize, Serialize};
 
 use super::seat_gate::SeatGate;
 use super::{AGENT_PROFILE, MOB_ID};
-use crate::approval::transcript::StoredWords;
+use crate::approval::engine::TranscriptSnapshot;
+use crate::approval::transcript::{StoredTranscript, StoredWords};
 use crate::mobs::{HelperKey, HelperRegistry};
 
 /// The conversation log's file name in the realm.
@@ -51,29 +52,69 @@ pub const TITLE_PAGE: usize = 16;
 /// reads at most looking for a conversation's first user message.
 pub const TITLE_PAGES: usize = 8;
 
-/// The directory in the realm of the user's words each conversation's
-/// classifier transcript keeps, one `<session>.json` each
-/// ([`Conversations::store_user_words`]).
+/// The directory in the realm of each conversation's classifier
+/// transcript, one `<session>.json` each: the user's words it keeps and,
+/// from version [`TRANSCRIPT_VERSION`], the whole transcript
+/// ([`Conversations`] as the engine's
+/// [`crate::approval::engine::TranscriptStore`]).
 pub const WORDS_DIR: &str = "tui_user_words";
 
-/// A conversation's stored words of the user's, oldest first.
-#[derive(Debug, Serialize, Deserialize)]
+/// The version of a words file that holds the whole transcript; version 1
+/// (up to 0.1.19) holds the user's words alone.
+pub const TRANSCRIPT_VERSION: u32 = 2;
+
+/// A conversation's stored words of the user's, oldest first, and (from
+/// [`TRANSCRIPT_VERSION`]) its transcript, as read. A build up to 0.1.19
+/// reads the words of a version 2 file and ignores the rest.
+#[derive(Debug, Deserialize)]
 struct WordsFile {
     version: u32,
+    /// The conversation the transcript is of (version 2).
+    #[serde(default)]
+    session: Option<String>,
     words: Vec<String>,
     /// The user's older messages kept from those the budget pushed out
     /// (`approval::standing`); absent means none.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     kept: Vec<String>,
+    /// The transcript ([`StoredTranscript`], version 2): parsed apart, so a
+    /// transcript that does not parse leaves the words.
+    #[serde(default)]
+    transcript: Option<serde_json::Value>,
 }
 
-/// The user's words a `<session>.json` of [`WORDS_DIR`] holds, blank ones
-/// left out.
+/// [`WordsFile`] as this build writes it.
+#[derive(Debug, Serialize)]
+struct WordsFileOut<'a> {
+    version: u32,
+    session: String,
+    words: &'a [String],
+    #[serde(skip_serializing_if = "<[String]>::is_empty")]
+    kept: &'a [String],
+    transcript: &'a StoredTranscript,
+}
+
+/// What a conversation's words file gives a seat.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StoredReview {
+    /// The whole transcript, as it was stored (version 2, of this
+    /// conversation).
+    Transcript(TranscriptSnapshot),
+    /// The user's words alone (version 1, a file of another version, one
+    /// whose transcript does not parse; none when there is no usable
+    /// file): the transcript is rebuilt from the stored session.
+    Words(StoredWords),
+}
+
+/// What the words file `bytes` of `session` gives (blank words left out).
 ///
 /// # Errors
 ///
 /// The bytes are no [`WordsFile`].
-pub(crate) fn parse_user_words(bytes: &[u8]) -> Result<StoredWords, serde_json::Error> {
+pub(crate) fn parse_words_file(
+    bytes: &[u8],
+    session: &SessionId,
+) -> Result<StoredReview, serde_json::Error> {
     let present = |words: Vec<String>| -> Vec<String> {
         words
             .into_iter()
@@ -81,10 +122,34 @@ pub(crate) fn parse_user_words(bytes: &[u8]) -> Result<StoredWords, serde_json::
             .collect()
     };
     let file = serde_json::from_slice::<WordsFile>(bytes)?;
-    Ok(StoredWords {
+    let words = StoredWords {
         kept: present(file.kept),
         words: present(file.words),
-    })
+    };
+    if file.version != TRANSCRIPT_VERSION {
+        if file.version != 1 {
+            tracing::warn!(%session, version = file.version, "a stored transcript of another version: the conversation is read to rebuild it");
+        }
+        return Ok(StoredReview::Words(words));
+    }
+    if file.session.as_deref() != Some(session.to_string().as_str()) {
+        tracing::warn!(%session, stored = ?file.session, "a stored transcript names another conversation: it is not used");
+        return Ok(StoredReview::Words(StoredWords::default()));
+    }
+    match file
+        .transcript
+        .map(serde_json::from_value::<StoredTranscript>)
+    {
+        Some(Ok(transcript)) => Ok(StoredReview::Transcript(TranscriptSnapshot {
+            words,
+            transcript,
+        })),
+        Some(Err(err)) => {
+            tracing::warn!(%session, error = %err, "a stored transcript does not parse: the conversation is read to rebuild it");
+            Ok(StoredReview::Words(words))
+        }
+        None => Ok(StoredReview::Words(words)),
+    }
 }
 
 /// How many conversations [`Conversations::list`] reads at once.
@@ -333,21 +398,75 @@ struct LogWriter {
     written: parking_lot::Mutex<u64>,
 }
 
-/// One conversation's words file ([`Conversations::store_user_words`]),
-/// written as the log is, off the proxy's line loop and in order; the
-/// newest serialized words are kept for the daemon's stop to write when
-/// the write on its way has not run.
+/// One conversation's words file ([`WORDS_DIR`]): the newest transcript
+/// the engine told of and not written yet, written off the caller's path
+/// (the decision path, the proxy's line loop) by one blocking task at a
+/// time, which writes the newest each time it looks: changes that come
+/// faster than the writes are one write. The daemon's stop, and a seat
+/// before it reads the file, write what is left ([`Self::flush`]).
 #[derive(Debug)]
-struct WordsWriter {
-    writer: LogWriter,
-    latest: parking_lot::Mutex<Option<(u64, Vec<u8>)>>,
+struct TranscriptWriter {
+    file: PathBuf,
+    session: SessionId,
+    latest: parking_lot::Mutex<Option<TranscriptSnapshot>>,
+    /// A blocking task writes now.
+    writing: std::sync::atomic::AtomicBool,
+    /// One write at a time, the newest taken under it.
+    write: parking_lot::Mutex<()>,
 }
 
-impl WordsWriter {
-    /// Write the newest words unless they are written already.
+impl TranscriptWriter {
+    /// Write the newest transcript unless it is written already.
     fn flush(&self) {
-        if let Some((order, bytes)) = self.latest.lock().take() {
-            self.writer.write(order, &bytes);
+        let _one = self.write.lock();
+        let Some(snapshot) = self.latest.lock().take() else {
+            return;
+        };
+        let file = WordsFileOut {
+            version: TRANSCRIPT_VERSION,
+            session: self.session.to_string(),
+            words: &snapshot.words.words,
+            kept: &snapshot.words.kept,
+            transcript: &snapshot.transcript,
+        };
+        let written = serde_json::to_vec(&file)
+            .map_err(|err| err.to_string())
+            .and_then(|bytes| {
+                crate::paths::write_atomic(
+                    &self.file,
+                    &bytes,
+                    crate::paths::FileMode::Private,
+                    None,
+                )
+                .map_err(|err| err.to_string())
+            });
+        if let Err(err) = written {
+            tracing::warn!(session = %self.session, file = %self.file.display(), error = %err, "cannot store the classifier's transcript; a restart before the next write rebuilds it from the conversation");
+        }
+    }
+
+    /// Have the newest transcript written by a blocking task, unless one
+    /// is under way (it writes it).
+    fn schedule(self: &Arc<Self>) {
+        use std::sync::atomic::Ordering;
+        if self.writing.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let writer = Arc::clone(self);
+        let run = move || {
+            loop {
+                writer.flush();
+                writer.writing.store(false, Ordering::SeqCst);
+                // A change told after the last look and before `writing`
+                // was cleared saw a task under way: written here.
+                if writer.latest.lock().is_none() || writer.writing.swap(true, Ordering::SeqCst) {
+                    break;
+                }
+            }
+        };
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => drop(runtime.spawn_blocking(run)),
+            Err(_) => run(),
         }
     }
 }
@@ -392,7 +511,7 @@ pub struct Conversations {
     /// [`WORDS_DIR`] in the realm.
     words_dir: PathBuf,
     /// The words files' writers, by conversation.
-    words_writers: parking_lot::Mutex<std::collections::HashMap<SessionId, Arc<WordsWriter>>>,
+    words_writers: parking_lot::Mutex<std::collections::HashMap<SessionId, Arc<TranscriptWriter>>>,
     /// One switch at a time per agent.
     switching: parking_lot::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// How many times each agent was seated (a switch, a reseat, a seat
@@ -422,9 +541,9 @@ pub struct Conversations {
     /// ([`Self::hold_next_reseat`]).
     #[cfg(any(test, feature = "test-support"))]
     reseat_hold: parking_lot::Mutex<Option<Arc<ReseatHold>>>,
-    /// Tests: how many conversations [`Self::seed`] read.
+    /// Tests: how many whole stored sessions [`Self::seed`] read.
     #[cfg(any(test, feature = "test-support"))]
-    seeds: std::sync::atomic::AtomicUsize,
+    session_reads: std::sync::atomic::AtomicUsize,
 }
 
 /// Tests: a reseat held after its decision that the agent is idle and
@@ -510,7 +629,7 @@ impl Conversations {
             #[cfg(any(test, feature = "test-support"))]
             reseat_hold: parking_lot::Mutex::new(None),
             #[cfg(any(test, feature = "test-support"))]
-            seeds: std::sync::atomic::AtomicUsize::new(0),
+            session_reads: std::sync::atomic::AtomicUsize::new(0),
         })
     }
 
@@ -662,7 +781,8 @@ impl Conversations {
         if let Some((order, bytes)) = self.changed(|_| {}) {
             self.writer.write(order, &bytes);
         }
-        let words: Vec<Arc<WordsWriter>> = self.words_writers.lock().values().cloned().collect();
+        let words: Vec<Arc<TranscriptWriter>> =
+            self.words_writers.lock().values().cloned().collect();
         for writer in words {
             writer.flush();
         }
@@ -802,29 +922,45 @@ impl Conversations {
             .map(|page| page.messages)
     }
 
-    /// Seed the approval `engine`'s classifier transcript of `session` from
-    /// its committed history (the human's words and tool calls): the
-    /// classifier of a restored or resumed conversation then sees what the
-    /// user asked before. A session that cannot be read is left unseeded.
+    /// Give the approval `engine` the classifier transcript of `session`,
+    /// a conversation seated again (a restore at start, `/resume`, an
+    /// attach to a conversation whose agent quit): the classifier then
+    /// sees what the user asked before and what the agent did.
     ///
-    /// The stored conversation alone does not say which messages were the
-    /// user's (a `mob/member_send` carries no typed authorship) and a
-    /// compaction replaces the older ones with a summary, which is not the
-    /// user's words; the words the daemon stored as the user typed them
-    /// ([`Self::store_user_words`]) give them back, in their places
+    /// The transcript the daemon stored for it ([`WORDS_DIR`], version
+    /// [`TRANSCRIPT_VERSION`]) is taken as it was stored, and the session
+    /// is not read. Without one (a conversation 0.1.19 or earlier wrote,
+    /// a file of another version, or one that does not parse) the
+    /// transcript is rebuilt from the session's committed history, its
+    /// whole read (the human's words and tool calls): the stored
+    /// conversation alone does not say which messages were the user's (a
+    /// `mob/member_send` carries no typed authorship) and a compaction
+    /// replaces the older ones with a summary, which is not the user's
+    /// words; the words the daemon stored as the user typed them give them
+    /// back, in their places
     /// ([`crate::approval::transcript::ApprovalTranscript::seed_with_words`]).
+    /// The rebuilt transcript is stored then. A session that cannot be
+    /// read is left unseeded.
     ///
-    /// Returns the stored conversation it read (the whole session), which
-    /// the seat's check of its instructions reads too
+    /// Returns the stored conversation when it read it (the whole
+    /// session), which the seat's check of its instructions reads too
     /// ([`super::instructions::Instructions::needs`]) rather than reading
-    /// it again.
+    /// it again; `None` when the stored transcript answered.
     pub async fn seed(
         &self,
         engine: &crate::approval::ApprovalEngine,
         session: &SessionId,
     ) -> Option<meerkat_core::Session> {
+        let words = match self.stored_review(session) {
+            StoredReview::Transcript(snapshot) => {
+                engine.restore_transcript(session, &snapshot);
+                return None;
+            }
+            StoredReview::Words(words) => words,
+        };
         #[cfg(any(test, feature = "test-support"))]
-        self.seeds.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.session_reads
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         match self
             .state
             .session_service()
@@ -832,7 +968,6 @@ impl Conversations {
             .await
         {
             Ok(Some(stored)) => {
-                let words = self.stored_user_words(session);
                 engine.seed_transcript(&words.kept, &words.words, &stored);
                 Some(stored)
             }
@@ -844,68 +979,24 @@ impl Conversations {
         }
     }
 
-    /// Tests: how many conversations [`Self::seed`] read so far.
+    /// Tests: how many whole stored sessions [`Self::seed`] read so far
+    /// (none for a conversation whose stored transcript answered).
     #[cfg(any(test, feature = "test-support"))]
     #[must_use]
-    pub fn seeds(&self) -> usize {
-        self.seeds.load(std::sync::atomic::Ordering::SeqCst)
+    pub fn session_reads(&self) -> usize {
+        self.session_reads.load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    /// Where the user's words for the classifier of `session` are stored.
+    /// Where the classifier's transcript of `session` is stored.
     fn words_path(&self, session: &SessionId) -> PathBuf {
         self.words_dir.join(format!("{session}.json"))
     }
 
-    /// Store `words`, the user's words the classifier's transcript of
-    /// `session` keeps now ([`crate::approval::ApprovalEngine::user_words`]).
-    /// A failed write is logged: the live transcript keeps them, only a
-    /// restart before the next write would not. Called on the proxy's line
-    /// loop for every prompt and steer: the file is written by a blocking
-    /// task, in the order the words were taken (an older write never lands
-    /// over a newer one), and the daemon's stop writes the newest
-    /// ([`Self::flush`]).
-    pub fn store_user_words(&self, session: &SessionId, words: StoredWords) {
-        let file = WordsFile {
-            version: 1,
-            words: words.words,
-            kept: words.kept,
-        };
-        let bytes = match serde_json::to_vec(&file) {
-            Ok(bytes) => bytes,
-            Err(err) => {
-                tracing::warn!(%session, error = %err, "cannot store the user's words for the classifier");
-                return;
-            }
-        };
-        let writer = Arc::clone(
-            self.words_writers
-                .lock()
-                .entry(session.clone())
-                .or_insert_with(|| {
-                    Arc::new(WordsWriter {
-                        writer: LogWriter::new(self.words_path(session)),
-                        latest: parking_lot::Mutex::new(None),
-                    })
-                }),
-        );
-        let order = {
-            let mut latest = writer.latest.lock();
-            let order = writer.writer.order();
-            *latest = Some((order, bytes.clone()));
-            order
-        };
-        match tokio::runtime::Handle::try_current() {
-            Ok(runtime) => {
-                drop(runtime.spawn_blocking(move || writer.writer.write(order, &bytes)));
-            }
-            Err(_) => writer.writer.write(order, &bytes),
-        }
-    }
-
-    /// The user's words stored for `session` ([`Self::store_user_words`]);
-    /// none when there is no file, or one that cannot be read (logged). A
-    /// write still on its way is made first: the read is of the newest.
-    fn stored_user_words(&self, session: &SessionId) -> StoredWords {
+    /// What the words file of `session` gives a seat
+    /// ([`parse_words_file`]); no words when there is no file, or one that
+    /// cannot be read or parsed (logged). A write still on its way is made
+    /// first: the read is of the newest.
+    fn stored_review(&self, session: &SessionId) -> StoredReview {
         let pending = self.words_writers.lock().get(session).cloned();
         if let Some(writer) = pending {
             writer.flush();
@@ -914,18 +1005,18 @@ impl Conversations {
         let bytes = match std::fs::read(&path) {
             Ok(bytes) => bytes,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                return StoredWords::default();
+                return StoredReview::Words(StoredWords::default());
             }
             Err(err) => {
-                tracing::warn!(%session, file = %path.display(), error = %err, "cannot read the user's stored words; the classifier sees only those the conversation shows");
-                return StoredWords::default();
+                tracing::warn!(%session, file = %path.display(), error = %err, "cannot read the classifier's stored transcript; it is rebuilt from the conversation, which shows none of the user's words as theirs");
+                return StoredReview::Words(StoredWords::default());
             }
         };
-        match parse_user_words(&bytes) {
-            Ok(words) => words,
+        match parse_words_file(&bytes, session) {
+            Ok(review) => review,
             Err(err) => {
-                tracing::warn!(%session, file = %path.display(), error = %err, "the user's stored words do not parse; the classifier sees only those the conversation shows");
-                StoredWords::default()
+                tracing::warn!(%session, file = %path.display(), error = %err, "the classifier's stored transcript does not parse; it is rebuilt from the conversation, which shows none of the user's words as theirs");
+                StoredReview::Words(StoredWords::default())
             }
         }
     }
@@ -1339,6 +1430,49 @@ impl Conversations {
             .await
             .map(drop)
             .map_err(|err| SwitchError::mob("seating the agent", err))
+    }
+}
+
+/// The daemon stores each conversation's classifier transcript: a
+/// conversation of the log's (an agent's; a helper's session has no
+/// transcript of its own, its calls are its agent's) gets its words file
+/// written with the newest transcript, off the caller's path
+/// ([`TranscriptWriter`]).
+impl crate::approval::engine::TranscriptStore for Conversations {
+    fn changed(&self, session: &SessionId, snapshot: TranscriptSnapshot) {
+        if !self.log.lock().has(session) {
+            return;
+        }
+        let writer = Arc::clone(
+            self.words_writers
+                .lock()
+                .entry(session.clone())
+                .or_insert_with(|| {
+                    Arc::new(TranscriptWriter {
+                        file: self.words_path(session),
+                        session: session.clone(),
+                        latest: parking_lot::Mutex::new(None),
+                        writing: std::sync::atomic::AtomicBool::new(false),
+                        write: parking_lot::Mutex::new(()),
+                    })
+                }),
+        );
+        *writer.latest.lock() = Some(snapshot);
+        writer.schedule();
+    }
+}
+
+/// [`Conversations`] as the approval engine's transcript store, held
+/// weakly: the conversations hold the mob state, which holds the engine
+/// (every member's dispatch admission), so a strong hold from the engine
+/// would keep them all past the daemon's stop.
+pub struct WeakTranscriptStore(pub std::sync::Weak<Conversations>);
+
+impl crate::approval::engine::TranscriptStore for WeakTranscriptStore {
+    fn changed(&self, session: &SessionId, snapshot: TranscriptSnapshot) {
+        if let Some(conversations) = self.0.upgrade() {
+            crate::approval::engine::TranscriptStore::changed(&*conversations, session, snapshot);
+        }
     }
 }
 

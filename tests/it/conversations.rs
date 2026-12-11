@@ -93,13 +93,10 @@ async fn new_starts_fresh_and_resume_brings_the_old_conversation_back() {
             .any(|b| matches!(b, Block::Assistant { md } if md == "one")),
         "{blocks:?}"
     );
-    // Seeded again from the stored conversation, the user's prompt as
-    // theirs (the words the daemon stored name it).
-    assert!(
-        gate_saw(&first).is_some_and(|t| t.contains("[user] first\n")),
-        "{:?}",
-        gate_saw(&first)
-    );
+    // The transcript the daemon stored for it, the user's prompt as
+    // theirs; the stored conversation was not read for it.
+    assert_eq!(gate_saw(&first).as_deref(), Some("[user] first\n"));
+    assert_eq!(daemon.local().core().conversations.session_reads(), 0);
     client
         .saw(|m| matches!(m, Msg::Notice { text, .. } if text.starts_with("resumed conversation")))
         .await;

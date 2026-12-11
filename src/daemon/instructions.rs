@@ -25,9 +25,13 @@
 //! whole session, seconds on a long one. So each conversation whose row
 //! was seen holding this build's sections, or was brought up to them, is
 //! noted in the realm ([`RECORD_FILE`]) under a digest of those sections
-//! ([`Instructions::needs`]); a later seat with the same sections reads
-//! nothing. A conversation with no note, or a note of other sections (an
-//! upgrade that changed them), is read as before.
+//! ([`Instructions::needs`]), and so is each conversation this daemon
+//! seats fresh ([`Instructions::seated_fresh`]); a later seat with the same
+//! sections reads nothing. A conversation with no note, or a note of other
+//! sections (an upgrade that changed them), is read as before, and so is
+//! every conversation when another daemon served the realm since the
+//! record was written (an older build, which could change a conversation's
+//! instructions and not the record; [`Instructions::served`]).
 //!
 //! The update needs the session idle; one refused as busy is made again
 //! when its run ends ([`Instructions::run_ended`]). A member the engine
@@ -57,12 +61,18 @@ pub const RECORD_FILE: &str = "tui_instructions.json";
 const RECORD_VERSION: u32 = 1;
 
 /// The record's contents: each conversation and the digest of the
-/// sections its prompt row was last seen holding ([`digest`]).
+/// sections its prompt row was last seen holding ([`digest`]), and the
+/// realm's last use as this daemon last recorded it in the realm's
+/// manifest ([`crate::bootstrap::realm_home::record_use`]).
 #[derive(Debug, Serialize, Deserialize)]
 struct RecordFile {
     version: u32,
     #[serde(default)]
     current: BTreeMap<String, String>,
+    /// Absent: the record names no use (it was written by a build before
+    /// it, and is not trusted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    served: Option<String>,
 }
 
 /// The digest of `sections` the record keeps.
@@ -77,26 +87,43 @@ fn digest(sections: &[String]) -> String {
 
 /// The conversations whose instructions are known current, in memory and
 /// (when persistent) in [`RECORD_FILE`].
+///
+/// A daemon of a build without the record (0.1.19 and earlier) that serves
+/// the realm in between may write its own instructions into a
+/// conversation the record holds as current, and cannot clear the note.
+/// Every build records the realm's last use in the realm's manifest when
+/// it serves (`workspace.toml`'s `last_used`, to the second), and this
+/// daemon notes each moment it records there ([`Instructions::served`]): a
+/// record whose moment is not the manifest's at the next start is not
+/// trusted, and every conversation is read once more.
 #[derive(Debug)]
 struct Record {
     /// The file (`None`: memory only).
     path: Option<PathBuf>,
     current: parking_lot::Mutex<BTreeMap<String, String>>,
+    /// The realm's last use this daemon recorded last (`None`: none yet).
+    served: parking_lot::Mutex<Option<String>>,
 }
 
 impl Record {
-    /// The record under `realm_root`: a missing file is empty; one that
-    /// cannot be read, parsed, or is of another version is logged and taken
-    /// as empty (every conversation is read once more).
-    fn open(realm_root: &Path) -> Self {
+    /// The record under `realm_root`, whose manifest records `last_use`
+    /// ([`crate::bootstrap::realm_home::last_use_of`]): a missing file is
+    /// empty; one that cannot be read, parsed, is of another version or
+    /// names another last use (another daemon served the realm since) is
+    /// logged and taken as empty (every conversation is read once more).
+    fn open(realm_root: &Path, last_use: Option<&str>) -> Self {
         let path = realm_root.join(RECORD_FILE);
         let current = match std::fs::read(&path) {
             Ok(bytes) => match serde_json::from_slice::<RecordFile>(&bytes) {
-                Ok(file) if file.version == RECORD_VERSION => file.current,
-                Ok(file) => {
+                Ok(file) if file.version != RECORD_VERSION => {
                     tracing::warn!(path = %path.display(), version = file.version, "instructions record of an unknown version: each conversation's instructions are read");
                     BTreeMap::new()
                 }
+                Ok(file) if last_use.is_none() || file.served.as_deref() != last_use => {
+                    tracing::info!(path = %path.display(), recorded = ?file.served, manifest = ?last_use, "the realm was served by another daemon since the instructions record was written: each conversation's instructions are read once");
+                    BTreeMap::new()
+                }
+                Ok(file) => file.current,
                 Err(err) => {
                     tracing::warn!(path = %path.display(), error = %err, "instructions record unreadable: each conversation's instructions are read");
                     BTreeMap::new()
@@ -111,6 +138,37 @@ impl Record {
         Self {
             path: Some(path),
             current: parking_lot::Mutex::new(current),
+            served: parking_lot::Mutex::new(None),
+        }
+    }
+
+    /// This daemon recorded `moment` as the realm's last use: noted and
+    /// written (a failed write is logged; the next start reads every
+    /// conversation once more).
+    fn served(&self, moment: String) {
+        let current = self.current.lock();
+        *self.served.lock() = Some(moment);
+        self.write(&current);
+    }
+
+    /// Write the record with `current` (held under its lock by the caller).
+    fn write(&self, current: &BTreeMap<String, String>) {
+        let Some(path) = &self.path else {
+            return;
+        };
+        let file = RecordFile {
+            version: RECORD_VERSION,
+            current: current.clone(),
+            served: self.served.lock().clone(),
+        };
+        let written = serde_json::to_vec_pretty(&file)
+            .map_err(|err| err.to_string())
+            .and_then(|bytes| {
+                write_atomic(path, &bytes, FileMode::Private, path.parent())
+                    .map_err(|err| err.to_string())
+            });
+        if let Err(err) = written {
+            tracing::warn!(path = %path.display(), error = %err, "cannot write the instructions record; the next start reads the conversation's instructions again");
         }
     }
 
@@ -131,22 +189,7 @@ impl Record {
             return;
         }
         current.insert(key, digest);
-        let Some(path) = &self.path else {
-            return;
-        };
-        let file = RecordFile {
-            version: RECORD_VERSION,
-            current: current.clone(),
-        };
-        let written = serde_json::to_vec_pretty(&file)
-            .map_err(|err| err.to_string())
-            .and_then(|bytes| {
-                write_atomic(path, &bytes, FileMode::Private, path.parent())
-                    .map_err(|err| err.to_string())
-            });
-        if let Err(err) = written {
-            tracing::warn!(path = %path.display(), error = %err, "cannot write the instructions record; the next start reads the conversation's instructions again");
-        }
+        self.write(&current);
     }
 }
 
@@ -417,7 +460,10 @@ impl Instructions {
             waiting: parking_lot::Mutex::new(HashMap::new()),
             on_updated: parking_lot::Mutex::new(None),
             no_hook: std::sync::atomic::AtomicBool::new(false),
-            record: Record::open(realm_root),
+            record: Record::open(
+                realm_root,
+                crate::bootstrap::realm_home::last_use_of(realm_root).as_deref(),
+            ),
             #[cfg(any(test, feature = "test-support"))]
             stale: false,
             #[cfg(any(test, feature = "test-support"))]
@@ -468,6 +514,25 @@ impl Instructions {
         self.on_updated.lock().is_some()
     }
 
+    /// This daemon recorded `moment` as the realm's last use in its
+    /// manifest ([`crate::bootstrap::realm_home::record_use`]): the record
+    /// names it, so the next start trusts the record only when no other
+    /// daemon recorded a use since ([`Record`]).
+    pub fn served(&self, moment: String) {
+        self.record.served(moment);
+    }
+
+    /// `session` was seated fresh for `whose`: this build wrote its
+    /// sections into the new conversation's prompt, so it is recorded as
+    /// current and a later seat reads nothing for them.
+    pub fn seated_fresh(&self, session: &SessionId, whose: &Whose) {
+        #[cfg(any(test, feature = "test-support"))]
+        if self.stale {
+            return;
+        }
+        self.record.note(session, digest(&whose.sections));
+    }
+
     /// Whether `messages` need a bring-up for `sections`.
     #[must_use]
     pub fn needed(messages: &[Message], sections: &[String]) -> bool {
@@ -477,12 +542,12 @@ impl Instructions {
 
     /// Whether `session`'s stored conversation needs a bring-up for
     /// `whose` (unreadable: no). With `stored` (the caller read the
-    /// conversation already) the messages answer, whatever the record says:
-    /// the check is free there, and a build without the record that seated
-    /// the conversation in between (a downgrade and back) left a note it
-    /// could not clear. Else a conversation recorded as holding these
-    /// sections is not read, and any other is read. One found current is
-    /// recorded.
+    /// conversation already, a seat whose classifier transcript was
+    /// rebuilt from it) the messages answer, whatever the record says: the
+    /// check is free there. Else a conversation recorded as holding these
+    /// sections is not read, and any other is read; a record another
+    /// daemon may have made untrue is not trusted at all ([`Record`]). One
+    /// found current is recorded.
     pub async fn needs(
         &self,
         session: &SessionId,
@@ -735,23 +800,56 @@ mod tests {
         let realm = tempfile::tempdir().unwrap();
         let sections = helper_sections(true);
         let session = SessionId::new();
-        let record = Record::open(realm.path());
+        let used = "2026-12-11T10:00:00Z";
+        let record = Record::open(realm.path(), Some(used));
         assert!(!record.holds(&session, &digest(&sections)));
+        record.served(used.to_string());
         record.note(&session, digest(&sections));
         assert!(record.holds(&session, &digest(&sections)));
         let other: Vec<String> = sections.iter().map(|s| stale(s)).collect();
         assert!(!record.holds(&session, &digest(&other)));
         assert!(!record.holds(&SessionId::new(), &digest(&sections)));
 
-        let reopened = Record::open(realm.path());
+        let reopened = Record::open(realm.path(), Some(used));
         assert!(reopened.holds(&session, &digest(&sections)));
 
         let path = realm.path().join(RECORD_FILE);
         let text = std::fs::read_to_string(&path).unwrap();
         std::fs::write(&path, text.replace("\"version\": 1", "\"version\": 2")).unwrap();
-        assert!(!Record::open(realm.path()).holds(&session, &digest(&sections)));
+        assert!(!Record::open(realm.path(), Some(used)).holds(&session, &digest(&sections)));
         std::fs::write(&path, "not json").unwrap();
-        assert!(!Record::open(realm.path()).holds(&session, &digest(&sections)));
+        assert!(!Record::open(realm.path(), Some(used)).holds(&session, &digest(&sections)));
+    }
+
+    /// A record is trusted only when the realm's manifest names the last
+    /// use this daemon recorded: another daemon that served the realm
+    /// since (an older build that could change a conversation's
+    /// instructions and not the record) wrote another moment there, and a
+    /// record that names none (an earlier build's of this file) or a realm
+    /// whose manifest cannot be read is not trusted either.
+    #[test]
+    fn a_record_another_daemon_may_have_made_untrue_is_not_trusted() {
+        let realm = tempfile::tempdir().unwrap();
+        let sections = agent_sections("main-ab12", true, BackgroundJobs::Offered);
+        let session = SessionId::new();
+        let record = Record::open(realm.path(), None);
+        record.note(&session, digest(&sections));
+        record.served("2026-12-11T10:00:00Z".to_string());
+        let held = |last_use: Option<&str>| {
+            Record::open(realm.path(), last_use).holds(&session, &digest(&sections))
+        };
+        assert!(held(Some("2026-12-11T10:00:00Z")));
+        assert!(!held(Some("2026-12-11T10:05:00Z")), "another daemon's use");
+        assert!(!held(None), "no manifest");
+        let path = realm.path().join(RECORD_FILE);
+        let mut file: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        file.as_object_mut().unwrap().remove("served");
+        std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
+        assert!(
+            !held(Some("2026-12-11T10:00:00Z")),
+            "a record naming no use"
+        );
     }
 
     fn system(content: &str) -> Message {

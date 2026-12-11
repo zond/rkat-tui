@@ -892,8 +892,11 @@ impl Daemon {
         if self.local.lifecycle().retires_all() {
             self.local.retire_all().await;
         }
-        // The conversation log as it is now; a write still on its way is
-        // older and dropped.
+        // The realm's last use and the instructions' record that names it
+        // (`instructions::Instructions::served`), written together.
+        self.local.use_recorded().await;
+        // The conversation log and the classifiers' transcripts as they
+        // are now; a write still on its way is older and dropped.
         self.local.flush_conversations();
         self.local.audit(audit::Line::event(
             "daemon_stop",
@@ -1147,7 +1150,17 @@ fn open_conversations(
     .with_shell_jobs(Arc::clone(&composed.shell_jobs));
     #[cfg(any(test, feature = "test-support"))]
     let conversations = conversations.with_spawn_faults(spawn_faults);
-    Ok(Arc::new(conversations))
+    let conversations = Arc::new(conversations);
+    // Each conversation's classifier transcript is stored for a restart.
+    if !composed
+        .engine
+        .set_transcript_store(Arc::new(conversations::WeakTranscriptStore(
+            Arc::downgrade(&conversations),
+        )))
+    {
+        tracing::warn!("the approval engine already has a transcript store");
+    }
+    Ok(conversations)
 }
 
 /// How the daemon reaches other machines: `ssh`, or a test's stand-in.

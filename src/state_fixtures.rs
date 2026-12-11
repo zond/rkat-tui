@@ -372,7 +372,13 @@ fn the_daemon_files_since_0_0_1_open() {
             .join(format!("{SESSION}.json")),
     )
     .unwrap();
-    let words = crate::daemon::conversations::parse_user_words(&words).unwrap();
+    // A version 1 file gives its words, and the transcript is rebuilt
+    // from the stored session.
+    let crate::daemon::conversations::StoredReview::Words(words) =
+        crate::daemon::conversations::parse_words_file(&words, &session).unwrap()
+    else {
+        panic!("a version 1 file holds the words alone");
+    };
     assert_eq!(words.words, ["go and save the notes"]);
     assert!(words.kept.is_empty());
 
