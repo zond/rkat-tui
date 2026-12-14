@@ -18,7 +18,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use common::{ScriptedLlmClient, Step, Workspace, leak};
-use meerkat_core::Message;
+use meerkat_core::{AgentEvent, Message};
 use rig::{Attached, Setup};
 use rkat_tui::approval::engine::BACKGROUND_HELPER;
 use rkat_tui::approval::policy::SHELL_JOB_TOOLS;
@@ -86,6 +86,24 @@ fn outcome_of(msg: &Msg) -> Option<JobOutcome> {
             prompt: Some(prompt),
         } => JobOutcome::from_text(prompt),
         _ => None,
+    }
+}
+
+/// A background job's outcome as the client shows it: from its own run's
+/// input ([`outcome_of`]), or from the engine's event when the job ended
+/// inside a run that was open.
+fn told_of(msg: &Msg) -> Option<JobOutcome> {
+    match msg {
+        Msg::Agent(env) => match &env.payload {
+            AgentEvent::BackgroundJobCompleted {
+                job_id,
+                display_name,
+                terminal_status,
+                detail,
+            } => JobOutcome::of(display_name, job_id, terminal_status.as_str(), detail),
+            _ => None,
+        },
+        other => outcome_of(other),
     }
 }
 
@@ -299,7 +317,10 @@ async fn a_cancel_ends_the_job_and_its_processes() {
     // On a slow host that run starts before this client has closed the
     // cancel's turn: it joins the turn (the outcome is shown inside it,
     // before the turn's end, and the turn ends on "heard"), so the outcome
-    // is looked for among the messages seen already too.
+    // is looked for among the messages seen already too. Slower still,
+    // the job ends before the cancel's run asks the model again: the
+    // engine puts its notice into that run, no run of its own starts, and
+    // the client shows the outcome from the engine's event.
     let text = rig.turn_finished().await.unwrap().text;
     assert!(text == "asked" || text == "heard", "{text}");
     let asked = llm
@@ -309,8 +330,8 @@ async fn a_cancel_ends_the_job_and_its_processes() {
         .expect("the model was asked after the cancel");
     let answer = common::tool_text(&asked.messages, "cx");
     assert!(answer.contains("cancel"), "{answer}");
-    let told = rig.saw(|msg| outcome_of(msg).is_some()).await;
-    assert_eq!(outcome_of(&told).unwrap().status, "cancelled");
+    let told = rig.saw(|msg| told_of(msg).is_some()).await;
+    assert_eq!(told_of(&told).unwrap().status, "cancelled");
     // Cancelled is recorded once the processes are contained.
     assert!(!alive(&pid), "the job's shell {pid} outlived its cancel");
     assert!(!alive(&kid), "the job's child {kid} outlived its cancel");
