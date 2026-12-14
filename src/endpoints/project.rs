@@ -295,10 +295,28 @@ pub async fn project_endpoints(
     patch_document(runtime, |persisted| endpoint_patch(persisted, &projection)).await
 }
 
+/// The output limit an alias carries for a model listed with `window` and
+/// `output`. For a reasoning model the engine reserves that many tokens of
+/// the window for every reply and counts a request as over the window by
+/// `input + reserve - window`: a listing that gives the whole window as
+/// the output limit (some proxies do, for 1M models) then has every
+/// request over, every larger tool result cut and a compaction at each
+/// run. So a listed limit above half the window is taken for a quarter of
+/// it; any other is kept, and none stays none.
+#[must_use]
+pub fn reply_reserve(window: Option<u64>, output: Option<u64>) -> Option<u64> {
+    let output = output?;
+    match window {
+        Some(window) if output > window / 2 => Some(window / 4),
+        _ => Some(output),
+    }
+}
+
 /// The `self_hosted.models` entry of `model` on the self-hosted `endpoint`
 /// ([`Endpoint::engine_model`] is its key): every fact from the endpoint's
 /// listing (`listed`), conservative where it says nothing (no thinking,
-/// no reasoning, no images), sampling temperature allowed.
+/// no reasoning, no images), sampling temperature allowed. The output
+/// limit is the engine's reserve for every reply ([`reply_reserve`]).
 #[must_use]
 pub fn alias_entry(
     endpoint: &Endpoint,
@@ -316,7 +334,9 @@ pub fn alias_entry(
             .and_then(|entry| entry.display_name.clone())
             .unwrap_or_else(|| model.to_string()),
         context_window: clamp(listed.and_then(|entry| entry.context_window)),
-        max_output_tokens: clamp(listed.and_then(|entry| entry.max_output_tokens)),
+        max_output_tokens: clamp(
+            listed.and_then(|entry| reply_reserve(entry.context_window, entry.max_output_tokens)),
+        ),
         vision,
         image_tool_results: vision,
         supports_temperature: true,

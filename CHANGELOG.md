@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- A model whose endpoint lists its whole context window as its output
+  limit (some proxies do for 1M models) no longer compacts at almost every
+  message with tool results over 4 KB cut short. The engine reserves the
+  output limit out of the window for each reply of a reasoning model, so
+  the whole window was reserved and every request counted as over it. An
+  alias now takes a quarter of the window when the listed limit is above
+  half of it. Restart the daemon to apply it to a running workspace.
+
 ### Changed
 
 - A daemon with long stored conversations starts faster: a restored idle

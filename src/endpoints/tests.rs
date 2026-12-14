@@ -813,6 +813,68 @@ async fn endpoints_are_projected_into_the_realm_document_once() {
     );
 }
 
+/// A listing that gives the whole window as the output limit would have
+/// the engine reserve all of it for a reply (every request over the
+/// window, tool results cut, a compaction each run): the alias takes a
+/// quarter of the window then, keeps a limit that leaves room, and a
+/// stored alias with the listed figure is rewritten.
+#[tokio::test]
+async fn an_output_limit_that_fills_the_window_is_not_the_alias_s_reserve() {
+    assert_eq!(
+        reply_reserve(Some(1_048_576), Some(1_048_576)),
+        Some(262_144)
+    );
+    assert_eq!(reply_reserve(Some(200_000), Some(64_000)), Some(64_000));
+    assert_eq!(reply_reserve(Some(200_000), Some(100_000)), Some(100_000));
+    assert_eq!(reply_reserve(Some(200_000), Some(100_001)), Some(50_000));
+    assert_eq!(reply_reserve(None, Some(1_048_576)), Some(1_048_576));
+    assert_eq!(reply_reserve(Some(1_048_576), None), None);
+
+    let tmp = tempfile::tempdir().unwrap();
+    let store = config_runtime(&tmp.path().join("config.toml"));
+    let proxy = configured("litellm", WireDialect::OpenAi, "LITELLM_KEY");
+    project_endpoints(&store, std::slice::from_ref(&proxy))
+        .await
+        .unwrap();
+    let listed = ModelEntry {
+        id: "big".into(),
+        display_name: None,
+        source: crate::models::ModelSource::Provider,
+        context_window: Some(1_048_576),
+        max_output_tokens: Some(1_048_576),
+        capabilities: crate::models::ModelCapabilities {
+            reasoning: Some(true),
+            vision: None,
+            function_calling: Some(true),
+        },
+    };
+    let entry = alias_entry(&proxy, "big", Some(&listed));
+    assert_eq!(entry.context_window, Some(1_048_576));
+    assert_eq!(entry.max_output_tokens, Some(262_144));
+
+    // What an earlier build stored: the listed figure as it came.
+    let mut stored = entry.clone();
+    stored.max_output_tokens = Some(1_048_576);
+    let alias = proxy.engine_model("big");
+    patch_document(&store, |_| {
+        Ok(Some(ConfigDelta(serde_json::json!({
+            "self_hosted": {"models": {alias.clone(): stored}, "default_model": alias}
+        }))))
+    })
+    .await
+    .unwrap();
+    assert!(
+        ensure_aliases(&store, &proxy, &[("big", Some(&listed))])
+            .await
+            .unwrap()
+    );
+    let config = store.get().await.unwrap().config;
+    assert_eq!(
+        config.self_hosted.models[&alias].max_output_tokens,
+        Some(262_144)
+    );
+}
+
 /// An OpenAI-dialect proxy's models are self-hosted aliases with the
 /// listing's facts: a catalogued id is no collision (no `[models]`
 /// entry), the first alias becomes the default the engine needs once
