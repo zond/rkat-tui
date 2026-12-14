@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.20] - 2026-12-14
+
 ### Fixed
 
 - A model whose endpoint lists its whole context window as its output
