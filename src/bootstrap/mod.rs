@@ -421,6 +421,20 @@ async fn self_hosted_aliases(
     ensure_aliases(realm_config.runtime(), endpoint, &wanted).await
 }
 
+/// The realm's configuration as it is now, for a model client built after
+/// the start (`/btw`'s, the classifier's): a model's alias written since
+/// (`/model`, `/auto model`, a model list read once the daemon serves) is
+/// in it. `at_start` when it cannot be read (logged).
+pub(crate) async fn current_config(realm_config: &RealmConfigStore, at_start: Config) -> Config {
+    match realm_config.get().await {
+        Ok(config) => config,
+        Err(err) => {
+            tracing::warn!(error = %err, "cannot read the realm's configuration for a model client; using the start's");
+            at_start
+        }
+    }
+}
+
 /// Whether the realm document holds what `endpoint`'s last list said of
 /// `model`: a self-hosted endpoint's alias of it with a context window. A
 /// start on such a model need not wait for the list ([`LaterListing`]).
@@ -792,6 +806,7 @@ pub async fn assemble(
         approval::ClassifierSource {
             factory: &factory,
             config: &effective,
+            store: Arc::clone(&realm_config),
             endpoint: start_endpoint,
             model: choice.model.clone(),
             llm_override: options.llm_override.clone(),

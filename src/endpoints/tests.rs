@@ -1046,6 +1046,55 @@ async fn a_configured_endpoint_builds_its_dialect_client() {
     }
 }
 
+/// A model client built after the start (`/btw`'s, the classifier's)
+/// reads the realm's configuration as it is then: a model whose alias was
+/// written after the start (`/model`, a list read once the daemon serves)
+/// has a client, where the start's configuration says it is not
+/// registered.
+#[tokio::test]
+async fn a_client_built_after_the_start_knows_a_model_registered_since() {
+    use meerkat_core::ConfigStore as _;
+    let tmp = tempfile::tempdir().unwrap();
+    let store = crate::bootstrap::RealmConfigStore::new(
+        &tmp.path().join("config.toml"),
+        tmp.path().join("config_state.json"),
+        None,
+    );
+    // `PATH` is set wherever tests run: a non-empty key for the client.
+    let proxy = configured("litellm", WireDialect::OpenAi, "PATH");
+    project_endpoints(store.runtime(), std::slice::from_ref(&proxy))
+        .await
+        .unwrap();
+    ensure_endpoint_model(store.runtime(), &proxy, "at-start", None)
+        .await
+        .unwrap();
+    let at_start = store.get().await.unwrap();
+    ensure_endpoint_model(store.runtime(), &proxy, "picked-later", None)
+        .await
+        .unwrap();
+    let identity = meerkat_core::SessionLlmIdentity {
+        model: proxy.engine_model("picked-later"),
+        provider: proxy.engine_provider(),
+        self_hosted_server_id: proxy.self_hosted_server(),
+        provider_params: None,
+        auth_binding: proxy.binding(),
+    };
+    let factory = meerkat::AgentFactory::new(tmp.path().to_path_buf());
+    let Err(stale) = factory
+        .build_llm_client_for_identity(&at_start, &identity)
+        .await
+    else {
+        panic!("the start's configuration knows no model picked later");
+    };
+    assert!(stale.to_string().contains("not registered"), "{stale}");
+    let now = crate::bootstrap::current_config(&store, at_start).await;
+    let client = factory
+        .build_llm_client_for_identity(&now, &identity)
+        .await
+        .unwrap_or_else(|err| panic!("{err}"));
+    assert_eq!(client.provider(), proxy.engine_provider());
+}
+
 /// Only a self-hosted endpoint runs a model the catalog does not know:
 /// on a gateway or a built-in endpoint such a model is refused, naming
 /// the openai-dialect way out; a catalogued one, or one the realm

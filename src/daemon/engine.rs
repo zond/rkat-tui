@@ -224,11 +224,15 @@ pub struct Deliveries {
 }
 
 /// How `/btw` builds the model client of a session's model identity: the
-/// daemon's factory and configuration, as the classifier's are built
+/// daemon's factory and the realm's configuration as it is at the call
+/// (a model's alias written after the start, by `/model` or by a model
+/// list read once the daemon serves, is in it; `config`, the start's, only
+/// when the realm's cannot be read), as the classifier's are built
 /// (`crate::bootstrap`'s classifier), or the client a test installed.
 fn side_clients(
     factory: meerkat::AgentFactory,
     config: meerkat_core::Config,
+    realm_config: Arc<crate::bootstrap::RealmConfigStore>,
     llm_override: Option<Arc<dyn meerkat::LlmClient>>,
     endpoints: Arc<crate::endpoints::EndpointRegistry>,
 ) -> super::btw::SideClients {
@@ -236,6 +240,7 @@ fn side_clients(
         let factory = factory.clone();
         let config = config.clone();
         let llm_override = llm_override.clone();
+        let realm_config = Arc::clone(&realm_config);
         // `/btw` asks the agent's model: its endpoint's list must allow it
         // (a conversation resumed on a model the list does not allow).
         let allowed = endpoints
@@ -245,10 +250,13 @@ fn side_clients(
             allowed?;
             match llm_override {
                 Some(client) => Ok(client),
-                None => factory
-                    .build_llm_client_for_identity(&config, &identity)
-                    .await
-                    .map_err(|err| err.to_string()),
+                None => {
+                    let config = crate::bootstrap::current_config(&realm_config, config).await;
+                    factory
+                        .build_llm_client_for_identity(&config, &identity)
+                        .await
+                        .map_err(|err| err.to_string())
+                }
             }
         })
     })
@@ -352,6 +360,7 @@ pub fn compose(
     let side_clients = side_clients(
         factory.clone(),
         effective.clone(),
+        Arc::clone(&realm_config),
         llm_override.clone(),
         Arc::clone(&allowed),
     );

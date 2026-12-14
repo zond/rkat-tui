@@ -77,6 +77,9 @@ pub(crate) struct ClassifierSource<'a> {
     /// builds the classifier's client).
     pub factory: &'a AgentFactory,
     pub config: &'a Config,
+    /// The realm's configuration, read at each build: a model's alias
+    /// written after the start is in it (`config` is the start's).
+    pub store: Arc<super::RealmConfigStore>,
     /// The start-up endpoint: the classifier's when `[auto]
     /// classifier_model` names a model without an endpoint, or none.
     pub endpoint: crate::endpoints::Endpoint,
@@ -372,10 +375,12 @@ fn classifier_builder(
 ) -> crate::approval::reviewer::ClassifierBuilder {
     let factory = source.factory.clone();
     let config = source.config.clone();
+    let store = Arc::clone(&source.store);
     let llm_override = source.llm_override.clone();
     Arc::new(move |endpoint, model| {
         let factory = factory.clone();
         let config = config.clone();
+        let store = Arc::clone(&store);
         let llm_override = llm_override.clone();
         let root = root.clone();
         let events = events.clone();
@@ -388,12 +393,18 @@ fn classifier_builder(
                 .map_err(|err| format!("{err}; pick one of them with /auto model"))?;
             let client = match llm_override {
                 Some(client) => client,
-                None => factory
-                    .build_llm_client_for_identity(&config, &endpoint_identity(&endpoint, &model))
-                    .await
-                    .map_err(|err| {
-                        format!("no client for {model} on endpoint {}: {err}", endpoint.name)
-                    })?,
+                None => {
+                    let config = super::current_config(&store, config).await;
+                    factory
+                        .build_llm_client_for_identity(
+                            &config,
+                            &endpoint_identity(&endpoint, &model),
+                        )
+                        .await
+                        .map_err(|err| {
+                            format!("no client for {model} on endpoint {}: {err}", endpoint.name)
+                        })?
+                }
             };
             Ok(classifiers(
                 client,
