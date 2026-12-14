@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+## [0.1.21] - 2026-12-14
+
+### Fixed
+
+- `/btw` no longer answers "no model client … is not registered" on a
+  model the daemon registered after its start (one picked with `/model`,
+  or from a model list read once the daemon served). It built its client
+  from the configuration as it was at the start; it now reads the
+  realm's as it is at each call. `/auto model` had the same stale copy
+  and is fixed the same way.
+
 ## [0.1.20] - 2026-12-14
 
 ### Fixed
