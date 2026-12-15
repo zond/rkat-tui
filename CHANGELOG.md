@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.22] - 2026-12-15
+
 ### Fixed
 
 - A helper's checkpoint no longer stops it with "its status could not be
