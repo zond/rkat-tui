@@ -11,7 +11,7 @@
 //!
 //! A single-use helper ([`super::HelperLife::Single`]) ends when it
 //! finishes its task: a run of it ended, completed or failed, and the
-//! runtime holds no unfinished input of it ([`HelperEndings::run_ended`]
+//! runtime holds no unfinished input of it ([`HelperEndings::run_ended_after`]
 //! asks until none is left or a later run starts, at most
 //! [`SETTLE_WAIT`]). Its parent is then told (`Done`, with its answer, or
 //! `Failed`) and it is retired. A message its parent sent that it has not
@@ -39,19 +39,27 @@
 //!
 //! A run of any of these that reaches its turn limit ([`Terminal::Limit`])
 //! is no ending: it goes to the daemon's checkpoint
-//! ([`HelperEndings::delivering`], `crate::daemon::checkpoint`), and
-//! the end of the run its status is asked in is held too. The checkpoint
-//! either continues it ([`HelperEndings::checkpoint_continues`]: the runs
-//! after are told as any) or stops it ([`HelperEndings::checkpoint_stopped`]:
-//! an `assign` helper is done with its status as its answer and retired, a
-//! member stays seated, idle; its parent is told either way).
+//! ([`HelperEndings::delivering`], `crate::daemon::checkpoint`), which
+//! holds the helper's runs until it is decided and its status run ended:
+//! a run an input queued ahead of the status request started (its steps
+//! count into the checkpoint's, [`HelperEndings::checkpoint_extra_steps`])
+//! and the status run, known by its input ([`RunStart`]), never by being
+//! the next run. Decided ([`HelperEndings::checkpoint_decided`]), it either
+//! continues the helper (its continue run is told as any) or stops it
+//! ([`HelperEndings::checkpoint_stopped`]): single-use or kept, it stays
+//! seated, idle, and its parent is told why; the run a message to it starts
+//! then is its own, so a single-use helper whose work then finishes is done
+//! and retired as any.
 //!
 //! A fork ([`super::HelperContext::Fork`]) is told as the others of its
 //! life, except for its first run: the engine tells the parent of that
 //! run's end itself ("Background fork_off job … finished"), and of no later
 //! run, which the parent's messages start now that the child is wired to it.
 //! A single-use fork is retired once the engine recorded that outcome
-//! ([`HelperEndings::fork_outcome_recorded`]).
+//! ([`HelperEndings::fork_outcome_recorded`]). A fork's first run at its
+//! limit is no checkpoint: the engine reads it as the fork's job failing
+//! and retires the fork, so it is settled here with nothing told
+//! ([`LimitReached::fork_retired`]: the user's line is the daemon's).
 //!
 //! # States
 //!
@@ -63,8 +71,10 @@
 //!     its run's end not decided yet (at work);
 //!   - `Idle`: its latest run's end was decided idle, or it was restored
 //!     with no run;
-//!   - `Checkpoint { through }`: its runs up to `through` (the run at its
-//!     limit and the status run after it) are its checkpoint's.
+//!   - `Checkpoint { status, extra, decided }`: a run of it reached its
+//!     limit and its checkpoint holds it: where its status run is
+//!     ([`StatusRun`]: not started, running, over), the steps of the runs
+//!     before it, and whether the checkpoint was decided.
 //!
 //!   and, for a fork, what the engine tells of it ([`ForkNews`]: nothing,
 //!   its first run's end, or its outcome on record).
@@ -74,20 +84,25 @@
 //!
 //! - spawned: absent or `Settled` → `Followed` (`Working`); one live
 //!   already only takes the new tag.
-//! - run started: `Working` or `Idle` → `Working { messaged_parent: false }`;
-//!   `Checkpoint` stays while the run is one of its own, else → `Working`.
+//! - run started: a status run → `Checkpoint` with it running (one seen
+//!   outside a checkpoint: decided already); any other run in a
+//!   `Checkpoint` whose status run has not started stays (queued ahead);
+//!   else → `Working { messaged_parent: false }`.
 //! - tool called: `Working` records whether it messaged its parent;
 //!   refused in any other phase.
-//! - run ended: `Checkpoint` → nothing; at the limit with a checkpoint
-//!   to take it → `Checkpoint { through: run + 1 }`; otherwise the end is
-//!   decided ([`HelperEndings::run_ended`]).
+//! - run ended: `Checkpoint` → nothing (before the status run: its steps
+//!   added; the status run's: over, and `Idle` once decided); a fork's
+//!   first run at the limit → `Settled`, nothing told; at the limit with a
+//!   checkpoint to take it → `Checkpoint`; otherwise the end is decided
+//!   ([`HelperEndings::run_ended_after`]).
 //! - run decided idle: → `Idle`, refused once a later run started; a
 //!   single-use helper is then `Settled` (done), unless a helper of its
 //!   own is still at work.
 //! - restored idle: `Working` with no run → `Idle`; refused once a run
 //!   started.
-//! - checkpoint continues or stops: → `Checkpoint` through the current
-//!   run; stopped, a single-use helper is then `Settled`.
+//! - checkpoint decided (continued or stopped): `Checkpoint` → `Idle`
+//!   once its status run is over or none started, else `decided`; a stop
+//!   settles nothing.
 //! - fork outcome recorded: a single-use fork only (a restored fresh fork's
 //!   record is its own first run's, refused) → `ForkNews::Recorded`.
 //! - stop, left, retire owed, done: any live state → `Settled`, in
@@ -140,16 +155,16 @@ pub enum How {
     StoppedByUser,
     /// A run of it reached its checkpoint after `steps` model calls and
     /// was not continued (`crate::daemon::checkpoint`): `status` is what
-    /// it said of its work when asked. An `assign` helper is `retired`
-    /// with it as its answer; a long-lived member stays seated, idle.
+    /// it said of its work when asked (empty: it could not be read). It
+    /// stays seated, idle, single-use or kept: its parent's message goes on
+    /// with it.
     CheckpointStopped {
         /// The steps its run made.
         steps: u64,
         /// Why it was not continued, in plain words.
         reason: String,
-        /// Its status (its answer, for an `assign` helper).
+        /// Its status (empty when there is none).
         status: String,
-        retired: bool,
     },
 }
 
@@ -267,7 +282,7 @@ impl Terminal {
     }
 }
 
-/// A helper's run reached its checkpoint: what the daemon's checkpoint
+/// A helper's run reached its limit: what the daemon's checkpoint
 /// ([`HelperEndings::delivering`]) is handed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LimitReached {
@@ -276,9 +291,41 @@ pub struct LimitReached {
     pub tag: HelperTag,
     /// The model calls its run made.
     pub steps: u64,
-    /// Which of its runs it is (counted from its first; a checkpoint's
-    /// continue run is two after the run it continues).
-    pub run: u64,
+    /// The run started with the checkpoint's continue instruction (its
+    /// streak of automatic continues goes on).
+    pub continued: bool,
+    /// It is a fork's first run, which the engine counts as its `fork_off`
+    /// job failing: the engine retired the fork, so there is no checkpoint,
+    /// only the user's line, and it is settled here (the parent has the
+    /// engine's note).
+    pub fork_retired: bool,
+}
+
+/// What a run of a helper started with, as its events tell it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunStart {
+    /// The checkpoint's status request
+    /// (`crate::daemon::checkpoint::is_status_request`).
+    Status,
+    /// The checkpoint's continue instruction.
+    Continue,
+    /// Anything else (its task, a message, a note).
+    Other,
+}
+
+impl RunStart {
+    /// What a run that started with the input `text` (`None`: no caller
+    /// input) is.
+    #[must_use]
+    pub fn of(text: Option<&str>) -> Self {
+        match text {
+            Some(text) if crate::daemon::checkpoint::is_status_request(text) => Self::Status,
+            Some(text) if text.contains(crate::daemon::checkpoint::CONTINUE_INSTRUCTION) => {
+                Self::Continue
+            }
+            _ => Self::Other,
+        }
+    }
 }
 
 /// One helper's ending, as far as it is known: the state of
@@ -326,6 +373,8 @@ struct Followed {
     /// directly ([`super::direct`]): its end is no idle ending for its
     /// parent, which hears of the exchange from the notes alone.
     user_run: bool,
+    /// Its current run started with the checkpoint's continue instruction.
+    continued: bool,
 }
 
 /// Where a followed helper is between its runs.
@@ -339,15 +388,43 @@ enum Phase {
         messaged_parent: bool,
     },
     /// Its run `runs` (0: restored, woken with no run) was decided idle,
-    /// with nothing queued for it.
+    /// with nothing queued for it, or its checkpoint stopped it.
     Idle,
-    /// The ends of its runs up to `through` are its checkpoint's (the run
-    /// at its limit and the status run after it): no ending of it. Always
-    /// `runs <= through`: the first run past it leaves this phase.
+    /// A run of it reached its limit and its checkpoint holds it: no end
+    /// of the runs before its status run (an input queued ahead of the
+    /// status request started them) nor of the status run itself is an
+    /// ending.
     Checkpoint {
-        /// The last run that is the checkpoint's.
-        through: u64,
+        /// Where its status run is.
+        status: StatusRun,
+        /// The model calls of the runs before the status run.
+        extra: u64,
+        /// The checkpoint was decided while its status run's end was not
+        /// seen yet: that end leaves it idle.
+        decided: bool,
     },
+}
+
+/// Where a checkpoint's status run is, as the helper's events tell it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StatusRun {
+    /// Not started yet: a run that starts is one queued ahead of it.
+    Before,
+    /// Started, as this run of the helper.
+    Running(u64),
+    /// Ended.
+    Over,
+}
+
+impl Phase {
+    /// A checkpoint that holds the helper from its run at the limit on.
+    fn checkpoint() -> Self {
+        Self::Checkpoint {
+            status: StatusRun::Before,
+            extra: 0,
+            decided: false,
+        }
+    }
 }
 
 /// What the engine tells of a fork's runs.
@@ -387,11 +464,16 @@ enum RunEnd {
     /// Nothing: a member not started by `assign`, or a run of its
     /// checkpoint.
     Nothing,
-    /// Its checkpoint: the run `run` reached its limit after `steps` model
-    /// calls.
+    /// Its checkpoint: its run reached its limit after `steps` model
+    /// calls; `continued`: that run was a continue run.
     Checkpoint {
-        /// Which of its runs it is.
-        run: u64,
+        /// The model calls the run made.
+        steps: u64,
+        /// The run started with the continue instruction.
+        continued: bool,
+    },
+    /// A fork's first run reached its limit: the engine retires it.
+    ForkRetired {
         /// The model calls the run made.
         steps: u64,
     },
@@ -428,6 +510,7 @@ impl Followed {
             },
             fork: ForkNews::Nothing,
             user_run: false,
+            continued: false,
         }
     }
 
@@ -436,13 +519,37 @@ impl Followed {
         self.phase != Phase::Idle
     }
 
-    /// A run of it started: it is at work, unless the run is still its
-    /// checkpoint's.
-    fn run_started(&mut self) {
+    /// A run of it started with `start`: it is at work, unless the run is
+    /// its checkpoint's (one before its status run, or the status run).
+    /// A status run outside a checkpoint waiting for it (one whose
+    /// checkpoint was decided before its start was seen) is the
+    /// checkpoint's all the same: its end leaves the helper idle.
+    fn run_started(&mut self, start: RunStart) {
         self.runs += 1;
         self.user_run = false;
-        match self.phase {
-            Phase::Checkpoint { through } if self.runs <= through => {}
+        self.continued = start == RunStart::Continue;
+        match (&mut self.phase, start) {
+            (
+                Phase::Checkpoint {
+                    status: status @ StatusRun::Before,
+                    ..
+                },
+                RunStart::Status,
+            ) => *status = StatusRun::Running(self.runs),
+            (
+                Phase::Checkpoint {
+                    status: StatusRun::Before,
+                    ..
+                },
+                _,
+            ) => {}
+            (_, RunStart::Status) => {
+                self.phase = Phase::Checkpoint {
+                    status: StatusRun::Running(self.runs),
+                    extra: 0,
+                    decided: true,
+                };
+            }
             _ => {
                 self.phase = Phase::Working {
                     messaged_parent: false,
@@ -460,29 +567,51 @@ impl Followed {
         }
     }
 
-    /// Its current run ended, not cancelled; `limit`: at its turn limit
-    /// after so many model calls. With `checkpoints` (a checkpoint takes
-    /// such a run) that run and the status run after it are the
-    /// checkpoint's; without, the run's end is decided as a failure's.
-    fn run_ended(&mut self, limit: Option<u64>, checkpoints: bool) -> RunEnd {
+    /// Its current run ended, not cancelled, after `steps` model calls;
+    /// `limit`: at its turn limit. With `checkpoints` (a checkpoint takes
+    /// such a run) the helper is its checkpoint's from then on until the
+    /// checkpoint is decided and its status run ended; without, the run's
+    /// end is decided as a failure's. A fresh fork's first run at its
+    /// limit is the engine's to end (it retires the fork).
+    fn run_ended(&mut self, limit: Option<u64>, steps: u64, checkpoints: bool) -> RunEnd {
         if self.tag.kind == super::HelperKind::Other {
             return RunEnd::Nothing;
         }
-        if let Phase::Checkpoint { .. } = self.phase {
+        if let Phase::Checkpoint {
+            status,
+            extra,
+            decided,
+        } = &mut self.phase
+        {
+            match *status {
+                StatusRun::Before => *extra += steps,
+                StatusRun::Running(_) if *decided => self.phase = Phase::Idle,
+                StatusRun::Running(_) => *status = StatusRun::Over,
+                StatusRun::Over => {}
+            }
             return RunEnd::Nothing;
         }
         if let Some(steps) = limit
             && checkpoints
         {
-            self.phase = Phase::Checkpoint {
-                through: self.runs + 1,
-            };
+            if self.fork.first_run() && self.runs <= 1 {
+                return RunEnd::ForkRetired { steps };
+            }
+            self.phase = Phase::checkpoint();
             return RunEnd::Checkpoint {
-                run: self.runs,
                 steps,
+                continued: self.continued,
             };
         }
         RunEnd::Decide { run: self.runs }
+    }
+
+    /// The model calls of the runs before its checkpoint's status run.
+    fn checkpoint_extra(&self) -> u64 {
+        match self.phase {
+            Phase::Checkpoint { extra, .. } => extra,
+            Phase::Working { .. } | Phase::Idle => 0,
+        }
     }
 
     /// Its run `run` was decided idle: what it is told from (`None`: a
@@ -515,14 +644,21 @@ impl Followed {
         }
     }
 
-    /// Its checkpoint continued or stopped it: the run its status was asked
-    /// in (the current one) is the checkpoint's too.
-    fn hold_checkpoint(&mut self) {
-        let through = match self.phase {
-            Phase::Checkpoint { through } => through.max(self.runs),
-            Phase::Working { .. } | Phase::Idle => self.runs,
-        };
-        self.phase = Phase::Checkpoint { through };
+    /// Its checkpoint was decided (continued or stopped); `status_ran`: its
+    /// status run started. It is idle once that run's end is seen (now,
+    /// when it was seen already or no status run comes); a run started
+    /// since the status run is at work as any.
+    fn checkpoint_decided(&mut self, status_ran: bool) {
+        if let Phase::Checkpoint {
+            status, decided, ..
+        } = &mut self.phase
+        {
+            match *status {
+                StatusRun::Over => self.phase = Phase::Idle,
+                StatusRun::Before if !status_ran => self.phase = Phase::Idle,
+                StatusRun::Running(_) | StatusRun::Before => *decided = true,
+            }
+        }
     }
 
     /// It is a fresh fork: its first run's end is the engine's to tell.
@@ -846,59 +982,59 @@ impl HelperEndings {
         }
     }
 
-    /// The checkpoint of `key` continues it: the end of the run its
-    /// status was asked in is no ending (the runs after it are).
-    pub fn checkpoint_continues(&self, key: &HelperKey) {
+    /// The checkpoint of `key` was decided, continued or stopped
+    /// (`status_ran`: its status run started): the end of its status run
+    /// is no ending, and it is idle once that end is seen; the runs after
+    /// it are its own again.
+    pub fn checkpoint_decided(&self, key: &HelperKey, status_ran: bool) {
         if let Some(Ending::Followed(followed)) = self.helpers.lock().get_mut(key) {
-            followed.hold_checkpoint();
+            followed.checkpoint_decided(status_ran);
+        }
+    }
+
+    /// The model calls of `key`'s runs that an input queued ahead of its
+    /// checkpoint's status request started (0: none, or no checkpoint
+    /// holds it).
+    #[must_use]
+    pub fn checkpoint_extra_steps(&self, key: &HelperKey) -> u64 {
+        match self.helpers.lock().get(key) {
+            Some(Ending::Followed(followed)) => followed.checkpoint_extra(),
+            _ => 0,
         }
     }
 
     /// The checkpoint of `key` after `steps` model calls stopped it for
-    /// `reason`, with its `status`: an `assign` helper is done (its parent
-    /// is told, with its status as its answer, and it is retired), a
-    /// long-lived member or a fork stays seated, idle (its parent is told).
-    /// A helper that ended meanwhile (the user stopped it) tells nothing.
+    /// `reason`, with its `status` (empty: none could be read): it stays
+    /// seated, idle, whether single-use or kept, and its parent is told
+    /// why; its parent's message goes on with it, and a single-use one is
+    /// retired when that work finishes. A helper that ended meanwhile (the
+    /// user stopped it) tells nothing.
     pub fn checkpoint_stopped(&self, key: &HelperKey, steps: u64, reason: String, status: String) {
-        let tag = {
-            let mut helpers = self.helpers.lock();
-            let Some(Ending::Followed(followed)) = helpers.get_mut(key) else {
-                return;
-            };
-            followed.hold_checkpoint();
-            followed.tag.clone()
+        let tag = match self.helpers.lock().get(key) {
+            Some(Ending::Followed(followed)) => followed.tag.clone(),
+            _ => return,
         };
-        match tag.kind.life() {
-            Some(super::HelperLife::Single) => {
-                let below = self.take_below(key);
-                if let Ok(Some(tag)) = self.settle(key) {
-                    self.tell(Ended {
-                        key: key.clone(),
-                        tag,
-                        how: How::CheckpointStopped {
-                            steps,
-                            reason,
-                            status,
-                            retired: true,
-                        },
-                        with: labels(&below),
-                    });
-                }
-                self.retire_done(key, below);
-            }
-            Some(super::HelperLife::Kept) => self.tell(Ended {
-                key: key.clone(),
-                tag,
-                how: How::CheckpointStopped {
-                    steps,
-                    reason,
-                    status,
-                    retired: false,
-                },
-                with: Vec::new(),
-            }),
-            None => {}
+        if tag.kind.life().is_none() {
+            return;
         }
+        self.tell(Ended {
+            key: key.clone(),
+            tag,
+            how: How::CheckpointStopped {
+                steps,
+                reason,
+                status,
+            },
+            with: Vec::new(),
+        });
+    }
+
+    /// The fork `key`'s first run reached its limit and the engine retires
+    /// it: it is settled here, nothing is told (the engine's own note
+    /// reaches its parent). Whether it was followed.
+    fn fork_retired_by_engine(&self, key: &HelperKey) -> bool {
+        tracing::info!(helper = %key, "a fork's first run reached its limit: the engine retires it");
+        matches!(self.settle(key), Ok(Some(_)))
     }
 
     /// Whether `key` is followed and not ended (a checkpoint of it may go
@@ -1056,10 +1192,17 @@ impl HelperEndings {
         let _ = self.probe.set(Probe(probe));
     }
 
-    /// A run of the helper `key` started.
+    /// A run of the helper `key` started, with no input of the
+    /// checkpoint's ([`RunStart::Other`]).
+    #[cfg(any(test, feature = "test-support"))]
     pub fn run_started(&self, key: &HelperKey) {
+        self.run_started_as(key, RunStart::Other);
+    }
+
+    /// A run of the helper `key` started with `start`.
+    pub fn run_started_as(&self, key: &HelperKey, start: RunStart) {
         if let Some(Ending::Followed(followed)) = self.helpers.lock().get_mut(key) {
-            followed.run_started();
+            followed.run_started(start);
         }
     }
 
@@ -1087,39 +1230,64 @@ impl HelperEndings {
         }
     }
 
-    /// A run of the helper `key` ended `terminal`. An `assign` helper or
-    /// a long-lived member whose run completed or failed goes idle once the
-    /// runtime holds nothing more for it ([`Self::settle_idle`]).
+    /// A run of the helper `key` ended `terminal` (its steps: those of a
+    /// run at its limit, else none counted; [`Self::run_ended_after`]).
+    #[cfg(any(test, feature = "test-support"))]
     pub fn run_ended(self: &Arc<Self>, key: &HelperKey, terminal: Terminal) {
-        if terminal == Terminal::Cancelled {
-            return;
-        }
+        let steps = match terminal {
+            Terminal::Limit { steps } => steps,
+            _ => 0,
+        };
+        self.run_ended_after(key, terminal, steps);
+    }
+
+    /// A run of the helper `key` ended `terminal` after `steps` model
+    /// calls. An `assign` helper or a long-lived member whose run
+    /// completed or failed goes idle once the runtime holds nothing more
+    /// for it ([`Self::settle_idle`]); a run at its limit goes to its
+    /// checkpoint, and the runs its checkpoint holds end nothing.
+    pub fn run_ended_after(self: &Arc<Self>, key: &HelperKey, terminal: Terminal, steps: u64) {
         let limit = match terminal {
             Terminal::Limit { steps } => Some(steps),
             _ => None,
         };
         let checkpoints = self.checkpoints.as_ref();
         let (end, tag) = match self.helpers.lock().get_mut(key) {
+            // A cancelled run is no ending, unless its checkpoint holds it
+            // (its status run, cancelled, ends there all the same).
+            Some(Ending::Followed(followed))
+                if terminal == Terminal::Cancelled
+                    && !matches!(followed.phase, Phase::Checkpoint { .. }) =>
+            {
+                return;
+            }
             Some(Ending::Followed(followed)) => (
-                followed.run_ended(limit, checkpoints.is_some()),
+                followed.run_ended(limit, steps, checkpoints.is_some()),
                 followed.tag.clone(),
             ),
             _ => return,
         };
         let runs = match end {
             RunEnd::Nothing => return,
-            RunEnd::Checkpoint { run, steps } => {
-                if let Some(sink) = checkpoints
-                    && sink
-                        .send(LimitReached {
-                            key: key.clone(),
-                            tag,
-                            steps,
-                            run,
-                        })
-                        .is_err()
-                {
-                    tracing::debug!("the helper checkpoints' sink is gone");
+            RunEnd::Checkpoint { steps, continued } => {
+                self.to_checkpoint(LimitReached {
+                    key: key.clone(),
+                    tag,
+                    steps,
+                    continued,
+                    fork_retired: false,
+                });
+                return;
+            }
+            RunEnd::ForkRetired { steps } => {
+                if self.fork_retired_by_engine(key) {
+                    self.to_checkpoint(LimitReached {
+                        key: key.clone(),
+                        tag,
+                        steps,
+                        continued: false,
+                        fork_retired: true,
+                    });
                 }
                 return;
             }
@@ -1144,6 +1312,15 @@ impl HelperEndings {
                 });
             }
             _ => self.went_idle(key, runs, terminal),
+        }
+    }
+
+    /// Hand `reached` to the daemon's checkpoints.
+    fn to_checkpoint(&self, reached: LimitReached) {
+        if let Some(sink) = &self.checkpoints
+            && sink.send(reached).is_err()
+        {
+            tracing::debug!("the helper checkpoints' sink is gone");
         }
     }
 
@@ -1774,10 +1951,10 @@ mod tests {
         assert_eq!(endings.retires(), 1);
     }
 
-    /// A run at its limit is no ending: it goes to the checkpoint, and the
-    /// status run's end after it is held too. Continued, the helper's
-    /// later run ends it as any; stopped, an `assign` helper is done with
-    /// its status and retired, a member stays.
+    /// A run at its limit is no ending: it goes to the checkpoint, and so
+    /// are a run an input queued ahead of the status request started (its
+    /// steps count into the checkpoint's) and the status run, known by its
+    /// input. Continued, the helper's continue run ends it as any.
     #[test]
     fn a_run_at_its_limit_goes_to_its_checkpoint_before_any_ending() {
         use crate::mobs::{HelperContext, HelperKind, HelperLife};
@@ -1793,15 +1970,87 @@ mod tests {
             ),
         );
         endings.run_started(&key);
-        endings.run_ended(&key, Terminal::Limit { steps: 10 });
+        endings.run_ended_after(&key, Terminal::Limit { steps: 10 }, 10);
         let reached = limits.try_recv().unwrap();
-        assert_eq!((reached.steps, reached.run), (10, 1));
+        assert_eq!(
+            (reached.steps, reached.continued, reached.fork_retired),
+            (10, false, false)
+        );
         assert!(rx.try_recv().is_err(), "no failure, no ending");
+        // A parent's message queued ahead of the status request: its run,
+        // completed or at its own limit, ends nothing and starts no second
+        // checkpoint.
+        endings.run_started_as(&key, RunStart::Other);
+        endings.run_ended_after(&key, Terminal::Completed("did more".into()), 4);
+        endings.run_started_as(&key, RunStart::Other);
+        endings.run_ended_after(&key, Terminal::Limit { steps: 10 }, 10);
+        assert!(rx.try_recv().is_err() && limits.try_recv().is_err());
+        assert_eq!(endings.checkpoint_extra_steps(&key), 14);
         // The status run.
-        endings.run_started(&key);
-        endings.run_ended(&key, Terminal::Completed("my status".into()));
+        endings.run_started_as(&key, RunStart::Status);
+        endings.run_ended_after(&key, Terminal::Completed("my status".into()), 1);
         assert!(rx.try_recv().is_err(), "the status run is the checkpoint's");
-        endings.checkpoint_continues(&key);
+        assert_eq!(endings.checkpoint_extra_steps(&key), 14);
+        endings.checkpoint_decided(&key, true);
+        endings.run_started_as(&key, RunStart::Continue);
+        endings.run_ended_after(&key, Terminal::Limit { steps: 10 }, 10);
+        assert!(
+            limits.try_recv().unwrap().continued,
+            "a continue run's limit"
+        );
+        endings.run_started_as(&key, RunStart::Status);
+        endings.run_ended_after(&key, Terminal::Completed("status".into()), 1);
+        endings.checkpoint_decided(&key, true);
+        endings.run_started_as(&key, RunStart::Continue);
+        endings.run_ended(&key, Terminal::Completed("the answer".into()));
+        assert_eq!(
+            rx.try_recv().unwrap().how,
+            How::Done {
+                answer: "the answer".into()
+            }
+        );
+    }
+
+    /// A checkpoint decided before its status run's start or end was seen
+    /// (the events come after the status turn's own answer): that run is
+    /// still the checkpoint's, never the helper finishing with its status
+    /// as its answer; the run after it is the helper's own again.
+    #[test]
+    fn a_status_run_seen_after_its_decision_ends_nothing() {
+        use crate::mobs::{HelperContext, HelperKind, HelperLife};
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (limits_tx, _limits) = mpsc::unbounded_channel();
+        let endings = Arc::new(HelperEndings::delivering(Some(tx), Some(limits_tx)));
+        let key = HelperKey::new(MobId::from("tui"), AgentIdentity::from("scout"));
+        endings.spawned(
+            &key,
+            &tagged(
+                "scout",
+                HelperKind::Started(HelperContext::Fresh, HelperLife::Single),
+            ),
+        );
+        endings.run_started(&key);
+        endings.run_ended_after(&key, Terminal::Limit { steps: 10 }, 10);
+        // Decided before anything of the status run was seen.
+        endings.checkpoint_decided(&key, true);
+        endings.run_started_as(&key, RunStart::Status);
+        endings.run_ended(&key, Terminal::Completed("my status".into()));
+        assert!(rx.try_recv().is_err());
+        // Decided with its status run under way.
+        endings.run_started(&key);
+        endings.run_ended_after(&key, Terminal::Limit { steps: 10 }, 10);
+        endings.run_started_as(&key, RunStart::Status);
+        endings.checkpoint_decided(&key, true);
+        endings.run_ended(&key, Terminal::Completed("my status".into()));
+        assert!(rx.try_recv().is_err());
+        // A status run seen once its checkpoint was over entirely.
+        endings.run_started_as(&key, RunStart::Status);
+        endings.run_ended(&key, Terminal::Completed("my status".into()));
+        assert!(rx.try_recv().is_err());
+        // No status run came (its request failed): the next run is its own.
+        endings.run_started(&key);
+        endings.run_ended_after(&key, Terminal::Limit { steps: 10 }, 10);
+        endings.checkpoint_decided(&key, false);
         endings.run_started(&key);
         endings.run_ended(&key, Terminal::Completed("the answer".into()));
         assert_eq!(
@@ -1810,45 +2059,118 @@ mod tests {
                 answer: "the answer".into()
             }
         );
-        // Stopped: done with its status, retired.
-        let stopped = HelperKey::new(MobId::from("tui"), AgentIdentity::from("loop"));
-        endings.spawned(
-            &stopped,
-            &tagged(
+    }
+
+    /// Stopped at its checkpoint, a helper stays seated, idle, single-use
+    /// or kept, and its parent is told; the run its parent's message starts
+    /// then is its own: a single-use one that finishes is done and retired
+    /// as any, one that fails is told as failed.
+    #[test]
+    fn a_helper_stopped_at_its_checkpoint_stays_and_its_next_run_is_its_own() {
+        use crate::mobs::{HelperContext, HelperKind, HelperLife};
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (limits_tx, _limits) = mpsc::unbounded_channel();
+        let endings = Arc::new(HelperEndings::delivering(Some(tx), Some(limits_tx)));
+        for (name, life, next) in [
+            (
                 "loop",
-                HelperKind::Started(HelperContext::Fresh, HelperLife::Single),
+                HelperLife::Single,
+                Terminal::Completed("the answer".into()),
             ),
-        );
-        endings.run_started(&stopped);
-        endings.run_ended(&stopped, Terminal::Limit { steps: 10 });
-        endings.checkpoint_stopped(&stopped, 10, "it loops".into(), "my status".into());
-        assert_eq!(
-            rx.try_recv().unwrap().how,
-            How::CheckpointStopped {
-                steps: 10,
-                reason: "it loops".into(),
-                status: "my status".into(),
-                retired: true
+            ("flop", HelperLife::Single, Terminal::Failed("a 500".into())),
+            ("w1", HelperLife::Kept, Terminal::Completed("more".into())),
+        ] {
+            let key = HelperKey::new(MobId::from("tui"), AgentIdentity::from(name));
+            endings.spawned(
+                &key,
+                &tagged(name, HelperKind::Started(HelperContext::Fresh, life)),
+            );
+            let retired = endings.retires();
+            endings.run_started(&key);
+            endings.run_ended_after(&key, Terminal::Limit { steps: 10 }, 10);
+            endings.run_started_as(&key, RunStart::Status);
+            endings.run_ended(&key, Terminal::Completed("my status".into()));
+            endings.checkpoint_decided(&key, true);
+            endings.checkpoint_stopped(&key, 10, "it loops".into(), "my status".into());
+            assert_eq!(
+                rx.try_recv().unwrap().how,
+                How::CheckpointStopped {
+                    steps: 10,
+                    reason: "it loops".into(),
+                    status: "my status".into(),
+                }
+            );
+            assert!(endings.is_live(&key) && !endings.settled(&key), "{name}");
+            assert!(!endings.at_work(&key), "{name}: idle");
+            assert_eq!(endings.retires(), retired, "{name}: none retired");
+            // Its parent's message.
+            endings.run_started(&key);
+            endings.run_ended(&key, next);
+            let how = rx.try_recv().unwrap().how;
+            match (name, how) {
+                ("loop", How::Done { answer }) => {
+                    assert_eq!(answer, "the answer");
+                    assert!(endings.settled(&key));
+                    assert_eq!(endings.retires(), retired + 1);
+                }
+                ("flop", How::Failed { reason }) => assert_eq!(reason, "a 500"),
+                ("w1", How::WentIdle { answer, .. }) => {
+                    assert_eq!(answer, "more");
+                    assert!(endings.is_live(&key));
+                }
+                (name, how) => panic!("{name}: {how:?}"),
             }
-        );
-        assert!(endings.settled(&stopped) && !endings.is_live(&stopped));
-        // A member stays.
-        let member = HelperKey::new(MobId::from("tui"), AgentIdentity::from("w1"));
+        }
+    }
+
+    /// A fresh fork's first run at its limit is the engine's: it retires
+    /// the fork, so no checkpoint starts; the fork is settled with nothing
+    /// told (its parent has the engine's note), and the user's line is the
+    /// daemon's ([`LimitReached::fork_retired`]).
+    #[test]
+    fn a_fork_s_first_run_at_its_limit_is_no_checkpoint() {
+        use crate::mobs::{HelperContext, HelperKind, HelperLife};
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (limits_tx, mut limits) = mpsc::unbounded_channel();
+        let endings = Arc::new(HelperEndings::delivering(Some(tx), Some(limits_tx)));
+        for (name, life) in [("kid", HelperLife::Single), ("kept", HelperLife::Kept)] {
+            let key = HelperKey::new(MobId::from("tui"), AgentIdentity::from(name));
+            endings.spawned(
+                &key,
+                &tagged(name, HelperKind::Started(HelperContext::Fork, life)),
+            );
+            endings.first_run_told_by_engine(&key);
+            endings.run_started(&key);
+            endings.run_ended_after(&key, Terminal::Limit { steps: 10 }, 10);
+            let reached = limits.try_recv().unwrap();
+            assert!(reached.fork_retired && reached.steps == 10, "{name}");
+            assert!(endings.settled(&key), "{name}");
+            assert!(rx.try_recv().is_err(), "{name}: nothing told");
+        }
+        // A fork's later run at its limit is a checkpoint as any.
+        let later = HelperKey::new(MobId::from("tui"), AgentIdentity::from("later"));
         endings.spawned(
-            &member,
+            &later,
             &tagged(
-                "w1",
-                HelperKind::Started(HelperContext::Fresh, HelperLife::Kept),
+                "later",
+                HelperKind::Started(HelperContext::Fork, HelperLife::Kept),
             ),
         );
-        endings.run_started(&member);
-        endings.run_ended(&member, Terminal::Limit { steps: 10 });
-        endings.checkpoint_stopped(&member, 10, "enough".into(), "s".into());
-        assert!(matches!(
-            rx.try_recv().unwrap().how,
-            How::CheckpointStopped { retired: false, .. }
-        ));
-        assert!(endings.is_live(&member));
+        endings.first_run_told_by_engine(&later);
+        endings.run_started(&later);
+        endings.run_ended(&later, Terminal::Completed("first".into()));
+        endings.run_started(&later);
+        endings.run_ended_after(&later, Terminal::Limit { steps: 10 }, 10);
+        assert!(!limits.try_recv().unwrap().fork_retired);
+        assert!(endings.is_live(&later));
+    }
+
+    /// The tail of the checkpoint tests: without a sink the limit is a
+    /// failure.
+    #[test]
+    fn without_a_checkpoint_sink_a_limit_is_a_failure() {
+        use crate::mobs::{HelperContext, HelperKind, HelperLife};
+        let key = HelperKey::new(MobId::from("tui"), AgentIdentity::from("scout"));
         // Without a checkpoint sink the limit is a failure.
         let (plain, mut told) = super::tests::endings();
         plain.spawned(
@@ -2006,12 +2328,12 @@ mod tests {
         use crate::mobs::{HelperContext, HelperKind, HelperLife};
         let mut helper = followed(HelperKind::Started(HelperContext::Fresh, HelperLife::Kept));
         assert!(helper.at_work(), "spawned and not run yet");
-        helper.run_started();
+        helper.run_started(RunStart::Other);
         helper.called(true);
         assert_eq!(helper.phase, working(true));
-        assert_eq!(helper.run_ended(None, true), RunEnd::Decide { run: 1 });
+        assert_eq!(helper.run_ended(None, 3, true), RunEnd::Decide { run: 1 });
         // A later run started before the first's end was decided.
-        helper.run_started();
+        helper.run_started(RunStart::Other);
         assert_eq!(helper.phase, working(false));
         assert_eq!(helper.went_idle(1), None, "refused: run 2 replaced it");
         assert!(helper.at_work());
@@ -2024,8 +2346,8 @@ mod tests {
         assert_eq!(helper.phase, Phase::Idle);
         // A member not started by `assign` has no ending of its runs.
         let mut other = followed(HelperKind::Other);
-        other.run_started();
-        assert_eq!(other.run_ended(None, true), RunEnd::Nothing);
+        other.run_started(RunStart::Other);
+        assert_eq!(other.run_ended(None, 3, true), RunEnd::Nothing);
     }
 
     /// Restored with no run, a helper is idle; once a run started that is
@@ -2038,43 +2360,78 @@ mod tests {
         restored.restored_idle();
         assert_eq!(restored.phase, Phase::Idle);
         let mut ran = followed(kind);
-        ran.run_started();
+        ran.run_started(RunStart::Other);
         ran.restored_idle();
         assert_eq!(ran.phase, working(false));
     }
 
-    /// A run at its limit opens the checkpoint through the status run
-    /// after it; their ends are nothing; the checkpoint's continue holds
-    /// the current run and the next run leaves it. Without a checkpoint
-    /// the limit is decided as any end.
+    /// A run at its limit opens the checkpoint; a run queued ahead of the
+    /// status run adds its steps, the status run is known by its input, and
+    /// their ends are nothing; once decided and the status run over, the
+    /// helper is idle and the next run (the continue) leaves it. Without a
+    /// checkpoint the limit is decided as any end.
     #[test]
     fn a_checkpoint_holds_its_runs_and_the_next_run_leaves_it() {
         use crate::mobs::{HelperContext, HelperKind, HelperLife};
         let kind = HelperKind::Started(HelperContext::Fresh, HelperLife::Single);
         let mut helper = followed(kind);
-        helper.run_started();
+        helper.run_started(RunStart::Other);
         assert_eq!(
-            helper.run_ended(Some(7), true),
-            RunEnd::Checkpoint { run: 1, steps: 7 }
+            helper.run_ended(Some(7), 7, true),
+            RunEnd::Checkpoint {
+                steps: 7,
+                continued: false
+            }
         );
-        assert_eq!(helper.phase, Phase::Checkpoint { through: 2 });
+        assert_eq!(helper.phase, Phase::checkpoint());
         assert!(helper.at_work());
-        helper.run_started();
+        // A run queued ahead of the status request.
+        helper.run_started(RunStart::Other);
+        assert_eq!(helper.run_ended(Some(7), 7, true), RunEnd::Nothing);
+        assert_eq!(helper.checkpoint_extra(), 7);
+        helper.run_started(RunStart::Status);
         helper.called(true);
         assert_eq!(
             helper.phase,
-            Phase::Checkpoint { through: 2 },
+            Phase::Checkpoint {
+                status: StatusRun::Running(3),
+                extra: 7,
+                decided: false
+            },
             "the status run"
         );
-        assert_eq!(helper.run_ended(None, true), RunEnd::Nothing);
-        helper.hold_checkpoint();
-        assert_eq!(helper.phase, Phase::Checkpoint { through: 2 });
-        helper.run_started();
+        assert_eq!(helper.run_ended(None, 1, true), RunEnd::Nothing);
+        assert!(helper.at_work(), "not decided yet");
+        helper.checkpoint_decided(true);
+        assert_eq!(helper.phase, Phase::Idle);
+        helper.run_started(RunStart::Continue);
         assert_eq!(helper.phase, working(false), "the continued run");
-        assert_eq!(helper.run_ended(None, true), RunEnd::Decide { run: 3 });
+        assert_eq!(
+            helper.run_ended(Some(7), 7, true),
+            RunEnd::Checkpoint {
+                steps: 7,
+                continued: true
+            }
+        );
         let mut plain = followed(kind);
-        plain.run_started();
-        assert_eq!(plain.run_ended(Some(7), false), RunEnd::Decide { run: 1 });
+        plain.run_started(RunStart::Other);
+        assert_eq!(
+            plain.run_ended(Some(7), 7, false),
+            RunEnd::Decide { run: 1 }
+        );
+    }
+
+    /// The checkpoint's runs are known by their inputs' words.
+    #[test]
+    fn a_run_s_start_is_known_by_its_input() {
+        let request = crate::daemon::checkpoint::status_request(10);
+        assert_eq!(RunStart::of(Some(&request)), RunStart::Status);
+        assert_eq!(
+            RunStart::of(Some(crate::daemon::checkpoint::CONTINUE_INSTRUCTION)),
+            RunStart::Continue
+        );
+        assert_eq!(RunStart::of(Some("fix the parser")), RunStart::Other);
+        assert_eq!(RunStart::of(None), RunStart::Other);
     }
 
     /// The engine tells a fresh fork's first run; its outcome on record
@@ -2093,7 +2450,7 @@ mod tests {
             "refused: its own first run's"
         );
         assert_eq!(fork.fork, ForkNews::FirstRun);
-        fork.run_started();
+        fork.run_started(RunStart::Other);
         assert_eq!(fork.outcome_recorded(false), None, "still running");
         assert_eq!(fork.fork, ForkNews::Recorded { first_run: true });
         let idle = fork.went_idle(1).unwrap();

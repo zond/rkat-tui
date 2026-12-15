@@ -2,6 +2,34 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- A helper's checkpoint no longer stops it with "its status could not be
+  read: it did not answer in time" while it is still working. A message
+  its parent sent while it worked ran first, as a whole run of work, and
+  that run counted against the three minutes the status had. The status
+  now has 15 minutes, counted from the moment its own run starts, and the
+  runs that came first count into the steps the checkpoint reviews. The
+  agent's own checkpoint counts them the same way.
+- The status run of a helper's checkpoint is no longer taken for the
+  helper finishing with its status as its answer. Before, the helper was
+  retired and the review's verdict was dropped without a word. If a
+  verdict now finds that the helper ended in the meantime, you see a
+  line saying so.
+- A fork whose first run reaches the step limit is now reported in one
+  plain line: the engine retired the fork. It used to read "runtime for
+  session … terminated: member retire" or "cancelled; nothing continues".
+
+### Changed
+
+- A single-use helper stopped at its checkpoint stays seated and idle,
+  the same as a kept one. This applies to a STOP verdict, to the limit on
+  automatic continues, to a status that could not be read and to a helper
+  that could not be told to go on. It is no longer retired. Its parent is
+  told why, with its status when there is one, and that a message makes
+  it go on or `retire_helper` lets it go. When the work a message starts
+  finishes, the helper is done and retired as before.
+
 ## [0.1.21] - 2026-12-14
 
 ### Fixed

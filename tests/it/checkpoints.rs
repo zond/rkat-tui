@@ -749,64 +749,184 @@ async fn an_assigned_helper_at_its_limit_is_continued_and_finishes_once() {
     daemon.stop().await;
 }
 
-/// An `assign` helper stopped at its checkpoint: its parent is told in
-/// plain words why, with its status as its answer, and it is retired; the
-/// user's line names it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_assigned_helper_stopped_at_its_checkpoint_is_retired_and_its_parent_told_why() {
+/// How a helper's checkpoint stops it, in the tests below.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum StopBy {
+    /// The review says STOP.
+    Review,
+    /// Automatic continues are off (`agent.checkpoint_continues=0`): no
+    /// review.
+    Cap,
+    /// Its status run does not answer within the status wait (a short one
+    /// here, `Setup::status_wait`); its model call is held until the test
+    /// lets it go, after the stop.
+    StatusLate,
+}
+
+/// Whether the request `messages` answers a message holding `marker`
+/// (a peer's comes as a comms notice, the request's last message).
+fn answers_note(messages: &[Message], marker: &str) -> bool {
+    matches!(messages.last(), Some(Message::SystemNotice(_)))
+        && format!("{:?}", messages.last()).contains(marker)
+}
+
+/// Whether the request `messages` answers the note that a parent's helper
+/// stopped at its checkpoint.
+fn told_stopped(messages: &[Message]) -> bool {
+    common::run_inputs(messages).contains("stopped at its checkpoint")
+}
+
+/// The helper `scout`'s notes to its parent, once each.
+fn notes_of_scout(llm: &ScriptedLlmClient) -> Vec<String> {
+    llm.recorded()
+        .iter()
+        .filter(|r| !common::is_helper(&r.messages, "HELPER-TASK") && !is_review(&r.messages))
+        .flat_map(|r| user_texts(&r.messages))
+        .filter(|t| t.contains("Your helper `scout`"))
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+/// An `assign` helper (single-use) stopped at its checkpoint `by` each
+/// route: it stays seated, idle; the user's line says why; its parent is
+/// told why, with its status when there is one (no status section when
+/// there is none), that a message makes it go on and that `retire_helper`
+/// lets it go. The parent's message then starts an ordinary run: its
+/// answer finishes the helper, the parent is told once that it finished,
+/// and it is retired. A status run that ends late (held past the wait)
+/// ends nothing.
+async fn a_stopped_helper_stays_and_a_message_finishes_it(by: StopBy) {
     let ws = workspace();
-    let step = scripted(|messages, reads| {
-        if is_review(messages) {
-            return Step::Text("STOP: the helper repeats one read.");
-        }
-        if common::is_helper(messages, "HELPER-TASK") {
-            if asked_status(messages) {
-                return Step::Text(STATUS);
+    // The parent's answer to the stop note waits for this.
+    let nudge = Arc::new(tokio::sync::Notify::new());
+    // The status run's model call waits for this (`StopBy::StatusLate`).
+    let status = Arc::new(tokio::sync::Notify::new());
+    let step = {
+        let nudge = Arc::clone(&nudge);
+        let status = Arc::clone(&status);
+        let reads = Arc::new(AtomicUsize::new(0));
+        Step::Dynamic(Arc::new(move |messages: &[Message]| {
+            if is_review(messages) {
+                return Step::Text("STOP: the helper repeats one read.");
             }
-            return read(reads);
-        }
-        if last_is_user(messages, "Your helper `scout`") {
-            return Step::Text("NOTED");
-        }
-        if common::after(messages, "a1") {
-            return Step::Text("PARENT WAITS");
-        }
-        common::assign("a1", "scout", TASK)
-    });
-    let llm = ScriptedLlmClient::new(vec![step; 60]);
-    let mut rig = Attached::start_with(&ws.root, &llm, setup(&[])).await;
+            if is_gate_review(messages) {
+                return Step::Text("ALLOW");
+            }
+            if common::is_helper(messages, "HELPER-TASK") {
+                if asked_status(messages) {
+                    return match by {
+                        StopBy::StatusLate => {
+                            Step::Gated(Arc::clone(&status), Box::new(Step::Text(STATUS)))
+                        }
+                        StopBy::Review | StopBy::Cap => Step::Text(STATUS),
+                    };
+                }
+                if answers_note(messages, "NUDGE") {
+                    return Step::Text("HELPER-ANSWER");
+                }
+                return read(&reads);
+            }
+            let all = format!("{messages:?}");
+            let has = |id: &str| all.contains(&format!("\"{id}\""));
+            if common::told_finished(messages) {
+                return Step::Text("NOTED");
+            }
+            if !has("a1") {
+                return common::assign("a1", "scout", TASK);
+            }
+            if told_stopped(messages) && !has("pp0") {
+                return Step::Gated(
+                    Arc::clone(&nudge),
+                    Box::new(Step::Tool {
+                        id: "pp0",
+                        name: "contacts",
+                        args: json!({}),
+                    }),
+                );
+            }
+            if common::after(messages, "pp0") && !has("m1") {
+                return Step::Tool {
+                    id: "m1",
+                    name: "send_message",
+                    args: json!({
+                        "peer_id": crate::assign::peer_id(messages, "scout").unwrap_or_default(),
+                        "body": "NUDGE: finish with what you have",
+                        "handling_mode": "queue",
+                    }),
+                };
+            }
+            if common::after(messages, "m1") {
+                return Step::Text("NUDGED");
+            }
+            Step::Text("PARENT WAITS")
+        }))
+    };
+    let llm = ScriptedLlmClient::new(vec![step; 80]);
+    let extra: &[&str] = match by {
+        StopBy::Cap => &["--set", "agent.checkpoint_continues=0"],
+        StopBy::Review | StopBy::StatusLate => &[],
+    };
+    let setup = Setup {
+        status_wait: (by == StopBy::StatusLate).then_some(std::time::Duration::from_secs(2)),
+        ..setup(extra)
+    };
+    let mut rig = Attached::start_with(&ws.root, &llm, setup).await;
     rig.send(Effect::StartTurn("go".into()));
     let _ = rig.turn_finished_in_steps(STEPS).await;
-    // The helper's steps are the scripted model's, not the client's.
-    common::until_in_steps(&llm, STEPS, || {
-        llm.recorded()
-            .iter()
-            .any(|r| last_is_user(&r.messages, "Your helper `scout` stopped at its checkpoint"))
-    })
-    .await;
-    rig.saw(|m| {
-        notice(
-            m,
-            "helper `scout`: checkpoint after 10 steps: stopped (the helper repeats one read); its parent is told",
-        )
-    })
-    .await;
-    let note = llm
-        .recorded()
-        .iter()
-        .find_map(|r| {
-            user_texts(&r.messages)
-                .into_iter()
-                .find(|t| t.contains("Your helper `scout` stopped at its checkpoint"))
-        })
-        .unwrap();
-    assert!(
-        note.contains("after 10 steps and was not continued: the helper repeats one read")
-            && note.contains(STATUS)
-            && note.contains("It is retired"),
-        "{note}"
+    let (reason, line_reason) = match by {
+        StopBy::Review => ("the helper repeats one read", "the helper repeats one read"),
+        StopBy::Cap => (
+            "automatic continues are off (agent.checkpoint_continues is 0)",
+            "automatic continues are off: agent.checkpoint_continues is 0",
+        ),
+        StopBy::StatusLate => (
+            "its status could not be read: it did not answer in time",
+            "its status could not be read: it did not answer in time",
+        ),
+    };
+    let line = format!(
+        "helper `scout`: checkpoint after 10 steps: stopped ({line_reason}); its parent is told"
     );
+    rig.saw_in_steps(STEPS, |m| notice(m, &line)).await;
+    common::until_in_steps(&llm, STEPS, || {
+        llm.recorded().iter().any(|r| told_stopped(&r.messages))
+    })
+    .await;
+    // Seated, its parent's answer held.
     let connection = rig.daemon.connect().await;
+    let members = connection
+        .call("mob/members", json!({"mob_id": "tui"}))
+        .await
+        .unwrap();
+    assert!(members.to_string().contains("\"scout\""), "{members}");
+    let notes = notes_of_scout(&llm);
+    assert_eq!(notes.len(), 1, "{notes:#?}");
+    let tail = "It is still seated, idle: message it with `send_message` to have it go on, or retire it with `retire_helper` if you no longer want it.";
+    let head = format!(
+        "Your helper `scout` stopped at its checkpoint after 10 steps and was not continued: {reason}."
+    );
+    let expected = match by {
+        StopBy::StatusLate => format!("{head} {tail}"),
+        StopBy::Review | StopBy::Cap => format!("{head} Its last status:\n\n{STATUS}\n\n{tail}"),
+    };
+    assert!(notes[0].contains(&expected), "{notes:#?}");
+    // The late status run ends now: no ending.
+    status.notify_one();
+    nudge.notify_one();
+    common::until_in_steps(&llm, STEPS, || {
+        common::parent_told(&llm, "HELPER-TASK", "scout")
+    })
+    .await;
+    let notes = notes_of_scout(&llm);
+    assert_eq!(notes.len(), 2, "{notes:#?}");
+    assert!(
+        notes
+            .iter()
+            .any(|n| n
+                .contains("Your helper `scout` finished its task. Its answer:\n\nHELPER-ANSWER")),
+        "{notes:#?}"
+    );
     common::until_async(async || {
         let members = connection
             .call("mob/members", json!({"mob_id": "tui"}))
@@ -815,8 +935,439 @@ async fn an_assigned_helper_stopped_at_its_checkpoint_is_retired_and_its_parent_
         !members.to_string().contains("\"scout\"")
     })
     .await;
-    assert!(!llm.recorded().iter().any(|r| told_to_go_on(&r.messages)));
+    let recorded = llm.recorded();
+    assert!(!recorded.iter().any(|r| told_to_go_on(&r.messages)));
+    assert_eq!(
+        recorded.iter().filter(|r| is_review(&r.messages)).count(),
+        usize::from(by == StopBy::Review),
+        "reviews"
+    );
+    assert_eq!(
+        recorded
+            .iter()
+            .filter(|r| common::is_helper(&r.messages, "HELPER-TASK") && asked_status(&r.messages))
+            .count(),
+        1
+    );
     drop(connection);
+    rig.quit().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_helper_stopped_by_its_review_stays_and_a_message_finishes_it() {
+    a_stopped_helper_stays_and_a_message_finishes_it(StopBy::Review).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_helper_stopped_by_the_cap_stays_and_a_message_finishes_it() {
+    a_stopped_helper_stays_and_a_message_finishes_it(StopBy::Cap).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_helper_whose_status_is_late_stays_and_a_message_finishes_it() {
+    a_stopped_helper_stays_and_a_message_finishes_it(StopBy::StatusLate).await;
+}
+
+/// Whether `messages` are a review by the gate's classifier.
+fn is_gate_review(messages: &[Message]) -> bool {
+    messages.iter().any(
+        |m| matches!(m, Message::System(system) if system.content.contains("security monitor")),
+    )
+}
+
+/// Whether `messages` are a request of the fork whose task names
+/// `FORK-TASK` (its parent's requests after the `assign` call `f1` carry
+/// that call's result; its first request names no `FORK-TASK`).
+fn is_fork(messages: &[Message]) -> bool {
+    !is_review(messages)
+        && !is_gate_review(messages)
+        && user_texts(messages).concat().contains("FORK-TASK")
+        && !messages.iter().any(|m| {
+            matches!(m, Message::ToolResults { results, .. }
+            if results.iter().any(|r| r.tool_use_id == "f1"))
+        })
+}
+
+/// A single-use fork (`assign` with `context: "fork"`) whose first run
+/// reaches its limit: the engine counts that run as a failed job turn and
+/// retires the fork at once (its `fork_off` supervisor,
+/// `retire_failed_fork_child`), so the daemon starts no checkpoint: no
+/// status request, no review. The user reads one plain line saying the
+/// engine retired the fork at the step limit; its parent is told once, by
+/// the engine's own note, none of ours. Pinned as the engine behaves on
+/// 0.9.21.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_fork_at_its_limit_in_its_first_run_is_retired_by_the_engine_before_its_status() {
+    let ws = workspace();
+    let step = scripted(|messages, reads| {
+        if is_review(messages) {
+            return Step::Text("CONTINUE: the fork reads on.");
+        }
+        if is_gate_review(messages) {
+            return Step::Text("ALLOW");
+        }
+        if is_fork(messages) {
+            if asked_status(messages) {
+                return Step::Text(STATUS);
+            }
+            return read(reads);
+        }
+        if !format!("{messages:?}").contains("\"f1\"") {
+            return common::fork("f1", "kid", "FORK-TASK: read the notes", false);
+        }
+        Step::Text("NOTED")
+    });
+    let llm = ScriptedLlmClient::new(vec![step; 40]);
+    let mut rig = Attached::start_with(&ws.root, &llm, setup(&[])).await;
+    rig.send(Effect::StartTurn("go".into()));
+    let _ = rig.turn_finished_in_steps(STEPS).await;
+    rig.saw_in_steps(STEPS, |m| {
+        notice(
+            m,
+            "helper `kid`: its first run reached the step limit after 10 steps, so the engine retired the fork (no checkpoint for a fork's first run); its parent is told by the engine",
+        )
+    })
+    .await;
+    let connection = rig.daemon.connect().await;
+    common::until_async(async || {
+        let members = connection
+            .call("mob/members", json!({"mob_id": "tui"}))
+            .await
+            .unwrap();
+        !members.to_string().contains("\"kid\"")
+    })
+    .await;
+    let recorded = llm.recorded();
+    let fork: Vec<String> = recorded
+        .iter()
+        .filter(|r| is_fork(&r.messages))
+        .map(|r| {
+            format!("{:?}", r.messages.last())
+                .chars()
+                .take(120)
+                .collect()
+        })
+        .collect();
+    assert_eq!(
+        fork.len(),
+        10,
+        "the fork's one run, to its limit: {fork:#?}"
+    );
+    assert!(!recorded.iter().any(|r| asked_status(&r.messages)));
+    assert!(!recorded.iter().any(|r| is_review(&r.messages)));
+    // Its parent is told by the engine (its fork_off job's note), once;
+    // no note of ours.
+    common::until_in_steps(&llm, STEPS, || {
+        llm.recorded()
+            .iter()
+            .any(|r| !is_fork(&r.messages) && format!("{:?}", r.messages).contains("fork_off"))
+    })
+    .await;
+    rig.drain();
+    let ours = llm
+        .recorded()
+        .iter()
+        .flat_map(|r| user_texts(&r.messages))
+        .any(|t| t.contains("Your helper `kid`"));
+    assert!(!ours, "a note of ours reached the parent");
+    let notices = rig.notices();
+    assert!(
+        !notices.contains("helper `kid`: checkpoint") && !notices.contains("member retire"),
+        "{notices}"
+    );
+    drop(connection);
+    rig.quit().await;
+}
+
+/// Whether the request answers a peer message holding `PARENT-NOTE` (the
+/// engine appends it as a comms notice, the request's last message).
+fn answers_parent_note(messages: &[Message]) -> bool {
+    matches!(messages.last(), Some(Message::SystemNotice(_)))
+        && format!("{:?}", messages.last()).contains("PARENT-NOTE")
+}
+
+/// A message its parent sent to a working `assign` helper (`send_message`,
+/// `handling_mode: "queue"`, the normal mode) is waiting as the helper's
+/// run reaches its limit. The engine has no route ahead of a queued input
+/// (`HandlingMode` is `Queue` or `Steer`), so it starts the helper's next
+/// run on that message, with its tools, ahead of the checkpoint's status
+/// request queued after it, and that run goes on to its own limit. The
+/// checkpoint holds that run and knows the status run by its input:
+///
+/// - the message is not lost: its run comes before the status;
+/// - the queued run's end starts no second checkpoint, and its steps count
+///   into the review's (the user's line says 20);
+/// - the status run's end is never the helper finishing with its status
+///   as its answer: with the review held, the parent is told nothing and
+///   the helper stays seated;
+/// - the verdict is applied (continued), and the helper's real answer is
+///   the one its parent is told, once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_message_queued_for_a_helper_runs_before_its_status_and_counts_into_its_checkpoint() {
+    let ws = workspace();
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let review = Arc::new(tokio::sync::Notify::new());
+    let step = {
+        let gate = Arc::clone(&gate);
+        let review = Arc::clone(&review);
+        let reads = Arc::new(AtomicUsize::new(0));
+        Step::Dynamic(Arc::new(move |messages: &[Message]| {
+            if is_review(messages) {
+                return Step::Gated(
+                    Arc::clone(&review),
+                    Box::new(Step::Text("CONTINUE: the helper reads on.")),
+                );
+            }
+            if common::is_helper(messages, "HELPER-TASK") {
+                if asked_status(messages) {
+                    return Step::Text(STATUS);
+                }
+                if told_to_go_on(messages) {
+                    return Step::Text("HELPER-ANSWER");
+                }
+                // Its fifth call waits for its parent's message.
+                let n = reads.load(Ordering::Relaxed);
+                let step = read(&reads);
+                if n == 4 {
+                    return Step::Gated(Arc::clone(&gate), Box::new(step));
+                }
+                return step;
+            }
+            let all = format!("{messages:?}");
+            let has = |id: &str| all.contains(&format!("\"{id}\""));
+            if !has("a1") {
+                return common::assign("a1", "scout", TASK);
+            }
+            if common::after(messages, "a1") && !has("pp0") {
+                return Step::Tool {
+                    id: "pp0",
+                    name: "contacts",
+                    args: json!({}),
+                };
+            }
+            if common::after(messages, "pp0") && !has("m1") {
+                return Step::Tool {
+                    id: "m1",
+                    name: "send_message",
+                    args: json!({
+                        "peer_id": crate::assign::peer_id(messages, "scout").unwrap_or_default(),
+                        "body": "PARENT-NOTE: also check the notes twice",
+                        "handling_mode": "queue",
+                    }),
+                };
+            }
+            Step::Text("NOTED")
+        }))
+    };
+    let llm = ScriptedLlmClient::new(vec![step; 60]);
+    let mut rig = Attached::start_with(&ws.root, &llm, setup(&[])).await;
+    rig.send(Effect::StartTurn("go".into()));
+    // The parent's message is sent while the helper's fifth call waits.
+    common::until_in_steps(&llm, STEPS, || {
+        llm.recorded()
+            .iter()
+            .any(|r| common::after(&r.messages, "m1"))
+    })
+    .await;
+    gate.notify_one();
+    // The status run: its model call answered (its review is held).
+    common::until_in_steps(&llm, STEPS, || {
+        llm.recorded()
+            .iter()
+            .any(|r| common::is_helper(&r.messages, "HELPER-TASK") && asked_status(&r.messages))
+    })
+    .await;
+    // Its end is the checkpoint's: the helper is seated while the review
+    // is held (the proof that its end was not read as a finish is below:
+    // the one note its parent gets carries its real answer, which only
+    // the continue run gives).
+    let connection = rig.daemon.connect().await;
+    let members = connection
+        .call("mob/members", json!({"mob_id": "tui"}))
+        .await
+        .unwrap();
+    assert!(members.to_string().contains("\"scout\""), "{members}");
+    review.notify_one();
+    rig.saw_in_steps(STEPS, |m| {
+        notice(
+            m,
+            "helper `scout`: checkpoint after 20 steps: continuing (the helper reads on)",
+        )
+    })
+    .await;
+    common::until_in_steps(&llm, STEPS, || {
+        common::parent_told(&llm, "HELPER-TASK", "scout")
+    })
+    .await;
+    let told = notes_of_scout(&llm);
+    assert_eq!(told.len(), 1, "{told:#?}");
+    assert!(
+        told[0].contains("Your helper `scout` finished its task. Its answer:\n\nHELPER-ANSWER"),
+        "{told:#?}"
+    );
+    let recorded = llm.recorded();
+    let helper: Vec<_> = recorded
+        .iter()
+        .filter(|r| common::is_helper(&r.messages, "HELPER-TASK"))
+        .collect();
+    let noted = helper
+        .iter()
+        .position(|r| answers_parent_note(&r.messages))
+        .unwrap();
+    let asked = helper
+        .iter()
+        .position(|r| asked_status(&r.messages))
+        .unwrap();
+    // The first run: its ten calls, the message not read in it.
+    assert_eq!(noted, 10, "the message starts the run after the limit");
+    // The message's run: its own ten calls, with tools, before the status.
+    assert_eq!(asked, 20, "the status is asked after the message's run");
+    assert!(
+        helper[noted..asked]
+            .iter()
+            .all(|r| r.tool_choice != meerkat_core::ToolChoice::None)
+    );
+    assert_eq!(
+        helper.iter().filter(|r| asked_status(&r.messages)).count(),
+        1
+    );
+    // One checkpoint (one review), the helper told to go on once.
+    assert_eq!(
+        recorded.iter().filter(|r| is_review(&r.messages)).count(),
+        1
+    );
+    assert_eq!(
+        helper.iter().filter(|r| told_to_go_on(&r.messages)).count(),
+        1
+    );
+    drop(connection);
+    rig.quit().await;
+}
+
+/// The agent's own checkpoint with a peer's message queued for it while it
+/// works (its helper's `send_message`, `handling_mode: "queue"`): the
+/// engine runs that message before the status request, as for a helper.
+/// The message is answered (not lost), its run starts no second
+/// checkpoint, its step counts into the review's (11, the user's line
+/// says), the status is asked once, after it, and the verdict continues
+/// the agent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_message_queued_for_the_agent_runs_before_its_status_and_counts_into_its_checkpoint() {
+    let ws = workspace();
+    // The agent's fifth read waits until its helper's message was sent.
+    let gate = Arc::new(tokio::sync::Notify::new());
+    // The helper's last answer waits until the test is over.
+    let helper_done = Arc::new(tokio::sync::Notify::new());
+    let step = {
+        let gate = Arc::clone(&gate);
+        let helper_done = Arc::clone(&helper_done);
+        let reads = Arc::new(AtomicUsize::new(0));
+        Step::Dynamic(Arc::new(move |messages: &[Message]| {
+            if is_review(messages) {
+                return Step::Text("CONTINUE: the agent reads on.");
+            }
+            if is_gate_review(messages) {
+                return Step::Text("ALLOW");
+            }
+            let all = format!("{messages:?}");
+            let has = |id: &str| all.contains(&format!("\"{id}\""));
+            if common::is_helper(messages, "HELPER-TASK") {
+                if !has("pp0") {
+                    return Step::Tool {
+                        id: "pp0",
+                        name: "contacts",
+                        args: json!({}),
+                    };
+                }
+                if !has("m1") {
+                    return Step::Tool {
+                        id: "m1",
+                        name: "send_message",
+                        args: json!({
+                            "peer_id": crate::assign::peer_id(messages, "main-").unwrap_or_default(),
+                            "body": "PEER-NOTE: the notes moved",
+                            "handling_mode": "queue",
+                        }),
+                    };
+                }
+                return Step::Gated(
+                    Arc::clone(&helper_done),
+                    Box::new(Step::Text("HELPER-DONE")),
+                );
+            }
+            if asked_status(messages) {
+                return Step::Text(STATUS);
+            }
+            if told_to_go_on(messages) {
+                return Step::Text("AGENT-DONE");
+            }
+            if answers_note(messages, "PEER-NOTE") {
+                return Step::Text("NOTED");
+            }
+            if !has("a1") {
+                return common::assign("a1", "scout", TASK);
+            }
+            let n = reads.load(Ordering::Relaxed);
+            let step = read(&reads);
+            if n == 4 {
+                return Step::Gated(Arc::clone(&gate), Box::new(step));
+            }
+            step
+        }))
+    };
+    let llm = ScriptedLlmClient::new(vec![step; 60]);
+    let mut rig = Attached::start_with(&ws.root, &llm, setup(&[])).await;
+    rig.send(Effect::StartTurn("go".into()));
+    common::until_in_steps(&llm, STEPS, || {
+        llm.recorded().iter().any(|r| {
+            common::is_helper(&r.messages, "HELPER-TASK") && common::after(&r.messages, "m1")
+        })
+    })
+    .await;
+    gate.notify_one();
+    rig.saw_in_steps(STEPS, |m| {
+        notice(
+            m,
+            "checkpoint after 11 steps: continuing (the agent reads on)",
+        )
+    })
+    .await;
+    common::until_in_steps(&llm, STEPS, || {
+        llm.recorded().iter().any(|r| told_to_go_on(&r.messages))
+    })
+    .await;
+    let agent: Vec<_> = llm
+        .recorded()
+        .into_iter()
+        .filter(|r| {
+            !common::is_helper(&r.messages, "HELPER-TASK")
+                && !is_review(&r.messages)
+                && !is_gate_review(&r.messages)
+        })
+        .collect();
+    let noted = agent
+        .iter()
+        .position(|r| answers_note(&r.messages, "PEER-NOTE"))
+        .unwrap();
+    let asked = agent
+        .iter()
+        .position(|r| asked_status(&r.messages))
+        .unwrap();
+    assert_eq!(noted, 10, "the message starts the run after the limit");
+    assert_eq!(asked, 11, "the status is asked after the message's run");
+    assert_eq!(
+        agent.iter().filter(|r| asked_status(&r.messages)).count(),
+        1
+    );
+    assert_eq!(
+        llm.recorded()
+            .iter()
+            .filter(|r| is_review(&r.messages))
+            .count(),
+        1
+    );
+    no_engine_words(&rig);
+    helper_done.notify_one();
     rig.quit().await;
 }
 

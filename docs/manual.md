@@ -307,11 +307,21 @@ the daemon's, not yours: its calls that would ask you are asked only while
 a client is attached to the agent, and denied otherwise (you are told at
 your next attach).
 
+A message that reached the agent while it worked (a helper's, say) is
+answered before the status is asked, as a run of its own. The status is
+asked after that run, and that run's model calls count into the steps
+the line reports. The status has 15 minutes from the start of its own
+run.
+
 Helpers (every kind `assign` starts) have checkpoints too. A stopped
-single-use helper is retired and its parent gets its status as the
-answer; a stopped kept helper stays seated and idle, and its parent is
-told. A daemon stop during a checkpoint leaves the agent idle at the next
-start; say "continue". A change of `agent.checkpoint_steps` applies to
+helper, single-use or kept, stays seated and idle. Its parent is told
+why, with the helper's status when it could be read. A message from the
+parent makes the helper go on, and `retire_helper` lets it go. A
+single-use helper is retired once the work that message started
+finishes. A fork whose first run reaches the limit has no checkpoint:
+the engine retires the fork, one line says so, and its parent gets the
+engine's note. A daemon stop during a checkpoint leaves the agent idle at
+the next start; say "continue". A change of `agent.checkpoint_steps` applies to
 conversations and helpers started afterwards. Neither setting can come
 from a project's `.rkat/tui.toml`. `/auto stats` counts checkpoints, and
 the audit log has a `checkpoint` and a `checkpoint_verdict` line for each.
@@ -1479,8 +1489,10 @@ single-use helper then answers it before it is retired.
 
 ### How the parent hears of it
 
-However a helper ends (finished, failed, stopped by you, stopped at its
-checkpoint, ended with the daemon), its parent is told once, at once. A
+However a helper ends (finished, failed, stopped by you, ended with the
+daemon), its parent is told once, at once. A helper stopped at its
+checkpoint has not ended (it stays seated), and its parent is told that
+too. A
 kept helper's parent is told each time it goes idle instead. An answer
 over 4 000 characters is cut, and the full text is written to the
 agent's scratch directory. A running parent reads the note at its next

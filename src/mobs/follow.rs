@@ -281,10 +281,12 @@ impl Follower<'_> {
         // its answer (`super::direct`).
         let user_run = registry.direct().on_event(key, &envelope.payload);
         match &envelope.payload {
-            AgentEvent::RunStarted { .. } => {
+            AgentEvent::RunStarted { input, .. } => {
                 seen.steps = 0;
                 registry.ran(key, true);
-                registry.endings().run_started(key);
+                // The checkpoint's own runs are known by their input.
+                let start = super::endings::RunStart::of(input.prompt_text().as_deref());
+                registry.endings().run_started_as(key, start);
                 if user_run {
                     registry.endings().user_started(key);
                 }
@@ -313,7 +315,7 @@ impl Follower<'_> {
             registry.direct().run_ended(key);
             registry
                 .endings()
-                .run_ended(key, counted(terminal, seen.steps));
+                .run_ended_after(key, counted(terminal, seen.steps), seen.steps);
         }
         observe(self.observer, tag, &envelope.payload).await;
     }

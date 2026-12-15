@@ -775,6 +775,9 @@ pub struct Setup {
     /// The waited note's decision also waits for this
     /// ([`DaemonOptions::with_waited_hold`]).
     pub waited_hold: Option<Arc<tokio::sync::Notify>>,
+    /// How long a checkpoint's status run may take from its start
+    /// (default [`rkat_tui::daemon::checkpoint::STATUS_WAIT`]).
+    pub status_wait: Option<Duration>,
 }
 
 impl Setup {
@@ -809,6 +812,10 @@ impl Setup {
         };
         let options = match &self.waited_hold {
             Some(hold) => options.with_waited_hold(Arc::clone(hold)),
+            None => options,
+        };
+        let options = match self.status_wait {
+            Some(wait) => options.with_status_wait(wait),
             None => options,
         };
         options

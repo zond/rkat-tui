@@ -60,7 +60,8 @@ the `##` section named after it):
 - **Helpers and mobs:** "P5 — Mobs (helpers as mob members)"; "Fork — the
   TUI's `fork` tool"; "Helper depth limit"; "P4: helpers, conversations and
   detach in attach mode"; "A team outlives a SIGKILL of its daemon"; "The
-  agent hands long work to helpers".
+  agent hands long work to helpers"; "Inputs queued ahead of a
+  checkpoint's status".
 - **The review batches:** the Claude Code parity work ("Editor keys to
   match Claude Code", "Esc, queued messages and commands to match Claude
   Code", "The external editor and its launch exemption", "The approval
@@ -179,6 +180,9 @@ the mob split are numbered in `docs/mob-split.md`, "Open engine asks"):
   clears it fixed, a per-member re-placement in the public API, the
   refusal on an event a host can act on: "A compaction refused for want
   of a placement, repaired by the daemon" (draft, not filed).
+- A `fork_off` child whose first run ends at the turn limit stays seated,
+  so that a host's checkpoint can continue it: "Inputs queued ahead of a
+  checkpoint's status" (draft, not filed).
 
 Withdrawn 2026-11-10, kept in their sections as a record: the governed
 realm (#2122; one daemon per workspace, one owner, a tunnel for remote
@@ -7227,3 +7231,63 @@ conversation gives no user line),
 `daemon::instructions::tests::a_record_another_daemon_may_have_made_untrue_is_not_trusted`,
 `state_fixtures::the_daemon_files_since_0_0_1_open` (a version 1 file
 through the new reader).
+
+## Inputs queued ahead of a checkpoint's status (probe, 2026-12-15)
+
+A user saw "helper `s8`: checkpoint after 100 steps: stopped (its status
+could not be read: it did not answer in time)". The helper was a fresh
+single-use helper on a real model.
+
+**What the engine does with queued inputs.** `HandlingMode` has only
+`Queue` and `Steer`; no public route puts an input ahead of the ones
+queued already. A message the parent sent while the helper worked
+(`send_message`, `handling_mode: "queue"`) starts the helper's next run,
+with its tools, before the status request queued after it. That run goes
+on to its own limit. The status waited for a whole run of work, so it
+used up the three minutes of `STATUS_WAIT`: holding that run's model call
+gave the user's exact line at 181 s. We then had a second defect: the
+daemon took "the run after the limit" for the status run, so it read
+the real status run's end as an ordinary end. The single-use helper was
+done with its status as its answer and retired, and the review's verdict
+found it gone and was dropped without a word.
+
+**The fix.** The status run is known by its own input
+(`RunStarted`'s `RunInput`, `daemon::checkpoint::is_status_request`;
+`mobs::endings::RunStart`), not as the next run. The runs before it are
+the checkpoint's: their ends are no endings, and their steps count into
+the review and the line. The checkpoint holds every run end until it is
+decided and its status run is over. `ask_status` passes the bounded turn
+an event channel of its own and counts `STATUS_WAIT` (now 15 minutes)
+from that run's `RunStarted`. A verdict that finds the helper gone says
+so (`Line::ended_meanwhile`). The owner decided that a stop never
+retires a helper: it stays seated and idle, and the parent is told why,
+how to go on (`send_message`) and how to let it go (`retire_helper`).
+The agent's own checkpoint had the same exposure and counts the queued
+runs the same way (`Checkpoints::add_steps`, from
+`daemon::approvals`).
+
+**A fork at its first-run limit.** The engine's `fork_off` supervisor
+reads a `wait_bounded` error as the job failing and calls
+`retire_failed_fork_child`. That retire cancels the queued status input
+(`cancel_active_runtime_turn_before_retire`), and the custodian sends the
+parent the failed note. The daemon now starts no checkpoint for it: it
+settles the fork and shows one line (`checkpoint::fork_retired_line`).
+The parent hears only the engine's note.
+
+Draft upstream ask (not filed): a `fork_off` child whose job turn ends
+at the turn limit (`MaxTurns`) stays seated and its outcome waits, so
+that the host's checkpoint can ask for its status and continue it like
+any later run. Today the first run of a fork has no checkpoint.
+
+Tests: `checkpoints::a_message_queued_for_a_helper_runs_before_its_status_and_counts_into_its_checkpoint`,
+`checkpoints::a_message_queued_for_the_agent_runs_before_its_status_and_counts_into_its_checkpoint`,
+`checkpoints::a_helper_stopped_by_its_review_stays_and_a_message_finishes_it`,
+`checkpoints::a_helper_stopped_by_the_cap_stays_and_a_message_finishes_it`,
+`checkpoints::a_helper_whose_status_is_late_stays_and_a_message_finishes_it`
+(the test hook `DaemonOptions::with_status_wait`),
+`checkpoints::a_fork_at_its_limit_in_its_first_run_is_retired_by_the_engine_before_its_status`,
+`checkpoints::a_kept_member_stopped_at_its_checkpoint_stays_seated`,
+`mobs::endings::tests::a_status_run_seen_after_its_decision_ends_nothing`,
+`mobs::endings::tests::a_helper_stopped_at_its_checkpoint_stays_and_its_next_run_is_its_own`,
+`mobs::endings::tests::a_fork_s_first_run_at_its_limit_is_no_checkpoint`,
+`daemon::checkpoint::tests::the_runs_queued_ahead_of_the_status_count_into_its_steps`.

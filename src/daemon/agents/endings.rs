@@ -134,20 +134,20 @@ fn ending_text(item: &NoteItem) -> String {
             steps,
             reason,
             status,
-            retired: true,
-        } => format!(
-            "Your helper `{label}` stopped at its checkpoint after {steps} steps and was not continued: {reason}. Its last status, as its answer:\n\n{}\n\nIt is retired: it takes no more messages (start another with `assign` to go on).",
-            bounded(status, item.rest.as_deref())
-        ),
-        How::CheckpointStopped {
-            steps,
-            reason,
-            status,
-            retired: false,
-        } => format!(
-            "Your helper `{label}` stopped at its checkpoint after {steps} steps and was not continued: {reason}. Its last status:\n\n{}\n\nIt is still seated, idle: message it with `send_message` to go on, or retire it with `retire_helper`.",
-            bounded(status, item.rest.as_deref())
-        ),
+        } => {
+            let status = if status.trim().is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " Its last status:\n\n{}\n\n",
+                    bounded(status, item.rest.as_deref())
+                )
+            };
+            let gap = if status.is_empty() { " " } else { "" };
+            format!(
+                "Your helper `{label}` stopped at its checkpoint after {steps} steps and was not continued: {reason}.{status}{gap}It is still seated, idle: message it with `send_message` to have it go on, or retire it with `retire_helper` if you no longer want it."
+            )
+        }
     }
 }
 
@@ -1167,7 +1167,7 @@ impl Agents {
         // An idle member did not end: its view shows its run's end itself.
         if matches!(
             ended.how,
-            How::WentIdle { .. } | How::CheckpointStopped { retired: false, .. }
+            How::WentIdle { .. } | How::CheckpointStopped { .. }
         ) {
             return;
         }
@@ -1277,14 +1277,14 @@ mod tests {
             ),
             item("g", How::StoppedByUser),
         ];
-        for retired in [true, false] {
+        // With its status, and with none (it could not be read).
+        for (name, status) in [("i", answer), ("j", "")] {
             items.push(item(
-                if retired { "i" } else { "j" },
+                name,
                 How::CheckpointStopped {
                     steps: 40,
                     reason: "no progress".into(),
-                    status: answer.into(),
-                    retired,
+                    status: status.into(),
                 },
             ));
         }
@@ -1488,6 +1488,36 @@ mod tests {
         );
     }
 
+    /// A helper stopped at its checkpoint stays seated: its parent reads
+    /// why, its status when there is one (nothing in its place when there
+    /// is none), and how to go on or let it go.
+    #[test]
+    fn a_checkpoint_stop_tells_the_parent_how_to_go_on() {
+        let text = |status: &str| {
+            ending_text(&item(
+                "scout",
+                How::CheckpointStopped {
+                    steps: 10,
+                    reason: "it loops".into(),
+                    status: status.into(),
+                },
+            ))
+        };
+        let tail = "It is still seated, idle: message it with `send_message` to have it go on, or retire it with `retire_helper` if you no longer want it.";
+        assert_eq!(
+            text("half done"),
+            format!(
+                "Your helper `scout` stopped at its checkpoint after 10 steps and was not continued: it loops. Its last status:\n\nhalf done\n\n{tail}"
+            )
+        );
+        assert_eq!(
+            text("  "),
+            format!(
+                "Your helper `scout` stopped at its checkpoint after 10 steps and was not continued: it loops. {tail}"
+            )
+        );
+    }
+
     /// A note names the helpers of its own a helper was retired with, and
     /// still reads back as its one line.
     #[test]
@@ -1569,17 +1599,16 @@ mod tests {
             one(How::StoppedByUser).title,
             "helper review-x stopped by you"
         );
-        for retired in [true, false] {
+        for (status, shown) in [(answer, first), (String::new(), String::new())] {
             assert_eq!(
                 line(&one(How::CheckpointStopped {
                     steps: 40,
                     reason: "no progress".into(),
-                    status: answer.clone(),
-                    retired,
+                    status,
                 })),
                 (
                     "helper review-x stopped at its checkpoint".into(),
-                    first.clone(),
+                    shown,
                     false
                 )
             );

@@ -20,6 +20,27 @@
 //!    [`CONTINUE_INSTRUCTION`] into the agent, which starts a run of its
 //!    own; anything else stops it and says why.
 //!
+//! The status request is queued, and the engine has no way to put an input
+//! ahead of the ones queued already: an input queued for the agent while
+//! its run worked (a peer's message, the normal `send_message`) starts the
+//! next run, with its tools, and the status run comes after it (probed,
+//! `docs/evidence.md`, "Inputs queued ahead of a checkpoint's status").
+//! So the status run is known by its own input ([`STATUS_OPENING`]), not
+//! as "the next run": the runs before it are the checkpoint's too (their
+//! ends are no endings, and a limit one of them reaches starts no second
+//! checkpoint), their model calls count into the steps the review and the
+//! line name ([`Checkpoints::add_steps`] for an agent,
+//! `crate::mobs::endings` for a helper), and [`STATUS_WAIT`] counts from
+//! the status run's own start, not from its queueing.
+//!
+//! A helper's checkpoint that stops it never retires it: it stays seated,
+//! idle, and its parent is told why, with its status when there is one;
+//! a message from its parent goes on with it (a single-use one is retired
+//! when that work finishes). A fork whose first run reaches the limit is
+//! no checkpoint: the engine counts that run as its `fork_off` job failing
+//! and retires the fork at once, so the user reads one line saying so
+//! ([`fork_retired_line`]) and the parent the engine's own note.
+//!
 //! The user sees one line for the verdict ([`Line`]); a status and a
 //! continue run of an agent show labelled as runs the daemon started
 //! ([`STATUS_LABEL`], [`CONTINUE_LABEL`]). The streak of an agent starts
@@ -54,8 +75,9 @@ pub const CONTINUE_LABEL: &str = "checkpoint: the agent goes on";
 /// What an agent is told when its checkpoint continues it.
 pub const CONTINUE_INSTRUCTION: &str = "rkat-tui checkpoint: the review found you making progress. Continue the task from the next step you stated.";
 
-/// The longest a status run may take.
-pub const STATUS_WAIT: std::time::Duration = std::time::Duration::from_mins(3);
+/// The longest a status run may take, from its own start (the runs queued
+/// ahead of it are not counted).
+pub const STATUS_WAIT: std::time::Duration = std::time::Duration::from_mins(15);
 
 /// The most bytes of a status kept (the review is shown less,
 /// [`crate::approval::checkpoint::MAX_STATUS_BYTES`]).
@@ -73,6 +95,22 @@ pub const STATUS_OPENING: &str = "rkat-tui checkpoint: this run has made ";
 pub fn status_request(steps: u64) -> String {
     format!(
         "{STATUS_OPENING}{steps} steps (model calls), the limit for one run. Do not call any tool now. In at most five short lines, state plainly what is done, what is left, and the next step you will take. Facts only."
+    )
+}
+
+/// Whether the input `text` a run started with is a status request.
+#[must_use]
+pub fn is_status_request(text: &str) -> bool {
+    text.contains(STATUS_OPENING)
+}
+
+/// The user's line for a fork (labelled `label`) whose first run reached
+/// the limit after `steps` model calls: the engine retired it, and told
+/// its parent itself.
+#[must_use]
+pub fn fork_retired_line(label: &str, steps: u64) -> String {
+    format!(
+        "helper `{label}`: its first run reached the step limit after {steps} steps, so the engine retired the fork (no checkpoint for a fork's first run); its parent is told by the engine"
     )
 }
 
@@ -158,6 +196,23 @@ impl Line<'_> {
             (Outcome::Cancelled, _) => format!("{head}: cancelled; nothing continues"),
         }
     }
+
+    /// The line for a verdict that came after the helper ended (the user
+    /// stopped it, or it left with its conversation): nothing of it is
+    /// applied.
+    #[must_use]
+    pub fn ended_meanwhile(&self, outcome: &Outcome) -> String {
+        let steps = self.steps;
+        let label = self.helper.unwrap_or("?");
+        let verdict = match outcome {
+            Outcome::Continuing(_) => "the review said to continue",
+            Outcome::Stopped(_) | Outcome::Capped(_) => "it was to stop",
+            Outcome::Cancelled => "it was cancelled",
+        };
+        format!(
+            "helper `{label}`: checkpoint after {steps} steps: {verdict}, but the helper had ended meanwhile; nothing continues"
+        )
+    }
 }
 
 /// Why a stop that is no verdict stopped, for its line and the parent's
@@ -193,6 +248,12 @@ struct Active {
     id: u64,
     cancel: watch::Sender<bool>,
     task: Option<tokio::task::AbortHandle>,
+    /// The model calls of the runs that ended between the run at the
+    /// limit and the status run (an agent's; a helper's are counted in
+    /// `crate::mobs::endings`).
+    extra_steps: u64,
+    /// Its status run started: no later run's steps count.
+    status_started: bool,
 }
 
 /// One subject's checkpoints.
@@ -200,8 +261,6 @@ struct Active {
 struct Entry {
     /// Automatic continues in a row.
     streak: u64,
-    /// The run the last automatic continue continued (a helper's count).
-    last: Option<u64>,
     active: Option<Active>,
 }
 
@@ -212,6 +271,9 @@ pub struct Checkpoints {
     entries: Mutex<HashMap<Subject, Entry>>,
     ids: AtomicU64,
     stopped: std::sync::atomic::AtomicBool,
+    /// Tests: the status wait in place of [`STATUS_WAIT`].
+    #[cfg(any(test, feature = "test-support"))]
+    status_wait: Mutex<Option<std::time::Duration>>,
 }
 
 impl std::fmt::Debug for Checkpoints {
@@ -246,8 +308,67 @@ impl Checkpoints {
             id,
             cancel,
             task: None,
+            extra_steps: 0,
+            status_started: false,
         });
         Some(Begun { id, cancelled })
+    }
+
+    /// The longest a status run may take from its start: [`STATUS_WAIT`]
+    /// (a test may set it shorter).
+    #[must_use]
+    pub fn status_wait(&self) -> std::time::Duration {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(wait) = *self.status_wait.lock() {
+            return wait;
+        }
+        STATUS_WAIT
+    }
+
+    /// Tests: let a status run take at most `wait` from its start.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_status_wait(&self, wait: std::time::Duration) {
+        *self.status_wait.lock() = Some(wait);
+    }
+
+    /// A run of `subject` ended after `steps` model calls: while its
+    /// checkpoint waits for the status run to start, the run was one an
+    /// input queued ahead of the status request started, and its steps
+    /// count into the checkpoint's.
+    pub fn add_steps(&self, subject: &Subject, steps: u64) {
+        if let Some(active) = self
+            .entries
+            .lock()
+            .get_mut(subject)
+            .and_then(|entry| entry.active.as_mut())
+            && !active.status_started
+        {
+            active.extra_steps += steps;
+        }
+    }
+
+    /// The status run of `subject`'s checkpoint started: the runs after it
+    /// are no longer the checkpoint's.
+    pub fn status_started(&self, subject: &Subject) {
+        if let Some(active) = self
+            .entries
+            .lock()
+            .get_mut(subject)
+            .and_then(|entry| entry.active.as_mut())
+        {
+            active.status_started = true;
+        }
+    }
+
+    /// The model calls the runs queued ahead of `subject`'s status run
+    /// made ([`Self::add_steps`]).
+    #[must_use]
+    pub fn extra_steps(&self, subject: &Subject) -> u64 {
+        self.entries
+            .lock()
+            .get(subject)
+            .and_then(|entry| entry.active.as_ref())
+            .map_or(0, |active| active.extra_steps)
     }
 
     /// The task that runs checkpoint `id` of `subject` (aborted at
@@ -310,29 +431,25 @@ impl Checkpoints {
             .map_or(0, |entry| entry.streak)
     }
 
-    /// `subject` continued automatically once more (`run`: the number of
-    /// the run it continued, for a helper).
-    pub fn continued(&self, subject: &Subject, run: Option<u64>) {
+    /// `subject` continued automatically once more.
+    pub fn continued(&self, subject: &Subject) {
         let mut entries = self.entries.lock();
         let entry = entries.entry(subject.clone()).or_default();
         entry.streak += 1;
-        entry.last = run;
     }
 
-    /// The automatic continues in a row of a helper whose run `run` is at
-    /// its checkpoint: the streak goes on only when this run is the
-    /// continue run of the last checkpoint (two after the run it
-    /// continued: the status run is between); a run its parent's message
-    /// started breaks it.
+    /// The automatic continues in a row of a helper whose run is at its
+    /// checkpoint: the streak goes on only when that run is a continue
+    /// run (`continued`: it started with [`CONTINUE_INSTRUCTION`]); a run
+    /// its parent's message started breaks it.
     #[must_use]
-    pub fn streak_at(&self, subject: &Subject, run: u64) -> u64 {
+    pub fn streak_at(&self, subject: &Subject, continued: bool) -> u64 {
         let mut entries = self.entries.lock();
         let Some(entry) = entries.get_mut(subject) else {
             return 0;
         };
-        if entry.last.is_some_and(|last| last + 2 != run) {
+        if !continued {
             entry.streak = 0;
-            entry.last = None;
         }
         entry.streak
     }
@@ -477,25 +594,25 @@ mod tests {
         checkpoints.end(&agent, first.id);
         assert!(!checkpoints.active(&agent) && !checkpoints.cancel(&agent));
         assert_eq!(checkpoints.streak(&agent), 0);
-        checkpoints.continued(&agent, None);
-        checkpoints.continued(&agent, None);
+        checkpoints.continued(&agent);
+        checkpoints.continued(&agent);
         assert_eq!(checkpoints.streak(&agent), 2);
         checkpoints.reset(&agent);
         assert_eq!(checkpoints.streak(&agent), 0);
-        // A helper's streak goes on only from the continue run (two runs
-        // on: the status run is between); another run breaks it.
+        // A helper's streak goes on only from a continue run; another run
+        // breaks it.
         let helper = Subject::Helper(HelperKey::new(
             meerkat_mob::MobId::from("tui"),
             meerkat_mob::AgentIdentity::from("scout"),
         ));
-        assert_eq!(checkpoints.streak_at(&helper, 1), 0);
-        checkpoints.continued(&helper, Some(1));
-        assert_eq!(checkpoints.streak_at(&helper, 3), 1);
-        checkpoints.continued(&helper, Some(3));
-        assert_eq!(checkpoints.streak_at(&helper, 5), 2);
-        checkpoints.continued(&helper, Some(5));
+        assert_eq!(checkpoints.streak_at(&helper, false), 0);
+        checkpoints.continued(&helper);
+        assert_eq!(checkpoints.streak_at(&helper, true), 1);
+        checkpoints.continued(&helper);
+        assert_eq!(checkpoints.streak_at(&helper, true), 2);
+        checkpoints.continued(&helper);
         assert_eq!(
-            checkpoints.streak_at(&helper, 9),
+            checkpoints.streak_at(&helper, false),
             0,
             "its parent's run between"
         );
@@ -507,5 +624,61 @@ mod tests {
         // After the stop none begins.
         checkpoints.stop();
         assert!(checkpoints.begin(&agent).is_none());
+    }
+
+    /// The runs that end between the run at the limit and the status run
+    /// count into the checkpoint's steps; none after the status run
+    /// started, and none while no checkpoint is under way.
+    #[test]
+    fn the_runs_queued_ahead_of_the_status_count_into_its_steps() {
+        let checkpoints = Checkpoints::default();
+        let agent = Subject::Agent("main-a".into());
+        checkpoints.add_steps(&agent, 10);
+        let begun = checkpoints.begin(&agent).unwrap();
+        assert_eq!(checkpoints.extra_steps(&agent), 0, "none before it began");
+        checkpoints.add_steps(&agent, 7);
+        checkpoints.add_steps(&agent, 3);
+        checkpoints.status_started(&agent);
+        checkpoints.add_steps(&agent, 1);
+        assert_eq!(checkpoints.extra_steps(&agent), 10);
+        checkpoints.end(&agent, begun.id);
+        assert_eq!(checkpoints.extra_steps(&agent), 0);
+        assert_eq!(checkpoints.status_wait(), STATUS_WAIT);
+        checkpoints.set_status_wait(std::time::Duration::from_secs(1));
+        assert_eq!(checkpoints.status_wait(), std::time::Duration::from_secs(1));
+    }
+
+    #[test]
+    fn a_status_request_is_known_by_its_words() {
+        assert!(is_status_request(&status_request(100)));
+        assert!(!is_status_request(CONTINUE_INSTRUCTION));
+        assert!(!is_status_request("Peer message: how far are you?"));
+    }
+
+    /// The lines for a fork the engine retired at its first run's limit
+    /// and for a verdict that found its helper gone: plain words, none of
+    /// the engine's.
+    #[test]
+    fn the_fork_and_ended_meanwhile_lines_read_plainly() {
+        assert_eq!(
+            fork_retired_line("kid", 10),
+            "helper `kid`: its first run reached the step limit after 10 steps, so the engine retired the fork (no checkpoint for a fork's first run); its parent is told by the engine"
+        );
+        let line = Line {
+            helper: Some("scout"),
+            steps: 20,
+        };
+        assert_eq!(
+            line.ended_meanwhile(&Outcome::Continuing("fine".into())),
+            "helper `scout`: checkpoint after 20 steps: the review said to continue, but the helper had ended meanwhile; nothing continues"
+        );
+        assert_eq!(
+            line.ended_meanwhile(&Outcome::Capped(5)),
+            "helper `scout`: checkpoint after 20 steps: it was to stop, but the helper had ended meanwhile; nothing continues"
+        );
+        assert_eq!(
+            line.ended_meanwhile(&Outcome::Cancelled),
+            "helper `scout`: checkpoint after 20 steps: it was cancelled, but the helper had ended meanwhile; nothing continues"
+        );
     }
 }

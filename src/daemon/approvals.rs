@@ -785,6 +785,17 @@ impl Watcher {
             } => {
                 following.run.clone_from(&identity.run_id);
                 following.steps = 0;
+                // A checkpoint's status run: the runs after it are no
+                // longer the checkpoint's (`super::checkpoint`).
+                if input
+                    .prompt_text()
+                    .is_some_and(|text| super::checkpoint::is_status_request(&text))
+                    && let Some(agents) = self.watched.agents.upgrade()
+                {
+                    agents
+                        .checkpoints()
+                        .status_started(&super::checkpoint::Subject::Agent(self.name.clone()));
+                }
                 self.run_started(session_id, identity.run_id.as_ref(), input.prompt_text())
                     .await;
                 // A prepare instruction held for this run goes now.
@@ -923,13 +934,17 @@ impl Watcher {
                 session_id,
                 identity,
                 ..
-            } => self.run_ended(session_id, identity.run_id.as_ref()),
+            } => {
+                self.checkpoint_steps(following.steps);
+                self.run_ended(session_id, identity.run_id.as_ref());
+            }
             AgentEvent::RunFailed {
                 session_id,
                 identity,
                 error_report,
                 ..
             } => {
+                self.checkpoint_steps(following.steps);
                 self.run_ended(session_id, identity.run_id.as_ref());
                 // A write to the realm's stores failed: the engine's words
                 // go to the log and the audit log (the client says it
@@ -962,6 +977,18 @@ impl Watcher {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// A run of the agent ended after `steps` model calls: while its
+    /// checkpoint waits for its status run, the run was one an input
+    /// queued ahead of the status request started, and counts into the
+    /// checkpoint's steps ([`super::checkpoint::Checkpoints::add_steps`]).
+    fn checkpoint_steps(&self, steps: u64) {
+        if let Some(agents) = self.watched.agents.upgrade() {
+            agents
+                .checkpoints()
+                .add_steps(&super::checkpoint::Subject::Agent(self.name.clone()), steps);
         }
     }
 

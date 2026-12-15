@@ -387,6 +387,14 @@ impl DaemonOptions {
         self
     }
 
+    /// Let a checkpoint's status run take at most `wait` from its start,
+    /// in place of [`checkpoint::STATUS_WAIT`].
+    #[must_use]
+    pub fn with_status_wait(mut self, wait: std::time::Duration) -> Self {
+        self.test.status_wait = Some(wait);
+        self
+    }
+
     /// Decide on the waited note only once `hold` is notified too
     /// ([`waited::Wait::hold`]).
     #[must_use]
@@ -691,6 +699,10 @@ impl Daemon {
             Arc::clone(&core),
             agents::endings::HeldNotes::open(&composed.scope.realm_root()),
         );
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(wait) = options.test.status_wait {
+            agents.checkpoints().set_status_wait(wait);
+        }
         bind_agents(
             &core,
             &agents,
@@ -991,6 +1003,9 @@ pub mod testing {
         /// The waited note's decision waits for this too
         /// ([`crate::daemon::waited::Wait::hold`]).
         pub(crate) waited_hold: Option<Arc<tokio::sync::Notify>>,
+        /// How long a checkpoint's status run may take from its start
+        /// ([`crate::daemon::checkpoint::STATUS_WAIT`] when `None`).
+        pub(crate) status_wait: Option<std::time::Duration>,
     }
 
     /// What tests reach of a started daemon ([`super::Daemon::seams`]).
