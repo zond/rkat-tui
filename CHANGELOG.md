@@ -14,6 +14,10 @@
 ### Fixed
 
 - The dialog's classifier line no longer reads "Classifier: classifier:".
+- `rk --acp`: loading a session whose agent had just moved to another
+  conversation (a `/new` from a TUI) now always switches the agent back.
+  A load that arrived before the editor process heard of the move
+  switched nothing.
 
 ## [0.1.22] - 2026-12-15
 

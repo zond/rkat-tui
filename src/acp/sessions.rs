@@ -649,6 +649,10 @@ async fn reopen_here(
             ),
         ));
     }
+    // Where its agent is now is the daemon's to say: this process hears
+    // of a move by a push, and a load that comes before that push would
+    // take the agent for still being on `target` and switch nothing.
+    let conversation = agent_conversation(&here.connection).await.or(conversation);
     if conversation.as_ref() != Some(target) {
         tokio::time::timeout(OPEN_TIMEOUT, remote::switch(&here.connection, Some(target)))
             .await
@@ -674,6 +678,23 @@ async fn reopen_here(
         answer: None,
     });
     Ok((id.to_string(), described))
+}
+
+/// The conversation the agent of `connection` runs as now, as the daemon's
+/// status says (`None`: it could not be read).
+async fn agent_conversation(connection: &Connection) -> Option<SessionId> {
+    let status = tokio::time::timeout(
+        OPEN_TIMEOUT,
+        remote::call::<protocol::method::Status>(connection, &protocol::Empty {}),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    status
+        .agents
+        .into_iter()
+        .find(|row| row.name == connection.agent())
+        .and_then(|row| row.session_id)
 }
 
 /// Replay conversation `session`'s committed messages to `peer` as session
