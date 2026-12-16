@@ -90,6 +90,18 @@ use super::serve::Observed;
 /// The source of the daemon's plan-mode and grant notes.
 pub(crate) const SYSTEM_CONTEXT_SOURCE: &str = "rkat-tui";
 
+/// Where the record of the realm's last use is ([`Local::record_use`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UseRecord {
+    /// None is being written.
+    Idle,
+    /// One is being written.
+    Recording,
+    /// One is being written, and a use came since it started: another is
+    /// written once it is over.
+    Again,
+}
+
 /// What the local methods and the observer act on.
 pub struct Local {
     core: Arc<Core>,
@@ -120,7 +132,7 @@ pub struct Local {
     modes_done: tokio::sync::watch::Sender<u64>,
     /// A record of the realm's last use is being written
     /// ([`Local::record_use`]).
-    recording_use: Arc<tokio::sync::watch::Sender<bool>>,
+    recording_use: Arc<tokio::sync::watch::Sender<UseRecord>>,
     /// Tests: what they observe and hold ([`probe::Probe`]).
     #[cfg(any(test, feature = "test-support"))]
     probe: probe::Probe,
@@ -219,7 +231,7 @@ impl Local {
             btws: parking_lot::Mutex::default(),
             modes_routed: AtomicU64::new(0),
             modes_done: tokio::sync::watch::Sender::new(0),
-            recording_use: Arc::new(tokio::sync::watch::channel(false).0),
+            recording_use: Arc::new(tokio::sync::watch::channel(UseRecord::Idle).0),
             #[cfg(any(test, feature = "test-support"))]
             probe: probe::Probe::default(),
         }
@@ -230,27 +242,51 @@ impl Local {
     /// client's attach. Off the caller's path, on a blocking task (the
     /// realms' lock and a write); an error is logged, nothing else (the
     /// last use is for people). While one is being written another is
-    /// nothing: the one under way writes the same moment. Its task, when
-    /// one started. The moment written is noted in the instructions'
+    /// noted and written once that one is over ([`UseRecord::Again`]): the
+    /// one under way may have written its moment already, and a use after
+    /// it is a use all the same. Its task, when one started. The moment written is noted in the instructions'
     /// record as this daemon's ([`super::instructions::Instructions::served`]):
     /// a later start whose manifest names another moment knows another
     /// daemon served the realm since.
     pub fn record_use(&self) -> Option<tokio::task::JoinHandle<()>> {
-        if self.recording_use.send_replace(true) {
+        let mut start = false;
+        self.recording_use.send_modify(|state| match *state {
+            UseRecord::Idle => {
+                *state = UseRecord::Recording;
+                start = true;
+            }
+            UseRecord::Recording | UseRecord::Again => *state = UseRecord::Again,
+        });
+        if !start {
             return None;
         }
         let recording = Arc::clone(&self.recording_use);
         let revisions = Arc::clone(&self.core.revisions);
         let (realms, workspace) = (self.parts.realms.clone(), self.parts.workspace.clone());
         Some(tokio::task::spawn_blocking(move || {
-            match crate::bootstrap::realm_home::record_use(&realms, &workspace) {
-                Ok(Some(moment)) => revisions.served(moment),
-                Ok(None) => {}
-                Err(err) => {
-                    tracing::warn!(error = %err, "the realm manifest's last use was not recorded");
+            loop {
+                match crate::bootstrap::realm_home::record_use(&realms, &workspace) {
+                    Ok(Some(moment)) => revisions.served(moment),
+                    Ok(None) => {}
+                    Err(err) => {
+                        tracing::warn!(error = %err, "the realm manifest's last use was not recorded");
+                    }
+                }
+                // Over, unless a use came meanwhile: decided in one step
+                // with the state, so none falls between.
+                let mut again = false;
+                recording.send_modify(|state| {
+                    again = *state == UseRecord::Again;
+                    *state = if again {
+                        UseRecord::Recording
+                    } else {
+                        UseRecord::Idle
+                    };
+                });
+                if !again {
+                    break;
                 }
             }
-            recording.send_replace(false);
         }))
     }
 
@@ -259,7 +295,7 @@ impl Local {
     /// the moment it wrote and the instructions' record together.
     pub async fn use_recorded(&self) {
         let mut recording = self.recording_use.subscribe();
-        let _ = recording.wait_for(|recording| !*recording).await;
+        let _ = recording.wait_for(|state| *state == UseRecord::Idle).await;
     }
 
     /// The proxy read `caller`'s local call `method` and is about to run
