@@ -1131,12 +1131,16 @@ async fn search(tools: &FileToolDispatcher, name: &str, args: Value) -> String {
 /// narrow, and that the order is the newest among what it saw.
 #[tokio::test]
 async fn a_glob_past_its_time_budget_returns_a_partial_answer() {
-    let dir = search_tree(400, 5);
-    // Each entry takes 20 ms: walking all 408 takes far longer than the
-    // 200 ms budget on any number of threads this machine has.
+    let dir = search_tree(4000, 5);
+    // Each entry takes 20 ms: walking all 4008 takes 80 s of walking,
+    // far longer than the 2 s budget on any number of threads this
+    // machine has. The budget is a hundred entries' pace, so a host that
+    // gives the walk a small share of a core still reaches the files of
+    // `big/` the note names (a hosted run with a budget of ten entries'
+    // pace examined 3 entries, the directories alone).
     let probe = paced(Duration::from_millis(20));
     let limits = SearchLimits {
-        budget: Duration::from_millis(200),
+        budget: Duration::from_secs(2),
         max_entries: 1_000_000,
     };
     let tools = bounded(&dir, limits, &probe);
@@ -1146,15 +1150,15 @@ async fn a_glob_past_its_time_budget_returns_a_partial_answer() {
         note.starts_with("[partial: the search stopped after"),
         "{out}"
     );
-    assert!(note.contains("time budget of 0.2 s"), "{note}");
+    assert!(note.contains("time budget of 2 s"), "{note}");
     assert!(note.contains("`[search] budget_secs`"), "{note}");
     assert!(note.contains("under big/ ("), "{note}");
     assert!(note.contains("with `path`"), "{note}");
     assert!(note.contains("newest among the entries examined"), "{note}");
     let listed = out.lines().count() - 1;
-    assert!(listed < 405, "the walk stopped early: {listed} listed");
+    assert!(listed < 4005, "the walk stopped early: {listed} listed");
     let examined = probe.entries.load(Ordering::Relaxed);
-    assert!(examined < 408, "examined {examined}");
+    assert!(examined < 4008, "examined {examined}");
 }
 
 /// A `grep` over more entries than its cap stops at the cap, keeps what it

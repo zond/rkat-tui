@@ -1408,6 +1408,23 @@ async fn member_status_reads_a_fork_not_a_fresh_helper_and_force_cancel_is_not_o
     gate.notify_waiters();
     gate.notify_one();
     gate.notify_one();
+    // Both endings reach the parent, and their runs end, before the stop:
+    // the agent is idle already when the helpers are released, and a stop
+    // during the fork's outcome delivery takes the mob about 30 s
+    // (lukacf/meerkat#2374).
+    let parent_heard = |needle: &str| {
+        llm.recorded()
+            .iter()
+            .filter(|r| !r.user().contains("FORK-TASK") && !r.user().contains("HELPER-TASK"))
+            .any(|r| {
+                r.messages.iter().any(|m| {
+                    !matches!(m, meerkat_core::Message::ToolResults { .. })
+                        && format!("{m:?}").contains(needle)
+                })
+            })
+    };
+    common::until(|| parent_heard("Background fork_off job") && parent_heard("finished its task"))
+        .await;
     daemon.idle(&daemon.agent).await;
     drop(connection);
     daemon.stop().await;
