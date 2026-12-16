@@ -2051,10 +2051,16 @@ impl ApprovalEngine {
             // Paused: the user is asked with the verdict as the hint, and
             // it as the fallback when the pause ends meanwhile.
             let hint = match &result {
-                Ok(v) => format!("classifier: {v}"),
+                Ok(v) => v.to_string(),
                 Err(e) => review_incomplete(e),
             };
-            let ask = Ask::new(Asking::Classifier(hint)).falling_back_to(result.ok());
+            // The dialog says that the pause is why it asks, and what
+            // ends it (a pause that ended meanwhile asks as a review does).
+            let asking = match self.auto.lock().paused {
+                Some(cause) => Asking::Paused { cause, hint },
+                None => Asking::Classifier(hint),
+            };
+            let ask = Ask::new(asking).falling_back_to(result.ok());
             self.put_to_user(caller, facts, ask, attended).await
         } else {
             self.reviewed(caller, facts, result, key, content, attended)
@@ -2197,7 +2203,7 @@ impl ApprovalEngine {
             // A content-protected write the classifier blocks is put to the
             // user rather than refused: the policy asked for these before.
             Ok(verdict @ ClassifierVerdict::Block { .. }) if content => {
-                let hint = format!("classifier: {verdict}");
+                let hint = verdict.to_string();
                 // Not uniform: unattended it is denied at the policy's
                 // tier (`Tier::AskUser`), and without a broker the
                 // classifier's block stands.
@@ -2649,7 +2655,7 @@ impl ApprovalEngine {
         session_grant: Option<GrantTarget>,
     ) -> Verdict {
         let tier = asking.tier();
-        let counted = matches!(asking, Asking::Classifier(_));
+        let counted = matches!(asking, Asking::Classifier(_) | Asking::Paused { .. });
         let building = matches!(asking, Asking::Build(_));
         // Only once is offered: an answer that grants more (a client that
         // offered it anyway) allows this one call.
@@ -2971,6 +2977,7 @@ fn escalation_prompt(
 ) -> EscalationPrompt {
     let (classifier_hint, policy_reason) = match asking {
         Asking::Classifier(hint) => (Some(hint.clone()), None),
+        Asking::Paused { cause, hint } => (Some(hint.clone()), Some(pause_reason(*cause))),
         Asking::Policy(reason)
         | Asking::Mode { reason, .. }
         | Asking::PlanReview { reason, .. }
@@ -3054,11 +3061,31 @@ fn deny_at(tier: Tier, reason: DenyReason) -> Verdict {
     Verdict::Deny { tier, reason }
 }
 
+/// What the dialog says of a pause that asks about a call: why auto mode
+/// is paused, that every reviewed call asks meanwhile, and what ends it.
+#[must_use]
+pub fn pause_reason(cause: PauseCause) -> String {
+    let ends = match cause {
+        PauseCause::ConsecutiveDenials => "allowing this call or `/auto resume` ends the pause",
+        PauseCause::TotalDenials => "only `/auto resume` ends the pause",
+    };
+    format!(
+        "auto mode is paused after {cause}, so every reviewed call asks you, whatever the classifier says of it; {ends}"
+    )
+}
+
 /// Why a call is put to the human.
 enum Asking {
     /// The classifier's opinion or failure (Tier 3: the classifier errored,
     /// or auto mode is paused).
     Classifier(String),
+    /// Auto mode is paused for `cause`, so the call is asked whatever the
+    /// classifier said of it (`hint`: its verdict, or why it gave none).
+    Paused {
+        cause: PauseCause,
+        /// The classifier's opinion or failure.
+        hint: String,
+    },
     /// The policy always asks ([`Tier::AskUser`]): why.
     Policy(String),
     /// The permission mode asks (manual or accept-edits mode) for a call of
@@ -3089,7 +3116,7 @@ enum Asking {
 impl Asking {
     fn tier(&self) -> Tier {
         match self {
-            Self::Classifier(_) => Tier::Classifier,
+            Self::Classifier(_) | Self::Paused { .. } => Tier::Classifier,
             Self::Policy(_) => Tier::AskUser,
             Self::Mode { tier, .. } | Self::PlanReview { tier, .. } => *tier,
             Self::PlanWired(_) | Self::Build(_) => Tier::Classifier,
@@ -4565,7 +4592,23 @@ mod tests {
         let task = spawn_decide(&rig, "c4", push());
         let request = rig.escalations.recv().await.unwrap();
         assert_eq!(request.prompt.shown.tool, "shell");
-        assert!(request.prompt.shown.classifier_hint.unwrap().contains("D4"));
+        // The dialog says the pause is why it asks and what ends it, and
+        // the classifier's verdict under one label, not two.
+        let hint = request.prompt.shown.classifier_hint.clone().unwrap();
+        assert!(
+            hint.contains("D4") && !hint.starts_with("classifier:"),
+            "{hint}"
+        );
+        assert_eq!(
+            request.prompt.shown.policy_reason.as_deref(),
+            Some(
+                "auto mode is paused after 3 consecutive classifier blocks, so every reviewed call asks you, whatever the classifier says of it; allowing this call or `/auto resume` ends the pause"
+            )
+        );
+        assert_eq!(
+            pause_reason(PauseCause::TotalDenials),
+            "auto mode is paused after 20 classifier blocks in total, so every reviewed call asks you, whatever the classifier says of it; only `/auto resume` ends the pause"
+        );
         request.respond.send(HumanDecision::AllowOnce).unwrap();
         let verdict = task.await.unwrap();
         assert_eq!(

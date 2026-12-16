@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+### Changed
+
+- The approval dialog of a paused auto mode now says so: that auto mode
+  is paused after 3 blocks in a row (or 20 in total), that every reviewed
+  call asks you meanwhile whatever the classifier says of it, and what
+  ends the pause (allowing the call or `/auto resume`; for 20 in total,
+  only `/auto resume`). Before, it showed only the classifier's verdict,
+  so a call marked ALLOW asked with no reason given.
+
+### Fixed
+
+- The dialog's classifier line no longer reads "Classifier: classifier:".
+
 ## [0.1.22] - 2026-12-15
 
 ### Fixed

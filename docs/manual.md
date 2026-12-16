@@ -556,7 +556,9 @@ After **3 consecutive** or **20 total** classifier blocks (for the whole
 daemon, since it started or the last `/auto resume`), auto mode pauses
 and every tier-3 action asks you. Allowing one ends a pause of 3 in a
 row; a pause of 20 ends only with `/auto resume` or switching to auto
-mode again. The same dialog asks about protected writes and the other
+mode again. While it is paused the dialog says so, with what ends the
+pause, above the classifier's verdict on the call (which may be ALLOW:
+the pause asks all the same). The same dialog asks about protected writes and the other
 questions; a helper's call names the helper.
 
 The four rows are: allow once; for this session (a
